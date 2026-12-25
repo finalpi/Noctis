@@ -1,0 +1,640 @@
+package io.github.noctis.config
+
+import io.github.noctis.model.AppLockMethod
+import io.github.noctis.model.AudioFocusRecord
+import io.github.noctis.model.BlurMode
+import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.LaunchOtherAppMode
+import io.github.noctis.model.LaunchOtherAppRule
+import io.github.noctis.model.NotificationRecord
+import io.github.noctis.model.PrivacyCheatEntry
+import io.github.noctis.model.PrivacyCheatRecord
+import io.github.noctis.model.PrivacyOpEvent
+import io.github.noctis.model.ProfileAction
+import io.github.noctis.model.ProfileRule
+import io.github.noctis.model.ProfileTrigger
+import io.github.noctis.model.RuntimeEvent
+import io.github.noctis.model.RuntimeStatus
+import io.github.noctis.model.SensitiveOps
+import io.github.noctis.model.SensorOffMode
+import io.github.noctis.model.StartBlockRecord
+import io.github.noctis.model.TrampolineRule
+import io.github.noctis.model.UserPkg
+import org.json.JSONArray
+import org.json.JSONObject
+
+object ConfigCodec {
+
+    const val PREF_GROUP = "noctis_config"
+    const val KEY_CONFIG_JSON = "config_json"
+    const val KEY_APPLOCK_UNLOCK = "applock_unlock"
+    const val KEY_LAUNCH_OTHER_ALLOW = "launch_other_allow"
+    const val SYSTEM_DIR = "/data/system/noctis"
+    const val SYSTEM_CONFIG_PATH = "$SYSTEM_DIR/config.json"
+    const val SYSTEM_STATUS_PATH = "$SYSTEM_DIR/status.json"
+    const val SYSTEM_UNLOCK_PATH = "$SYSTEM_DIR/applock_unlock.json"
+    const val SYSTEM_LAUNCH_ALLOW_PATH = "$SYSTEM_DIR/launch_allow.json"
+
+    fun encodeConfig(config: NoctisConfig): String {
+        val obj = JSONObject()
+        obj.put("schemaVersion", 3)
+        obj.put("oneKeyBoostFreezeAppEnabled", config.oneKeyBoostFreezeAppEnabled)
+
+        obj.put("smartFreezeScreenOffEnabled", config.smartFreezeScreenOffEnabled)
+        obj.put("smartFreezeDelaySeconds", config.smartFreezeDelaySeconds.coerceAtLeast(0))
+        obj.put("freezeMethod", config.freezeMethod.name)
+        obj.put("enableOnLaunchEnabled", config.enableOnLaunchEnabled)
+        obj.put("enableOnLaunchByDefault", config.enableOnLaunchByDefault)
+        obj.put("smartFreezeShowTips", config.smartFreezeShowTips)
+        obj.put("smartFreezeSkipForeground", config.smartFreezeSkipForeground)
+        obj.put("smartFreezeSkipAudio", config.smartFreezeSkipAudio)
+        obj.put("smartFreezeSkipNotification", config.smartFreezeSkipNotification)
+        obj.put("smartFreezeOnTaskRemovedEnabled", config.smartFreezeOnTaskRemovedEnabled)
+        obj.put("smartFreezePkgs", encodePkgSet(config.smartFreezePkgs))
+        obj.put("enableOnLaunchPkgs", encodePkgSet(config.enableOnLaunchPkgs))
+
+        obj.put("bgRestrictScreenOffEnabled", config.bgRestrictScreenOffEnabled)
+        obj.put("bgRestrictDelaySeconds", config.bgRestrictDelaySeconds.coerceAtLeast(0))
+        obj.put("bgSkipForeground", config.bgSkipForeground)
+        obj.put("bgSkipAudioFocus", config.bgSkipAudioFocus)
+        obj.put("bgSkipNotification", config.bgSkipNotification)
+        obj.put("bgSkipRecentTask", config.bgSkipRecentTask)
+        obj.put("bgRestrictPkgs", encodePkgSet(config.bgRestrictPkgs))
+
+        obj.put("cleanOnTaskRemovedEnabled", config.cleanOnTaskRemovedEnabled)
+        obj.put("taskRemovalCleanPkgs", encodePkgSet(config.taskRemovalCleanPkgs))
+        obj.put("taskRemovalSkipNotification", config.taskRemovalSkipNotification)
+        obj.put("taskRemovalSkipAudio", config.taskRemovalSkipAudio)
+        obj.put("taskRemovalSkipVpn", config.taskRemovalSkipVpn)
+        obj.put("recentForceExcludePkgs", encodePkgSet(config.recentForceExcludePkgs))
+        obj.put("recentForceIncludePkgs", encodePkgSet(config.recentForceIncludePkgs))
+
+        obj.put("startBlockerEnabled", config.startBlockerEnabled)
+        obj.put("startBlockPkgs", encodePkgSet(config.startBlockPkgs))
+        obj.put("startRules", JSONArray(config.startRules))
+
+        obj.put("protectAudioFocus", config.protectAudioFocus)
+        obj.put("protectForeground", config.protectForeground)
+        obj.put("residentPkgs", encodePkgSet(config.residentPkgs))
+
+        obj.put("smartStandbyEnabled", config.smartStandbyEnabled)
+        obj.put("standbyStopService", config.standbyStopService)
+        obj.put("standbyUnbindService", config.standbyUnbindService)
+        obj.put("standbySetInactive", config.standbySetInactive)
+        obj.put("standbyBlockBgServiceStart", config.standbyBlockBgServiceStart)
+        obj.put("standbyBypassNotification", config.standbyBypassNotification)
+        obj.put("standbyBypassVisibleWindow", config.standbyBypassVisibleWindow)
+        obj.put("smartStandbyPkgs", encodePkgSet(config.smartStandbyPkgs))
+
+        obj.put("appLockEnabled", config.appLockEnabled)
+        obj.put("appLockMethod", config.appLockMethod.name)
+        obj.put("appLockPinHash", config.appLockPinHash)
+        obj.put("appLockCustomHint", config.appLockCustomHint)
+        obj.put("appLockTimeoutSeconds", config.appLockTimeoutSeconds.coerceAtLeast(10))
+        obj.put("appLockOnScreenOff", config.appLockOnScreenOff)
+        obj.put("appLockOnAppSwitch", config.appLockOnAppSwitch)
+        obj.put("appLockOnTaskRemoved", config.appLockOnTaskRemoved)
+        obj.put("appLockWhitelistComponents", JSONArray(config.appLockWhitelistComponents.sorted()))
+        obj.put("appLockPkgs", encodePkgSet(config.appLockPkgs))
+
+        obj.put("taskBlurEnabled", config.taskBlurEnabled)
+        obj.put("taskBlurMode", config.taskBlurMode.name)
+        obj.put("taskBlurPkgs", encodePkgSet(config.taskBlurPkgs))
+
+        obj.put("opsReminderEnabled", config.opsReminderEnabled)
+        obj.put("opsReminderToastEnabled", config.opsReminderToastEnabled)
+        obj.put("opsReminderCodes", JSONArray(config.opsReminderCodes.sorted()))
+        obj.put("opsReminderPkgs", encodePkgSet(config.opsReminderPkgs))
+
+        obj.put("sensorOffEnabled", config.sensorOffEnabled)
+        obj.put("globalSensorOff", config.globalSensorOff)
+        val sensorObj = JSONObject()
+        config.sensorOffModes.forEach { (k, v) ->
+            if (v != SensorOffMode.DEFAULT) sensorObj.put(k.toKey(), v.name)
+        }
+        obj.put("sensorOffModes", sensorObj)
+
+        obj.put("preventUninstallPkgs", encodePkgSet(config.preventUninstallPkgs))
+        obj.put("preventClearDataPkgs", encodePkgSet(config.preventClearDataPkgs))
+        obj.put("preventUpdatePkgs", encodePkgSet(config.preventUpdatePkgs))
+
+        obj.put("privacyCheatEnabled", config.privacyCheatEnabled)
+        val cheatsObj = JSONObject()
+        config.privacyCheats.forEach { (k, v) ->
+            if (v.isActive) {
+                cheatsObj.put(
+                    k.toKey(),
+                    JSONObject()
+                        .put("androidId", v.spoofAndroidId)
+                        .put("imei", v.spoofImei)
+                        .put("meid", v.spoofMeid)
+                        .put("line1", v.spoofLine1Number)
+                        .put("simSerial", v.spoofSimSerial)
+                        .put("simCountry", v.spoofSimCountryIso)
+                        .put("simOpName", v.spoofSimOperatorName)
+                        .put("netCountry", v.spoofNetCountryIso)
+                        .put("netOpName", v.spoofNetOperatorName)
+                        .put("hideApps", v.hideInstalledApps)
+                )
+            }
+        }
+        obj.put("privacyCheats", cheatsObj)
+
+        val opsObj = JSONObject()
+        config.customAppOps.forEach { (k, v) -> opsObj.put(k, v) }
+        obj.put("customAppOps", opsObj)
+
+        obj.put("trampolineEnabled", config.trampolineEnabled)
+        val trampArr = JSONArray()
+        config.trampolineRules.forEach { r ->
+            trampArr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("fromPkg", r.fromPackage)
+                    .put("fromAct", r.fromActivity)
+                    .put("toPkg", r.toPackage)
+                    .put("toAct", r.toActivity)
+                    .put("enabled", r.enabled)
+                    .put("note", r.note)
+            )
+        }
+        obj.put("trampolineRules", trampArr)
+
+        obj.put("profileEnabled", config.profileEnabled)
+        val profArr = JSONArray()
+        config.profileRules.forEach { r ->
+            profArr.put(
+                JSONObject()
+                    .put("id", r.id)
+                    .put("name", r.name)
+                    .put("enabled", r.enabled)
+                    .put("trigger", r.trigger.name)
+                    .put("matchPkg", r.matchPackage)
+                    .put("delay", r.delaySeconds)
+                    .put("action", r.action.name)
+                    .put("target", r.actionTarget)
+            )
+        }
+        obj.put("profileRules", profArr)
+
+        obj.put("wakelockBlockerEnabled", config.wakelockBlockerEnabled)
+        obj.put("blockedWakelocks", JSONArray(config.blockedWakelocks.sorted()))
+
+        obj.put("launchOtherAppEnabled", config.launchOtherAppEnabled)
+        val loaObj = JSONObject()
+        config.launchOtherAppRules.forEach { (k, r) ->
+            if (r.mode != LaunchOtherAppMode.ALLOW) {
+                loaObj.put(
+                    k.toKey(),
+                    JSONObject()
+                        .put("mode", r.mode.name)
+                        .put("allowed", JSONArray(r.allowedTargets.sorted()))
+                )
+            }
+        }
+        obj.put("launchOtherAppRules", loaObj)
+
+        obj.put("shortcutCleanerEnabled", config.shortcutCleanerEnabled)
+        obj.put("hiddenShortcuts", JSONArray(config.hiddenShortcuts.sorted()))
+
+        obj.put("notificationRecorderEnabled", config.notificationRecorderEnabled)
+        obj.put("lightOnNotificationEnabled", config.lightOnNotificationEnabled)
+        obj.put("lightOnNotificationPkgs", encodePkgSet(config.lightOnNotificationPkgs))
+        obj.put("audioFocusHistoryEnabled", config.audioFocusHistoryEnabled)
+
+        obj.put("updatedAtMs", config.updatedAtMs)
+        return obj.toString()
+    }
+
+    fun decodeConfig(json: String?): NoctisConfig {
+        if (json.isNullOrBlank()) return NoctisConfig()
+        return try {
+            val obj = JSONObject(json)
+
+            val reminderCodes = obj.optJSONArray("opsReminderCodes")?.let { arr ->
+                val s = linkedSetOf<Int>()
+                for (i in 0 until arr.length()) s += arr.optInt(i)
+                s
+            } ?: setOf(
+                SensitiveOps.OP_CAMERA,
+                SensitiveOps.OP_RECORD_AUDIO,
+                SensitiveOps.OP_FINE_LOCATION,
+                SensitiveOps.OP_READ_CLIPBOARD
+            )
+
+            val sensorModes = linkedMapOf<UserPkg, SensorOffMode>()
+            obj.optJSONObject("sensorOffModes")?.let { sObj ->
+                val keys = sObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val up = UserPkg.parse(k) ?: continue
+                    val mode = SensorOffMode.fromName(sObj.optString(k))
+                    if (mode != SensorOffMode.DEFAULT) sensorModes[up] = mode
+                }
+            }
+            // Backwards compatibility with v2 sensorOffPkgs array
+            decodePkgSet(obj.optJSONArray("sensorOffPkgs")).forEach { up ->
+                sensorModes.putIfAbsent(up, SensorOffMode.ALWAYS)
+            }
+
+            val cheats = linkedMapOf<UserPkg, PrivacyCheatEntry>()
+            obj.optJSONObject("privacyCheats")?.let { cObj ->
+                val keys = cObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val up = UserPkg.parse(k) ?: continue
+                    val item = cObj.optJSONObject(k) ?: continue
+                    cheats[up] = PrivacyCheatEntry(
+                        spoofAndroidId = item.optString("androidId", ""),
+                        spoofImei = item.optString("imei", ""),
+                        spoofMeid = item.optString("meid", ""),
+                        spoofLine1Number = item.optString("line1", ""),
+                        spoofSimSerial = item.optString("simSerial", ""),
+                        spoofSimCountryIso = item.optString("simCountry", ""),
+                        spoofSimOperatorName = item.optString("simOpName", ""),
+                        spoofNetCountryIso = item.optString("netCountry", ""),
+                        spoofNetOperatorName = item.optString("netOpName", ""),
+                        hideInstalledApps = item.optBoolean("hideApps", false)
+                    )
+                }
+            }
+
+            val customOps = linkedMapOf<String, Int>()
+            obj.optJSONObject("customAppOps")?.let { oObj ->
+                val keys = oObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    customOps[k] = oObj.optInt(k, 0)
+                }
+            }
+
+            val trampRules = mutableListOf<TrampolineRule>()
+            obj.optJSONArray("trampolineRules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    trampRules += TrampolineRule(
+                        id = it.optString("id", "t_$i"),
+                        fromPackage = it.optString("fromPkg", ""),
+                        fromActivity = it.optString("fromAct", "*"),
+                        toPackage = it.optString("toPkg", ""),
+                        toActivity = it.optString("toAct", ""),
+                        enabled = it.optBoolean("enabled", true),
+                        note = it.optString("note", "")
+                    )
+                }
+            }
+
+            val profRules = mutableListOf<ProfileRule>()
+            obj.optJSONArray("profileRules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    profRules += ProfileRule(
+                        id = it.optString("id", "p_$i"),
+                        name = it.optString("name", "规则"),
+                        enabled = it.optBoolean("enabled", true),
+                        trigger = ProfileTrigger.fromName(it.optString("trigger")),
+                        matchPackage = it.optString("matchPkg", "*"),
+                        delaySeconds = it.optInt("delay", 0).coerceAtLeast(0),
+                        action = ProfileAction.fromName(it.optString("action")),
+                        actionTarget = it.optString("target", "")
+                    )
+                }
+            }
+
+            val loaRules = linkedMapOf<UserPkg, LaunchOtherAppRule>()
+            obj.optJSONObject("launchOtherAppRules")?.let { lObj ->
+                val keys = lObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val up = UserPkg.parse(k) ?: continue
+                    val item = lObj.optJSONObject(k) ?: continue
+                    loaRules[up] = LaunchOtherAppRule(
+                        mode = LaunchOtherAppMode.fromName(item.optString("mode")),
+                        allowedTargets = decodeStringSet(item.optJSONArray("allowed"))
+                    )
+                }
+            }
+
+            NoctisConfig(
+                oneKeyBoostFreezeAppEnabled = obj.optBoolean("oneKeyBoostFreezeAppEnabled", false),
+                smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
+                smartFreezeDelaySeconds = obj.optInt("smartFreezeDelaySeconds", 0).coerceAtLeast(0),
+                freezeMethod = FreezeMethod.fromName(obj.optString("freezeMethod", FreezeMethod.DISABLE.name)),
+                enableOnLaunchEnabled = obj.optBoolean("enableOnLaunchEnabled", true),
+                enableOnLaunchByDefault = obj.optBoolean("enableOnLaunchByDefault", true),
+                smartFreezeShowTips = obj.optBoolean("smartFreezeShowTips", false),
+                smartFreezeSkipForeground = obj.optBoolean("smartFreezeSkipForeground", obj.optBoolean("protectForeground", true)),
+                smartFreezeSkipAudio = obj.optBoolean("smartFreezeSkipAudio", obj.optBoolean("protectAudioFocus", true)),
+                smartFreezeSkipNotification = obj.optBoolean("smartFreezeSkipNotification", false),
+                smartFreezeOnTaskRemovedEnabled = obj.optBoolean("smartFreezeOnTaskRemovedEnabled", false),
+                smartFreezePkgs = decodePkgSet(obj.optJSONArray("smartFreezePkgs")),
+                enableOnLaunchPkgs = decodePkgSet(obj.optJSONArray("enableOnLaunchPkgs")),
+                bgRestrictScreenOffEnabled = obj.optBoolean("bgRestrictScreenOffEnabled", true),
+                bgRestrictDelaySeconds = obj.optInt("bgRestrictDelaySeconds", 0).coerceAtLeast(0),
+                bgSkipForeground = obj.optBoolean("bgSkipForeground", true),
+                bgSkipAudioFocus = obj.optBoolean("bgSkipAudioFocus", true),
+                bgSkipNotification = obj.optBoolean("bgSkipNotification", false),
+                bgSkipRecentTask = obj.optBoolean("bgSkipRecentTask", false),
+                bgRestrictPkgs = decodePkgSet(obj.optJSONArray("bgRestrictPkgs")),
+                cleanOnTaskRemovedEnabled = obj.optBoolean("cleanOnTaskRemovedEnabled", false),
+                taskRemovalCleanPkgs = decodePkgSet(obj.optJSONArray("taskRemovalCleanPkgs")),
+                taskRemovalSkipNotification = obj.optBoolean("taskRemovalSkipNotification", true),
+                taskRemovalSkipAudio = obj.optBoolean("taskRemovalSkipAudio", true),
+                taskRemovalSkipVpn = obj.optBoolean("taskRemovalSkipVpn", true),
+                recentForceExcludePkgs = decodePkgSet(obj.optJSONArray("recentForceExcludePkgs")),
+                recentForceIncludePkgs = decodePkgSet(obj.optJSONArray("recentForceIncludePkgs")),
+                startBlockerEnabled = obj.optBoolean("startBlockerEnabled", false),
+                startBlockPkgs = decodePkgSet(obj.optJSONArray("startBlockPkgs")),
+                startRules = decodeStringList(obj.optJSONArray("startRules")),
+                protectAudioFocus = obj.optBoolean("protectAudioFocus", true),
+                protectForeground = obj.optBoolean("protectForeground", true),
+                residentPkgs = decodePkgSet(obj.optJSONArray("residentPkgs")),
+                smartStandbyEnabled = obj.optBoolean("smartStandbyEnabled", false),
+                standbyStopService = obj.optBoolean("standbyStopService", true),
+                standbyUnbindService = obj.optBoolean("standbyUnbindService", false),
+                standbySetInactive = obj.optBoolean("standbySetInactive", true),
+                standbyBlockBgServiceStart = obj.optBoolean("standbyBlockBgServiceStart", true),
+                standbyBypassNotification = obj.optBoolean("standbyBypassNotification", true),
+                standbyBypassVisibleWindow = obj.optBoolean("standbyBypassVisibleWindow", true),
+                smartStandbyPkgs = decodePkgSet(obj.optJSONArray("smartStandbyPkgs")),
+                appLockEnabled = obj.optBoolean("appLockEnabled", false),
+                appLockMethod = AppLockMethod.fromName(obj.optString("appLockMethod")),
+                appLockPinHash = obj.optString("appLockPinHash", ""),
+                appLockCustomHint = obj.optString("appLockCustomHint", ""),
+                appLockTimeoutSeconds = obj.optInt("appLockTimeoutSeconds", 180).coerceAtLeast(10),
+                appLockOnScreenOff = obj.optBoolean("appLockOnScreenOff", true),
+                appLockOnAppSwitch = obj.optBoolean("appLockOnAppSwitch", false),
+                appLockOnTaskRemoved = obj.optBoolean("appLockOnTaskRemoved", true),
+                appLockWhitelistComponents = decodeStringSet(obj.optJSONArray("appLockWhitelistComponents")),
+                appLockPkgs = decodePkgSet(obj.optJSONArray("appLockPkgs")),
+                taskBlurEnabled = obj.optBoolean("taskBlurEnabled", false),
+                taskBlurMode = BlurMode.fromName(obj.optString("taskBlurMode")),
+                taskBlurPkgs = decodePkgSet(obj.optJSONArray("taskBlurPkgs")),
+                opsReminderEnabled = obj.optBoolean("opsReminderEnabled", false),
+                opsReminderToastEnabled = obj.optBoolean("opsReminderToastEnabled", true),
+                opsReminderCodes = reminderCodes,
+                opsReminderPkgs = decodePkgSet(obj.optJSONArray("opsReminderPkgs")),
+                sensorOffEnabled = obj.optBoolean("sensorOffEnabled", false),
+                globalSensorOff = obj.optBoolean("globalSensorOff", false),
+                sensorOffModes = sensorModes,
+                preventUninstallPkgs = decodePkgSet(obj.optJSONArray("preventUninstallPkgs")),
+                preventClearDataPkgs = decodePkgSet(obj.optJSONArray("preventClearDataPkgs")),
+                preventUpdatePkgs = decodePkgSet(obj.optJSONArray("preventUpdatePkgs")),
+                privacyCheatEnabled = obj.optBoolean("privacyCheatEnabled", false),
+                privacyCheats = cheats,
+                customAppOps = customOps,
+                trampolineEnabled = obj.optBoolean("trampolineEnabled", false),
+                trampolineRules = trampRules,
+                profileEnabled = obj.optBoolean("profileEnabled", false),
+                profileRules = profRules,
+                wakelockBlockerEnabled = obj.optBoolean("wakelockBlockerEnabled", false),
+                blockedWakelocks = decodeStringSet(obj.optJSONArray("blockedWakelocks")),
+                launchOtherAppEnabled = obj.optBoolean("launchOtherAppEnabled", false),
+                launchOtherAppRules = loaRules,
+                shortcutCleanerEnabled = obj.optBoolean("shortcutCleanerEnabled", false),
+                hiddenShortcuts = decodeStringSet(obj.optJSONArray("hiddenShortcuts")),
+                notificationRecorderEnabled = obj.optBoolean("notificationRecorderEnabled", false),
+                lightOnNotificationEnabled = obj.optBoolean("lightOnNotificationEnabled", false),
+                lightOnNotificationPkgs = decodePkgSet(obj.optJSONArray("lightOnNotificationPkgs")),
+                audioFocusHistoryEnabled = obj.optBoolean("audioFocusHistoryEnabled", true),
+                updatedAtMs = obj.optLong("updatedAtMs", 0L)
+            )
+        } catch (_: Throwable) {
+            NoctisConfig()
+        }
+    }
+
+    fun encodeStatus(status: RuntimeStatus): String {
+        val obj = JSONObject()
+        obj.put("active", status.active)
+        obj.put("frameworkName", status.frameworkName)
+        obj.put("frameworkVersion", status.frameworkVersion)
+        obj.put("apiVersion", status.apiVersion)
+        obj.put("sdkInt", status.sdkInt)
+        obj.put("bootTimeMs", status.bootTimeMs)
+        obj.put("lastUpdatedMs", status.lastUpdatedMs)
+        obj.put("configSource", status.configSource)
+        val hooksObj = JSONObject()
+        status.hooks.forEach { (k, v) -> hooksObj.put(k, v) }
+        obj.put("hooks", hooksObj)
+
+        obj.put("unfreezeCount", status.unfreezeCount)
+        obj.put("freezeCount", status.freezeCount)
+        obj.put("forceStopCount", status.forceStopCount)
+        obj.put("startBlockedCount", status.startBlockedCount)
+        obj.put("wakelockBlockedCount", status.wakelockBlockedCount)
+        obj.put("launchOtherBlockedCount", status.launchOtherBlockedCount)
+        obj.put("appLockInterceptCount", status.appLockInterceptCount)
+        obj.put("trampolineCount", status.trampolineCount)
+        obj.put("preventProtectCount", status.preventProtectCount)
+        obj.put("privacyRemindCount", status.privacyRemindCount)
+        obj.put("shortcutFilterCount", status.shortcutFilterCount)
+        obj.put("profileTriggerCount", status.profileTriggerCount)
+        obj.put("standbyCount", status.standbyCount)
+
+        obj.put("heldWakeLocks", JSONArray(status.heldWakeLocks))
+        obj.put("seenWakelocks", JSONArray(status.seenWakelocks))
+        obj.put("seenShortcuts", JSONArray(status.seenShortcuts))
+
+        val srArr = JSONArray()
+        status.startRecords.forEach { r ->
+            srArr.put(
+                JSONObject().put("ts", r.timestampMs).put("pkg", r.targetPkg).put("uid", r.userId)
+                    .put("caller", r.callerInfo).put("kind", r.kind).put("detail", r.detail)
+            )
+        }
+        obj.put("startRecords", srArr)
+
+        val privArr = JSONArray()
+        status.privacyEvents.forEach { p ->
+            privArr.put(
+                JSONObject().put("ts", p.timestampMs).put("pkg", p.packageName).put("uid", p.userId)
+                    .put("code", p.opCode).put("name", p.opName).put("blocked", p.blocked)
+            )
+        }
+        obj.put("privacyEvents", privArr)
+
+        val cheatArr = JSONArray()
+        status.cheatRecords.forEach { c ->
+            cheatArr.put(
+                JSONObject().put("ts", c.timestampMs).put("pkg", c.packageName)
+                    .put("field", c.fieldName).put("val", c.spoofedValue)
+            )
+        }
+        obj.put("cheatRecords", cheatArr)
+
+        val notifArr = JSONArray()
+        status.notifications.forEach { n ->
+            notifArr.put(
+                JSONObject().put("ts", n.timestampMs).put("pkg", n.packageName).put("uid", n.userId)
+                    .put("title", n.title).put("text", n.text)
+            )
+        }
+        obj.put("notifications", notifArr)
+
+        val audioArr = JSONArray()
+        status.audioFocusHistory.forEach { a ->
+            audioArr.put(
+                JSONObject().put("ts", a.timestampMs).put("pkg", a.packageName)
+                    .put("uid", a.userId).put("gain", a.focusGain)
+            )
+        }
+        obj.put("audioFocusHistory", audioArr)
+
+        val eventsArr = JSONArray()
+        status.events.forEach { ev ->
+            eventsArr.put(
+                JSONObject().put("ts", ev.timestampMs).put("type", ev.type)
+                    .put("target", ev.target).put("detail", ev.detail)
+            )
+        }
+        obj.put("events", eventsArr)
+        return obj.toString()
+    }
+
+    fun decodeStatus(json: String?): RuntimeStatus {
+        if (json.isNullOrBlank()) return RuntimeStatus()
+        return try {
+            val obj = JSONObject(json)
+            val hooks = linkedMapOf<String, String>()
+            obj.optJSONObject("hooks")?.let { hObj ->
+                val it = hObj.keys()
+                while (it.hasNext()) {
+                    val key = it.next()
+                    hooks[key] = hObj.optString(key, "")
+                }
+            }
+            val startRecs = mutableListOf<StartBlockRecord>()
+            obj.optJSONArray("startRecords")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    startRecs += StartBlockRecord(
+                        r.optLong("ts", 0L), r.optString("pkg", ""), r.optInt("uid", 0),
+                        r.optString("caller", ""), r.optString("kind", ""), r.optString("detail", "")
+                    )
+                }
+            }
+            val privEvents = mutableListOf<PrivacyOpEvent>()
+            obj.optJSONArray("privacyEvents")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    privEvents += PrivacyOpEvent(
+                        p.optLong("ts", 0L), p.optString("pkg", ""), p.optInt("uid", 0),
+                        p.optInt("code", -1), p.optString("name", ""), p.optBoolean("blocked", false)
+                    )
+                }
+            }
+            val cheatRecs = mutableListOf<PrivacyCheatRecord>()
+            obj.optJSONArray("cheatRecords")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val c = arr.optJSONObject(i) ?: continue
+                    cheatRecs += PrivacyCheatRecord(
+                        c.optLong("ts", 0L), c.optString("pkg", ""),
+                        c.optString("field", ""), c.optString("val", "")
+                    )
+                }
+            }
+            val notifs = mutableListOf<NotificationRecord>()
+            obj.optJSONArray("notifications")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val n = arr.optJSONObject(i) ?: continue
+                    notifs += NotificationRecord(
+                        n.optLong("ts", 0L), n.optString("pkg", ""), n.optInt("uid", 0),
+                        n.optString("title", ""), n.optString("text", "")
+                    )
+                }
+            }
+            val audioHist = mutableListOf<AudioFocusRecord>()
+            obj.optJSONArray("audioFocusHistory")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    audioHist += AudioFocusRecord(
+                        a.optLong("ts", 0L), a.optString("pkg", ""),
+                        a.optInt("uid", 0), a.optInt("gain", 0)
+                    )
+                }
+            }
+            val events = mutableListOf<RuntimeEvent>()
+            obj.optJSONArray("events")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    events += RuntimeEvent(
+                        e.optLong("ts", 0L), e.optString("type", ""),
+                        e.optString("target", ""), e.optString("detail", "")
+                    )
+                }
+            }
+            RuntimeStatus(
+                active = obj.optBoolean("active", false),
+                frameworkName = obj.optString("frameworkName", ""),
+                frameworkVersion = obj.optString("frameworkVersion", ""),
+                apiVersion = obj.optInt("apiVersion", 0),
+                sdkInt = obj.optInt("sdkInt", 0),
+                bootTimeMs = obj.optLong("bootTimeMs", 0L),
+                lastUpdatedMs = obj.optLong("lastUpdatedMs", 0L),
+                configSource = obj.optString("configSource", "unknown"),
+                hooks = hooks,
+                unfreezeCount = obj.optInt("unfreezeCount", 0),
+                freezeCount = obj.optInt("freezeCount", 0),
+                forceStopCount = obj.optInt("forceStopCount", 0),
+                startBlockedCount = obj.optInt("startBlockedCount", 0),
+                wakelockBlockedCount = obj.optInt("wakelockBlockedCount", 0),
+                launchOtherBlockedCount = obj.optInt("launchOtherBlockedCount", 0),
+                appLockInterceptCount = obj.optInt("appLockInterceptCount", 0),
+                trampolineCount = obj.optInt("trampolineCount", 0),
+                preventProtectCount = obj.optInt("preventProtectCount", 0),
+                privacyRemindCount = obj.optInt("privacyRemindCount", 0),
+                shortcutFilterCount = obj.optInt("shortcutFilterCount", 0),
+                profileTriggerCount = obj.optInt("profileTriggerCount", 0),
+                standbyCount = obj.optInt("standbyCount", 0),
+                heldWakeLocks = decodeStringList(obj.optJSONArray("heldWakeLocks")),
+                seenWakelocks = decodeStringList(obj.optJSONArray("seenWakelocks")),
+                seenShortcuts = decodeStringList(obj.optJSONArray("seenShortcuts")),
+                startRecords = startRecs,
+                privacyEvents = privEvents,
+                cheatRecords = cheatRecs,
+                notifications = notifs,
+                audioFocusHistory = audioHist,
+                events = events
+            )
+        } catch (_: Throwable) {
+            RuntimeStatus()
+        }
+    }
+
+    private fun encodePkgSet(set: Set<UserPkg>): JSONArray {
+        val arr = JSONArray()
+        set.sorted().forEach { arr.put(it.toKey()) }
+        return arr
+    }
+
+    private fun decodePkgSet(arr: JSONArray?): Set<UserPkg> {
+        if (arr == null) return emptySet()
+        val out = linkedSetOf<UserPkg>()
+        for (i in 0 until arr.length()) {
+            UserPkg.parse(arr.optString(i, ""))?.let { out += it }
+        }
+        return out
+    }
+
+    private fun decodeStringSet(arr: JSONArray?): Set<String> {
+        if (arr == null) return emptySet()
+        val out = linkedSetOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) out += s
+        }
+        return out
+    }
+
+    private fun decodeStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) out += s
+        }
+        return out
+    }
+}

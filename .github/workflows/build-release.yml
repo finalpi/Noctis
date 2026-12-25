@@ -1,0 +1,154 @@
+name: Build & Release Noctis
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Test & Build Release APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android 37 SDK & Build Tools
+        shell: bash
+        run: |
+          SDKMANAGER="$(find "${ANDROID_HOME}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found under ANDROID_HOME=${ANDROID_HOME}" >&2
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run JVM unit tests
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Prepare release signing keystore
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.NOCTIS_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            KS_FILE="${RUNNER_TEMP}/noctis-release.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KS_FILE"
+            echo "NOCTIS_KEYSTORE_PATH=$KS_FILE" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "Release tag build requires NOCTIS_KEYSTORE_BASE64 secret!" >&2
+              exit 1
+            fi
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK
+        shell: bash
+        env:
+          NOCTIS_KEYSTORE_PASSWORD: ${{ secrets.NOCTIS_KEYSTORE_PASSWORD }}
+          NOCTIS_KEY_ALIAS: ${{ secrets.NOCTIS_KEY_ALIAS }}
+          NOCTIS_KEY_PASSWORD: ${{ secrets.NOCTIS_KEY_PASSWORD }}
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify APK signature & generate checksums
+        id: package
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          APK_NAME="Noctis-${VERSION}.apk"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+          CERT_INFO="$("$APKSIGNER" verify --verbose --print-certs "dist/${APK_NAME}")"
+          echo "$CERT_INFO"
+          CERT_SHA256="$(echo "$CERT_INFO" | grep -m1 'certificate SHA-256 digest:' | awk '{print $NF}')"
+
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          APK_SHA256="$(awk '{print $1}' "dist/${APK_NAME}.sha256")"
+          APK_SIZE="$(stat -c%s "dist/${APK_NAME}")"
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=${CERT_SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up temporary keystore
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/noctis-release.jks"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Noctis-${{ steps.package.outputs.version }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+          APK_NAME: ${{ steps.package.outputs.apk_name }}
+          APK_SHA256: ${{ steps.package.outputs.apk_sha256 }}
+          APK_SIZE: ${{ steps.package.outputs.apk_size }}
+          CERT_SHA256: ${{ steps.package.outputs.cert_sha256 }}
+        run: |
+          cat > release_notes.md <<EOF
+          ## Noctis ${TAG}
+
+          开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 KernelSU / Magisk Root 与 LSPosed API 101/102）。
+
+          ### 构建与签名校验
+          - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
+          - **APK SHA-256**：\`${APK_SHA256}\`
+          - **签名证书 SHA-256**：\`${CERT_SHA256}\`
+          - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
+
+          ### 使用说明
+          1. 安装 APK 后，在 **KernelSU / Magisk** 授予 \`Noctis\` Root 权限。
+          2. 在 **LSPosed** 中勾选启用 \`Noctis\`（作用域已静态锁定系统框架 \`android\`）并重启生效。
+          3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，下拉控制栏支持「一键冻结 / 一键加速」系统磁贴。
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Noctis $TAG" --notes-file release_notes.md
+            gh release upload "$TAG" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" --clobber
+          else
+            gh release create "$TAG" "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" \
+              --title "Noctis $TAG" \
+              --notes-file release_notes.md
+          fi

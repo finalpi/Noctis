@@ -1,0 +1,65 @@
+package io.github.noctis.ui
+
+enum class FeatureRoute(val title: String) {
+    HOME("Noctis"),
+
+    // 核心控制 (8)
+    PROCESS_MANAGE("正在运行 · 进程管理"),
+    RUNNING_APP_DETAIL("进程与服务详情"),
+    START_BLOCK("后台启动"),
+    BG_RESTRICT("后台运行"),
+    TASK_CLEAN("任务清理"),
+    SMART_FREEZE("智能冻结"),
+    RECENT_APPS("最近打开的应用"),
+    ALL_APPS("查看全部应用"),
+    APP_DETAIL("应用详情与组件管理"),
+
+    // 隐私 (9)
+    PRIVACY_CHEAT("隐匿"),
+    APP_OPS("权限管理"),
+    APP_LOCK("应用锁"),
+    TASK_BLUR("卡片模糊"),
+    OPS_REMINDER("隐私提醒"),
+    SENSOR_OFF("关闭传感器"),
+    PREVENT_UNINSTALL("阻止卸载"),
+    PREVENT_CLEAR_DATA("阻止清除数据"),
+    PREVENT_UPDATE("阻止更新"),
+
+    // 拓展 (8)
+    TRAMPOLINE("移花接木"),
+    PROFILES("情景模式"),
+    SMART_STANDBY("乖巧模式"),
+    WAKELOCK_BLOCKER("唤醒锁拦截"),
+    DUAL_APPS("经典双开"),
+    LAUNCH_OTHER_APP("打开其他应用"),
+    RESIDENT("后台保护"),
+    SHORTCUT_CLEANER("净化快捷方式"),
+
+    // 通知中心 (3)
+    LIGHT_ON_NOTIFICATION("息屏通知亮屏"),
+    NOTIFICATION_RECORDER("通知记录"),
+    AUDIO_FOCUS_HISTORY("音频焦点历史"),
+
+    // 系统与诊断
+    LOGS("内核日志与诊断")
+}
+
+enum class PkgSetRuleKind {
+    SMART_FREEZE,
+    ENABLE_ON_LAUNCH,
+    BG_RESTRICT,
+    TASK_REMOVAL_CLEAN,
+    START_BLOCK,
+    RESIDENT,
+    SMART_STANDBY,
+    APP_LOCK,
+    TASK_BLUR,
+    OPS_REMINDER_PKG,
+    SENSOR_OFF,
+    PREVENT_UNINSTALL,
+    PREVENT_CLEAR_DATA,
+    PREVENT_UPDATE,
+    RECENT_EXCLUDE,
+    RECENT_INCLUDE,
+    LIGHT_ON_NOTIFICATION
+}

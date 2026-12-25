@@ -1,0 +1,436 @@
+package io.github.noctis.xposed
+
+import android.app.ActivityManager
+import android.app.AppOpsManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
+import android.os.Binder
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.widget.Toast
+import io.github.noctis.model.UserPkg
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.concurrent.ConcurrentHashMap
+
+class SystemBridge(
+    private val classLoader: ClassLoader,
+    private val logWarn: (String, Throwable?) -> Unit
+) {
+    @Volatile
+    private var cachedIPackageManager: Any? = null
+
+    @Volatile
+    private var cachedIUsageStats: Any? = null
+
+    @Volatile
+    private var getEnabledMethod: Method? = null
+
+    @Volatile
+    private var setEnabledMethod: Method? = null
+
+    @Volatile
+    private var isSuspendedMethod: Method? = null
+
+    @Volatile
+    private var setSuspendedMethod: Method? = null
+
+    @Volatile
+    private var queryIntentActivitiesMethod: Method? = null
+
+    @Volatile
+    private var getPackagesForUidMethod: Method? = null
+
+    @Volatile
+    private var setAppInactiveMethod: Method? = null
+
+    private val fieldCache = ConcurrentHashMap<String, Field>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun showSystemToast(context: Context?, message: String) {
+        val ctx = context ?: return
+        mainHandler.post {
+            runCatching { Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show() }
+        }
+    }
+
+    fun wakeUpScreen(context: Context?, reason: String) {
+        val ctx = context ?: return
+        withClearedIdentity {
+            runCatching {
+                val pm = ctx.getSystemService(PowerManager::class.java) ?: return@runCatching
+                if (!pm.isInteractive) {
+                    val m = pm.javaClass.methods.firstOrNull {
+                        it.name == "wakeUp" && it.parameterTypes.size >= 1 && it.parameterTypes[0] == Long::class.javaPrimitiveType
+                    } ?: return@runCatching
+                    val now = SystemClock.uptimeMillis()
+                    when (m.parameterTypes.size) {
+                        1 -> m.invoke(pm, now)
+                        2 -> m.invoke(pm, now, reason)
+                        else -> m.invoke(pm, now, 0, reason)
+                    }
+                }
+            }
+        }
+    }
+
+    fun getIPackageManager(): Any? {
+        cachedIPackageManager?.let { return it }
+        return resolveBinderService("package", "android.content.pm.IPackageManager\$Stub")?.also {
+            cachedIPackageManager = it
+        }
+    }
+
+    fun getIUsageStatsManager(): Any? {
+        cachedIUsageStats?.let { return it }
+        return resolveBinderService("usagestats", "android.app.usage.IUsageStatsManager\$Stub")?.also {
+            cachedIUsageStats = it
+        }
+    }
+
+    private fun resolveBinderService(serviceName: String, stubClassName: String): Any? {
+        return runCatching {
+            val smClass = Class.forName("android.os.ServiceManager", false, classLoader)
+            val getService = smClass.getDeclaredMethod("getService", String::class.java)
+            val binder = getService.invoke(null, serviceName) as? IBinder ?: return null
+            val stubClass = Class.forName(stubClassName, false, classLoader)
+            val asInterface = stubClass.getDeclaredMethod("asInterface", IBinder::class.java)
+            asInterface.invoke(null, binder)
+        }.onFailure {
+            logWarn("Failed to resolve binder service $serviceName", it)
+        }.getOrNull()
+    }
+
+    fun getApplicationEnabledSetting(pkg: String, userId: Int): Int {
+        val pm = getIPackageManager() ?: return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        return withClearedIdentity {
+            runCatching {
+                val m = getEnabledMethod ?: pm.javaClass
+                    .getMethod("getApplicationEnabledSetting", String::class.java, Int::class.javaPrimitiveType)
+                    .also { getEnabledMethod = it }
+                (m.invoke(pm, pkg, userId) as? Int) ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        }
+    }
+
+    fun isPackageDisabled(pkg: String, userId: Int): Boolean {
+        val state = getApplicationEnabledSetting(pkg, userId)
+        return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER ||
+            state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+    }
+
+    fun isPackageSuspended(pkg: String, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = isSuspendedMethod ?: pm.javaClass
+                    .getMethod("isPackageSuspendedForUser", String::class.java, Int::class.javaPrimitiveType)
+                    .also { isSuspendedMethod = it }
+                (m.invoke(pm, pkg, userId) as? Boolean) ?: false
+            }.getOrDefault(false)
+        }
+    }
+
+    fun setApplicationEnabledSetting(pkg: String, newState: Int, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = setEnabledMethod ?: pm.javaClass.getMethod(
+                    "setApplicationEnabledSetting",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    String::class.java
+                ).also { setEnabledMethod = it }
+                m.invoke(pm, pkg, newState, 0, userId, "android")
+                true
+            }.onFailure {
+                logWarn("setApplicationEnabledSetting failed for $pkg (u$userId)", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun setPackageSuspended(pkg: String, suspended: Boolean, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = setSuspendedMethod ?: pm.javaClass.methods
+                    .firstOrNull { it.name == "setPackagesSuspendedAsUser" }
+                    ?.also { setSuspendedMethod = it }
+                    ?: return@runCatching false
+
+                val params = m.parameterTypes
+                val args = arrayOfNulls<Any>(params.size)
+                args[0] = arrayOf(pkg)
+                args[1] = suspended
+                val intIndices = mutableListOf<Int>()
+                for (i in 2 until params.size) {
+                    when {
+                        params[i] == String::class.java -> args[i] = "android"
+                        params[i] == Int::class.javaPrimitiveType -> intIndices += i
+                        params[i] == Boolean::class.javaPrimitiveType -> args[i] = false
+                        else -> args[i] = null
+                    }
+                }
+                when (intIndices.size) {
+                    1 -> args[intIndices[0]] = userId
+                    2 -> {
+                        args[intIndices[0]] = 0
+                        args[intIndices[1]] = userId
+                    }
+                    3 -> {
+                        args[intIndices[0]] = 0
+                        args[intIndices[1]] = 0
+                        args[intIndices[2]] = userId
+                    }
+                    else -> intIndices.forEachIndexed { idx, pIdx ->
+                        args[pIdx] = if (idx == intIndices.lastIndex) userId else 0
+                    }
+                }
+                m.invoke(pm, *args)
+                true
+            }.onFailure {
+                logWarn("setPackagesSuspendedAsUser failed for $pkg (u$userId)", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun setAppInactive(pkg: String, inactive: Boolean, userId: Int): Boolean {
+        val usm = getIUsageStatsManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = setAppInactiveMethod ?: usm.javaClass.getMethod(
+                    "setAppInactive",
+                    String::class.java,
+                    Boolean::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                ).also { setAppInactiveMethod = it }
+                m.invoke(usm, pkg, inactive, userId)
+                true
+            }.onFailure {
+                logWarn("setAppInactive failed for $pkg (u$userId)", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    /** Stops non-foreground background services of target package via AMS.getServices + context.stopService */
+    fun stopServicesForPackage(ams: Any?, context: Context?, target: UserPkg): Int {
+        if (ams == null || context == null) return 0
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("getServices", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                @Suppress("UNCHECKED_CAST")
+                val services = m.invoke(ams, 200, 0) as? List<ActivityManager.RunningServiceInfo> ?: return@runCatching 0
+                var count = 0
+                for (svc in services) {
+                    val comp = svc.service ?: continue
+                    val svcUserId = svc.uid / 100000
+                    if (comp.packageName == target.packageName && svcUserId == target.userId && !svc.foreground) {
+                        runCatching {
+                            val stopIntent = Intent().setComponent(comp)
+                            if (context.stopService(stopIntent)) count++
+                        }
+                    }
+                }
+                count
+            }.getOrDefault(0)
+        }
+    }
+
+    fun getRecentTaskPackages(atms: Any?): Set<UserPkg> {
+        if (atms == null) return emptySet()
+        return withClearedIdentity {
+            runCatching {
+                val m = atms.javaClass.methods.firstOrNull {
+                    it.name == "getRecentTasks" && it.parameterTypes.size == 3
+                } ?: return@runCatching emptySet()
+                val slice = m.invoke(atms, 30, 0, 0) ?: return@runCatching emptySet()
+                val list = when (slice) {
+                    is List<*> -> slice
+                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
+                } ?: return@runCatching emptySet()
+                val out = linkedSetOf<UserPkg>()
+                for (item in list) {
+                    val rt = item as? ActivityManager.RecentTaskInfo ?: continue
+                    val pkg = rt.baseIntent.component?.packageName ?: rt.topActivity?.packageName ?: continue
+                    val uid = (readField(rt, "userId") as? Int) ?: 0
+                    out += UserPkg(uid, pkg)
+                }
+                out
+            }.getOrDefault(emptySet())
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun findMatchingDisabledCandidate(
+        intent: Intent,
+        resolvedType: String?,
+        userId: Int,
+        candidates: Set<UserPkg>
+    ): UserPkg? {
+        if (candidates.isEmpty()) return null
+        val pm = getIPackageManager() ?: return null
+        return withClearedIdentity {
+            runCatching {
+                val m = queryIntentActivitiesMethod ?: pm.javaClass.methods
+                    .firstOrNull {
+                        it.name == "queryIntentActivities" &&
+                            it.parameterTypes.size == 4 &&
+                            it.parameterTypes[0] == Intent::class.java
+                    }?.also { queryIntentActivitiesMethod = it }
+                    ?: return@runCatching null
+
+                val flagsValue: Any = if (m.parameterTypes[2] == Long::class.javaPrimitiveType) {
+                    (PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DEFAULT_ONLY).toLong()
+                } else {
+                    PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_DEFAULT_ONLY
+                }
+
+                val slice = m.invoke(pm, intent, resolvedType, flagsValue, userId) ?: return@runCatching null
+                val list = when (slice) {
+                    is List<*> -> slice
+                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
+                } ?: return@runCatching null
+
+                for (item in list) {
+                    val ri = item as? ResolveInfo ?: continue
+                    val pkg = ri.activityInfo?.packageName ?: continue
+                    val candidate = UserPkg(userId, pkg)
+                    if (candidate in candidates && (isPackageDisabled(pkg, userId) || isPackageSuspended(pkg, userId))) {
+                        return@runCatching candidate
+                    }
+                }
+                null
+            }.getOrNull()
+        }
+    }
+
+    fun forceStopPackage(ams: Any, pkg: String, userId: Int): Boolean {
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("forceStopPackage", String::class.java, Int::class.javaPrimitiveType)
+                m.invoke(ams, pkg, userId)
+                true
+            }.onFailure {
+                logWarn("forceStopPackage failed for $pkg (u$userId)", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun getForegroundPackage(ams: Any?, atms: Any?): UserPkg? {
+        val target = atms ?: ams ?: return null
+        return withClearedIdentity {
+            runCatching {
+                val m = target.javaClass.getMethod("getFocusedRootTaskInfo")
+                val info = m.invoke(target) ?: return@runCatching null
+                val topActivity = readField(info, "topActivity") as? ComponentName
+                    ?: readField(info, "baseActivity") as? ComponentName
+                    ?: return@runCatching null
+                val userId = (readField(info, "userId") as? Int) ?: 0
+                UserPkg(userId, topActivity.packageName)
+            }.getOrNull()
+        }
+    }
+
+    fun getPackagesForUid(uid: Int): Array<String> {
+        val pm = getIPackageManager() ?: return emptyArray()
+        return withClearedIdentity {
+            runCatching {
+                val m = getPackagesForUidMethod ?: pm.javaClass
+                    .getMethod("getPackagesForUid", Int::class.javaPrimitiveType)
+                    .also { getPackagesForUidMethod = it }
+                @Suppress("UNCHECKED_CAST")
+                (m.invoke(pm, uid) as? Array<String>) ?: emptyArray()
+            }.getOrDefault(emptyArray())
+        }
+    }
+
+    fun getActiveAudioFocusPackages(mediaFocusControl: Any?): Set<UserPkg> {
+        if (mediaFocusControl == null) return emptySet()
+        return runCatching {
+            val stack = readField(mediaFocusControl, "mFocusStack") as? Collection<*> ?: return emptySet()
+            val snapshot = synchronized(stack) { ArrayList(stack) }
+            val result = linkedSetOf<UserPkg>()
+            for (requester in snapshot) {
+                if (requester == null) continue
+                val pkg = readField(requester, "mPackageName") as? String ?: continue
+                val uid = (readField(requester, "mCallingUid") as? Int) ?: 0
+                val userId = if (uid >= 0) uid / 100000 else 0
+                result += UserPkg(userId, pkg)
+            }
+            result
+        }.getOrDefault(emptySet())
+    }
+
+    fun createSyncNotedAppOp(mode: Int, opCode: Int, attributionTag: String?, pkg: String): Any? {
+        return runCatching {
+            val clazz = Class.forName("android.app.SyncNotedAppOp", false, classLoader)
+            val ctor4 = clazz.constructors.firstOrNull { it.parameterTypes.size == 4 }
+            if (ctor4 != null) return@runCatching ctor4.newInstance(mode, opCode, attributionTag, pkg)
+            val ctor3 = clazz.constructors.firstOrNull { it.parameterTypes.size == 3 }
+            ctor3?.newInstance(mode, opCode, attributionTag)
+        }.getOrNull()
+    }
+
+    fun extractTaskUserPkg(task: Any): UserPkg? {
+        val comp = readField(task, "realActivity") as? ComponentName
+            ?: readField(task, "origActivity") as? ComponentName
+        val pkg = comp?.packageName ?: runCatching {
+            task.javaClass.getMethod("getBasePackageName").invoke(task) as? String
+        }.getOrNull() ?: return null
+        val userId = (readField(task, "mUserId") as? Int) ?: 0
+        return UserPkg(userId, pkg)
+    }
+
+    fun readField(instance: Any, fieldName: String): Any? {
+        val key = "${instance.javaClass.name}#$fieldName"
+        val field = fieldCache[key] ?: findFieldHierarchy(instance.javaClass, fieldName)?.also {
+            fieldCache[key] = it
+        } ?: return null
+        return runCatching { field.get(instance) }.getOrNull()
+    }
+
+    fun writeField(instance: Any, fieldName: String, value: Any?): Boolean {
+        val key = "${instance.javaClass.name}#$fieldName"
+        val field = fieldCache[key] ?: findFieldHierarchy(instance.javaClass, fieldName)?.also {
+            fieldCache[key] = it
+        } ?: return false
+        return runCatching {
+            field.set(instance, value)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun findFieldHierarchy(clazz: Class<*>, fieldName: String): Field? {
+        var cur: Class<*>? = clazz
+        while (cur != null && cur != Any::class.java) {
+            try {
+                return cur.getDeclaredField(fieldName).apply { isAccessible = true }
+            } catch (_: NoSuchFieldException) {
+                cur = cur.superclass
+            }
+        }
+        return null
+    }
+
+    private inline fun <T> withClearedIdentity(block: () -> T): T {
+        val token = Binder.clearCallingIdentity()
+        return try {
+            block()
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    companion object {
+        const val MODE_IGNORED = AppOpsManager.MODE_IGNORED
+    }
+}

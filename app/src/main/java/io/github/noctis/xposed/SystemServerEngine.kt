@@ -1,0 +1,1021 @@
+package io.github.noctis.xposed
+
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.ProfileTrigger
+import io.github.noctis.model.UserPkg
+import io.github.libxposed.api.XposedInterface
+import java.io.File
+import java.lang.reflect.Executable
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Noctis core system_server engine (v3):
+ * - Safe ActiveServices.startServiceLocked (null) + bindServiceLocked (0) instead of crashing IFW.checkService
+ * - Real-time ActivityRecord.setState foreground/app-switch tracking (AppLock on switch, SmartStandby on background, Profile APP_STOPPED)
+ * - Active Notification tracking + Light-on-Notification + BG/TaskRemoval/Standby skipNotification
+ * - Launch-Other-App 4 modes (ALLOW / ASK interactive dialog / ALLOW_WHITELIST / BLOCK)
+ * - AppLock 3 re-verify triggers (ScreenOff / AppSwitch / TaskRemoved) + whitelist components
+ * - SmartStandby 6 sub-switches (stopService, setInactive, blockBgServiceStart, bypassNotification, etc.)
+ * - PrivacyHooks + ExtensionHooks (DualApps profile unlock, WakeLock held tracking, both Shortcut paths)
+ */
+class SystemServerEngine(
+    private val xposed: XposedInterface,
+    private val classLoader: ClassLoader
+) {
+    private val bridge = SystemBridge(classLoader) { msg, err ->
+        if (err != null) xposed.log(Log.WARN, TAG, msg, err) else xposed.log(Log.WARN, TAG, msg)
+    }
+
+    private val statusWriter = RuntimeStatusWriter(
+        frameworkName = runCatching { xposed.frameworkName }.getOrDefault("LSPosed"),
+        frameworkVersion = runCatching { xposed.frameworkVersion }.getOrDefault("unknown"),
+        apiVersion = runCatching { xposed.apiVersion }.getOrDefault(XposedInterface.API_102),
+        sdkInt = Build.VERSION.SDK_INT
+    )
+
+    private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
+    private val reentrantResolveGuard = ThreadLocal.withInitial { false }
+
+    /** Maps "userId:pkg" -> unlock expiry ms for AppLock */
+    private val appLockUnlockedUntil = ConcurrentHashMap<String, Long>()
+
+    /** Maps "callerPkg|targetPkg" -> temporary allow expiry ms for Launch-Other-App ASK dialog */
+    private val launchOtherAllowedUntil = ConcurrentHashMap<String, Long>()
+
+    /** Currently active notification packages */
+    private val activeNotificationPkgs: MutableSet<UserPkg> = Collections.newSetFromMap(ConcurrentHashMap())
+
+    @Volatile
+    private var lastResumedPkg: UserPkg? = null
+
+    @Volatile
+    private var config: NoctisConfig = NoctisConfig()
+
+    @Volatile
+    private var remotePrefs: SharedPreferences? = null
+
+    @Volatile
+    private var amsInstance: Any? = null
+
+    @Volatile
+    private var atmsInstance: Any? = null
+
+    @Volatile
+    private var systemContext: Context? = null
+
+    @Volatile
+    private var mediaFocusControl: Any? = null
+
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var systemReceiver: BroadcastReceiver? = null
+
+    private val privacyHooks = PrivacyHooks(
+        xposed = xposed,
+        classLoader = classLoader,
+        bridge = bridge,
+        statusWriter = statusWriter,
+        configProvider = { config },
+        contextProvider = { systemContext },
+        foregroundProvider = { lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance) },
+        registerHook = ::registerHook
+    )
+
+    private val extensionHooks = ExtensionHooks(
+        xposed = xposed,
+        classLoader = classLoader,
+        bridge = bridge,
+        statusWriter = statusWriter,
+        configProvider = { config },
+        contextProvider = { systemContext },
+        activeNotificationPkgs = activeNotificationPkgs,
+        registerHook = ::registerHook
+    )
+
+    private val profileExecutor = ProfileExecutor(
+        configProvider = { config },
+        handlerProvider = { workerHandler },
+        statusWriter = statusWriter,
+        onFreezeApp = { target, reason -> freezeSingleInternal(target, config.freezeMethod, reason) },
+        onUnfreezeApp = { target, reason -> unfreezeIfNeeded(target, reason) },
+        onFreezeAll = { performScreenOffFreeze() },
+        onForceStopApp = { target, reason ->
+            amsInstance?.let { ams ->
+                if (bridge.forceStopPackage(ams, target.packageName, target.userId)) {
+                    statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, target.toKey(), reason)
+                }
+            }
+        },
+        onForceStopAllBg = { performScreenOffBgClean() },
+        onStandbyIdle = { target, reason -> applyStandbyToPackage(target, reason) },
+        onShowToast = { msg -> bridge.showSystemToast(systemContext, msg) }
+    )
+
+    private val screenOffFreezeRunnable = Runnable { performScreenOffFreeze() }
+    private val screenOffCleanRunnable = Runnable { performScreenOffBgClean() }
+    private val screenOffStandbyRunnable = Runnable { performScreenOffStandby() }
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        when (key) {
+            ConfigCodec.KEY_CONFIG_JSON, null -> reloadFromRemotePrefs(prefs, "remote_prefs_change")
+            ConfigCodec.KEY_APPLOCK_UNLOCK -> applyUnlockToken(prefs.getString(ConfigCodec.KEY_APPLOCK_UNLOCK, null))
+            ConfigCodec.KEY_LAUNCH_OTHER_ALLOW -> applyLaunchAllowToken(prefs.getString(ConfigCodec.KEY_LAUNCH_OTHER_ALLOW, null))
+        }
+    }
+
+    fun start(restoredState: Map<String, Any?>? = null) {
+        xposed.log(Log.INFO, TAG, "Noctis SystemServerEngine v3 starting (SDK ${Build.VERSION.SDK_INT})")
+        loadInitialConfig()
+        if (restoredState != null) {
+            mediaFocusControl = restoredState["mediaFocusControl"]
+            restoredState["ams"]?.let { onSystemReady(it) }
+        }
+        installCoreHooks()
+        privacyHooks.installAll()
+        extensionHooks.installAll()
+    }
+
+    fun onSettingsProviderReady(settingsClassLoader: ClassLoader) {
+        privacyHooks.installSettingsProviderHooks(settingsClassLoader)
+    }
+
+    fun captureState(): Map<String, Any?> = mapOf(
+        "ams" to amsInstance,
+        "mediaFocusControl" to mediaFocusControl,
+        "classLoader" to classLoader
+    )
+
+    fun stop() {
+        runCatching { remotePrefs?.unregisterOnSharedPreferenceChangeListener(prefListener) }
+        runCatching {
+            val ctx = systemContext
+            val rcv = systemReceiver
+            if (ctx != null && rcv != null) ctx.unregisterReceiver(rcv)
+        }
+        workerHandler?.removeCallbacksAndMessages(null)
+        workerThread?.quitSafely()
+        hookHandles.forEach { runCatching { it.unhook() } }
+        hookHandles.clear()
+        xposed.log(Log.INFO, TAG, "Noctis SystemServerEngine stopped")
+    }
+
+    private fun loadInitialConfig() {
+        var loaded = false
+        runCatching {
+            val prefs = xposed.getRemotePreferences(ConfigCodec.PREF_GROUP)
+            remotePrefs = prefs
+            prefs.registerOnSharedPreferenceChangeListener(prefListener)
+            val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
+            if (!raw.isNullOrBlank()) {
+                config = ConfigCodec.decodeConfig(raw)
+                statusWriter.setConfigSource("remote_prefs")
+                loaded = true
+            }
+            applyUnlockToken(prefs.getString(ConfigCodec.KEY_APPLOCK_UNLOCK, null))
+            applyLaunchAllowToken(prefs.getString(ConfigCodec.KEY_LAUNCH_OTHER_ALLOW, null))
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "RemotePreferences unavailable at boot, checking fallback file", it)
+        }
+
+        if (!loaded) {
+            runCatching {
+                val file = File(ConfigCodec.SYSTEM_CONFIG_PATH)
+                if (file.isFile && file.canRead()) {
+                    config = ConfigCodec.decodeConfig(file.readText(Charsets.UTF_8))
+                    statusWriter.setConfigSource("system_file")
+                    loaded = true
+                }
+            }
+        }
+        if (!loaded) statusWriter.setConfigSource("defaults")
+    }
+
+    private fun reloadFromRemotePrefs(prefs: SharedPreferences, reason: String) {
+        runCatching {
+            val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
+            if (!raw.isNullOrBlank()) {
+                config = ConfigCodec.decodeConfig(raw)
+                statusWriter.setConfigSource(reason)
+                statusWriter.recordEvent(
+                    RuntimeStatusWriter.EVENT_SYSTEM,
+                    "config",
+                    "Reloaded ($reason): freeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size}, standby=${config.smartStandbyPkgs.size}"
+                )
+            }
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "Failed to reload RemotePreferences", it)
+        }
+    }
+
+    private fun applyUnlockToken(token: String?) {
+        if (token.isNullOrBlank()) return
+        val parts = token.split('|')
+        if (parts.size == 2) {
+            val expiry = parts[1].trim().toLongOrNull() ?: return
+            appLockUnlockedUntil[parts[0].trim()] = expiry
+        }
+    }
+
+    private fun applyLaunchAllowToken(token: String?) {
+        if (token.isNullOrBlank()) return
+        // Format: "callerPkg|targetPkg|expiryMs"
+        val parts = token.split('|')
+        if (parts.size == 3) {
+            val expiry = parts[2].trim().toLongOrNull() ?: return
+            launchOtherAllowedUntil["${parts[0].trim()}|${parts[1].trim()}"] = expiry
+        }
+    }
+
+    private fun checkDiskToken(path: String, apply: (String) -> Unit) {
+        runCatching {
+            val file = File(path)
+            if (file.isFile && file.canRead()) apply(file.readText(Charsets.UTF_8).trim())
+        }
+    }
+
+    private fun installCoreHooks() {
+        hookAmsSystemReady()
+        hookActivityRecordSetState()
+        hookActivityStarterResolve()
+        hookActivityStarterExecuteRequest()
+        hookLauncherAppsStartShortcut()
+        hookAtmsRemoveTask()
+        hookMediaFocusControl()
+        hookIntentFirewallBroadcastOnly()
+        hookActiveServicesStartAndBind()
+        hookContentProviderStartBlocker()
+    }
+
+    private fun hookAmsSystemReady() {
+        val hookName = "AMS.systemReady"
+        runCatching {
+            val amsClass = Class.forName("com.android.server.am.ActivityManagerService", false, classLoader)
+            val methods = amsClass.declaredMethods.filter { it.name == "systemReady" }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                registerHook(method) { chain ->
+                    val ams = chain.thisObject
+                    val result = chain.proceed()
+                    if (ams != null && amsInstance == null) onSystemReady(ams)
+                    result
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun onSystemReady(ams: Any) {
+        amsInstance = ams
+        atmsInstance = bridge.readField(ams, "mActivityTaskManager")
+        val ctx = bridge.readField(ams, "mContext") as? Context
+        systemContext = ctx
+
+        val thread = HandlerThread("NoctisCore").apply { start() }
+        val handler = Handler(thread.looper)
+        workerThread = thread
+        workerHandler = handler
+        statusWriter.attachHandler(handler)
+
+        if (ctx != null) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> onScreenOff()
+                        Intent.ACTION_SCREEN_ON -> onScreenOn()
+                        Intent.ACTION_POWER_CONNECTED -> profileExecutor.dispatch(ProfileTrigger.CHARGING_ON)
+                        Intent.ACTION_POWER_DISCONNECTED -> profileExecutor.dispatch(ProfileTrigger.CHARGING_OFF)
+                        Intent.ACTION_BATTERY_LOW -> profileExecutor.dispatch(ProfileTrigger.BATTERY_LOW)
+                        WifiManager.WIFI_STATE_CHANGED_ACTION -> {
+                            val st = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+                            if (st == WifiManager.WIFI_STATE_ENABLED) profileExecutor.dispatch(ProfileTrigger.WIFI_CONNECTED)
+                            else if (st == WifiManager.WIFI_STATE_DISABLED) profileExecutor.dispatch(ProfileTrigger.WIFI_DISCONNECTED)
+                        }
+                    }
+                }
+            }
+            systemReceiver = receiver
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+                addAction(Intent.ACTION_POWER_DISCONNECTED)
+                addAction(Intent.ACTION_BATTERY_LOW)
+                addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            }
+            ctx.registerReceiver(receiver, filter, null, handler)
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_SYSTEM, "system_server", "AMS ready (v3)")
+        }
+    }
+
+    /**
+     * Tracks real-time foreground app switches via ActivityRecord.setState to drive:
+     * 1. AppLock verifyOnAppSwitch
+     * 2. SmartStandby when app moves to background
+     * 3. ProfileTrigger.APP_STOPPED
+     */
+    private fun hookActivityRecordSetState() {
+        val hookName = "ActivityRecord.setState"
+        runCatching {
+            val clazz = Class.forName("com.android.server.wm.ActivityRecord", false, classLoader)
+            val m = clazz.declaredMethods.firstOrNull { it.name == "setState" && it.parameterTypes.size == 2 }
+            if (m == null) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            registerHook(m) { chain ->
+                val result = chain.proceed()
+                val stateName = chain.args.firstOrNull()?.toString()
+                if (stateName == "RESUMED") {
+                    val rec = chain.thisObject ?: return@registerHook result
+                    val pkg = bridge.readField(rec, "packageName") as? String ?: return@registerHook result
+                    val userId = (bridge.readField(rec, "mUserId") as? Int) ?: 0
+                    val current = UserPkg(userId, pkg)
+                    val prev = lastResumedPkg
+                    if (prev != null && prev != current) {
+                        lastResumedPkg = current
+                        onForegroundAppSwitched(prev, current)
+                    } else if (prev == null) {
+                        lastResumedPkg = current
+                    }
+                }
+                result
+            }
+            statusWriter.recordHook(hookName, "OK(1)")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun onForegroundAppSwitched(prev: UserPkg, current: UserPkg) {
+        val cfg = config
+        // 1. AppLock: verify on app switch (skip locking when switching to AppLockActivity itself)
+        if (cfg.appLockEnabled && cfg.appLockOnAppSwitch && current.packageName != PolicyEngine.SELF_PACKAGE) {
+            if (prev in cfg.appLockPkgs) {
+                appLockUnlockedUntil.remove(prev.toKey())
+            }
+        }
+        // 2. Smart Standby: when a standby-managed app leaves foreground, apply standby after 2.5s grace
+        if (cfg.smartStandbyEnabled && prev in cfg.smartStandbyPkgs && prev !in cfg.residentPkgs) {
+            workerHandler?.postDelayed({
+                if (lastResumedPkg != prev) {
+                    val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+                    val bypassNotif = cfg.standbyBypassNotification && prev in activeNotificationPkgs
+                    val bypassAudio = cfg.protectAudioFocus && prev in audio
+                    if (!bypassNotif && !bypassAudio) {
+                        applyStandbyToPackage(prev, "bg_switch")
+                    }
+                }
+            }, 2500L)
+        }
+        // 3. Profile: APP_STOPPED
+        if (cfg.profileEnabled) {
+            profileExecutor.dispatch(ProfileTrigger.APP_STOPPED, prev.packageName, prev.userId)
+        }
+    }
+
+    private fun hookActivityStarterResolve() {
+        val hookName = "ActivityStarter.resolveActivity"
+        runCatching {
+            val reqClass = Class.forName("com.android.server.wm.ActivityStarter\$Request", false, classLoader)
+            val methods = reqClass.declaredMethods.filter { it.name == "resolveActivity" }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                registerHook(method) { chain ->
+                    if (reentrantResolveGuard.get() == true) return@registerHook chain.proceed()
+                    val cfg = config
+                    val req = chain.thisObject ?: return@registerHook chain.proceed()
+                    val intent = bridge.readField(req, "intent") as? Intent ?: return@registerHook chain.proceed()
+                    val rawUserId = (bridge.readField(req, "userId") as? Int) ?: 0
+                    val userId = if (rawUserId < 0) 0 else rawUserId
+
+                    // 1. 移花接木
+                    val comp = intent.component
+                    if (comp != null && cfg.trampolineEnabled && cfg.trampolineRules.isNotEmpty()) {
+                        val rule = PolicyEngine.findTrampolineTarget(cfg, comp.packageName, comp.className)
+                        if (rule != null && rule.toPackage.isNotBlank() && rule.toActivity.isNotBlank()) {
+                            intent.component = ComponentName(rule.toPackage, rule.toActivity)
+                            statusWriter.recordEvent(
+                                RuntimeStatusWriter.EVENT_TRAMPOLINE,
+                                "${comp.packageName}/${comp.shortClassName}",
+                                "-> ${rule.toPackage}/${rule.toActivity}"
+                            )
+                        }
+                    }
+
+                    // 2. 最近任务强制显示
+                    val explicitPkg = intent.component?.packageName ?: intent.`package`
+                    if (!explicitPkg.isNullOrEmpty() && UserPkg(userId, explicitPkg) in cfg.recentForceIncludePkgs) {
+                        intent.flags = intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS.inv()
+                    }
+
+                    // 3. 按需自动解冻（显式）
+                    if (!explicitPkg.isNullOrEmpty()) {
+                        val target = UserPkg(userId, explicitPkg)
+                        if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                            unfreezeIfNeeded(target, "explicit_launch")
+                        }
+                        return@registerHook chain.proceed()
+                    }
+
+                    val result = chain.proceed()
+
+                    // 4. 按需自动解冻（隐式深链/分享）
+                    if (cfg.enableOnLaunchEnabled && bridge.readField(req, "activityInfo") == null) {
+                        val candidates = cfg.effectiveEnableOnLaunchPkgs().filter { it.userId == userId }.toSet()
+                        if (candidates.isNotEmpty()) {
+                            val resolvedType = bridge.readField(req, "resolvedType") as? String
+                            val matched = bridge.findMatchingDisabledCandidate(intent, resolvedType, userId, candidates)
+                            if (matched != null && unfreezeIfNeeded(matched, "implicit_launch:${intent.scheme ?: intent.action}")) {
+                                reentrantResolveGuard.set(true)
+                                try {
+                                    return@registerHook chain.proceed()
+                                } finally {
+                                    reentrantResolveGuard.set(false)
+                                }
+                            }
+                        }
+                    }
+                    result
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookActivityStarterExecuteRequest() {
+        val hookName = "ActivityStarter.executeRequest"
+        runCatching {
+            val starterClass = Class.forName("com.android.server.wm.ActivityStarter", false, classLoader)
+            val methods = starterClass.declaredMethods.filter { it.name == "executeRequest" }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                registerHook(method) { chain ->
+                    val cfg = config
+                    val req = chain.args.firstOrNull() ?: return@registerHook chain.proceed()
+                    val intent = bridge.readField(req, "intent") as? Intent ?: return@registerHook chain.proceed()
+                    val actInfo = bridge.readField(req, "activityInfo") as? android.content.pm.ActivityInfo
+                    val targetPkg = actInfo?.packageName ?: intent.component?.packageName ?: intent.`package`
+                    val targetClass = actInfo?.name ?: intent.component?.className
+                    val rawUserId = (bridge.readField(req, "userId") as? Int) ?: 0
+                    val userId = if (rawUserId < 0) 0 else rawUserId
+                    val callingPkg = bridge.readField(req, "callingPackage") as? String
+                    val callingUid = (bridge.readField(req, "callingUid") as? Int) ?: -1
+
+                    if (!targetPkg.isNullOrEmpty() && targetPkg != PolicyEngine.SELF_PACKAGE) {
+                        val target = UserPkg(userId, targetPkg)
+
+                        // A. 打开其他应用 (4 modes: ALLOW / ASK / ALLOW_WHITELIST / BLOCK_ALL)
+                        if (cfg.launchOtherAppEnabled && !callingPkg.isNullOrEmpty() && callingUid >= 10000) {
+                            val callerUser = callingUid / 100000
+                            val caller = UserPkg(callerUser, callingPkg)
+                            when (PolicyEngine.evaluateLaunchOtherApp(cfg, caller, targetPkg)) {
+                                PolicyEngine.LaunchOtherDecision.ALLOW -> Unit
+                                PolicyEngine.LaunchOtherDecision.BLOCK -> {
+                                    statusWriter.recordEvent(RuntimeStatusWriter.EVENT_LAUNCH_OTHER, caller.toKey(), "blocked -> $targetPkg")
+                                    return@registerHook 102
+                                }
+                                PolicyEngine.LaunchOtherDecision.ASK -> {
+                                    val pairKey = "$callingPkg|$targetPkg"
+                                    val now = System.currentTimeMillis()
+                                    var allowedUntil = launchOtherAllowedUntil[pairKey] ?: 0L
+                                    if (now >= allowedUntil) {
+                                        checkDiskToken(ConfigCodec.SYSTEM_LAUNCH_ALLOW_PATH, ::applyLaunchAllowToken)
+                                        allowedUntil = launchOtherAllowedUntil[pairKey] ?: 0L
+                                    }
+                                    if (now >= allowedUntil) {
+                                        statusWriter.recordEvent(RuntimeStatusWriter.EVENT_LAUNCH_OTHER, caller.toKey(), "ask -> $targetPkg")
+                                        val askIntent = Intent().apply {
+                                            component = ComponentName(PolicyEngine.SELF_PACKAGE, "io.github.noctis.ui.LaunchOtherAppAskActivity")
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                                            putExtra("caller_pkg", callingPkg)
+                                            putExtra("caller_user_id", callerUser)
+                                            putExtra("target_pkg", targetPkg)
+                                            putExtra("target_user_id", userId)
+                                            putExtra("intent_uri", intent.toUri(Intent.URI_INTENT_SCHEME))
+                                            putExtra("original_intent", Intent(intent))
+                                        }
+                                        systemContext?.let { ctx -> runCatching { ctx.startActivity(askIntent) } }
+                                        return@registerHook 102
+                                    }
+                                }
+                            }
+                        }
+
+                        // B. 应用锁 (3 methods + 3 re-verify triggers + component whitelist)
+                        if (cfg.appLockEnabled && target in cfg.appLockPkgs) {
+                            val key = target.toKey()
+                            val now = System.currentTimeMillis()
+                            var unlockedUntil = appLockUnlockedUntil[key] ?: 0L
+                            if (now >= unlockedUntil) {
+                                checkDiskToken(ConfigCodec.SYSTEM_UNLOCK_PATH, ::applyUnlockToken)
+                                unlockedUntil = appLockUnlockedUntil[key] ?: 0L
+                            }
+                            if (PolicyEngine.shouldRequireAppLock(cfg, target, targetClass, unlockedUntil, now)) {
+                                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_APPLOCK, key, "intercepted:${targetClass ?: "?"}")
+                                val lockIntent = Intent().apply {
+                                    component = ComponentName(PolicyEngine.SELF_PACKAGE, "io.github.noctis.ui.AppLockActivity")
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                                    putExtra("target_pkg", targetPkg)
+                                    putExtra("target_user_id", userId)
+                                    putExtra("original_intent", Intent(intent))
+                                }
+                                systemContext?.let { ctx -> runCatching { ctx.startActivity(lockIntent) } }
+                                return@registerHook 102
+                            }
+                        }
+
+                        // C. 情景模式: APP_LAUNCHED
+                        if (cfg.profileEnabled) {
+                            profileExecutor.dispatch(ProfileTrigger.APP_LAUNCHED, targetPkg, userId)
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookLauncherAppsStartShortcut() {
+        val hookName = "LauncherApps.startShortcut"
+        runCatching {
+            val clazz = Class.forName("com.android.server.pm.LauncherAppsService\$LauncherAppsImpl", false, classLoader)
+            val methods = clazz.declaredMethods.filter { it.name == "startShortcut" }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                registerHook(method) { chain ->
+                    val cfg = config
+                    if (cfg.enableOnLaunchEnabled && chain.args.size >= 7) {
+                        val pkg = chain.args[1] as? String
+                        val userId = (chain.args[chain.args.size - 1] as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                        if (!pkg.isNullOrEmpty()) {
+                            val target = UserPkg(userId, pkg)
+                            if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                                unfreezeIfNeeded(target, "launcher_shortcut")
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookAtmsRemoveTask() {
+        val hookName = "ATMS.removeTask"
+        runCatching {
+            val atmsClass = Class.forName("com.android.server.wm.ActivityTaskManagerService", false, classLoader)
+            val taskClass = Class.forName("com.android.server.wm.Task", false, classLoader)
+            val method = atmsClass.declaredMethods.firstOrNull {
+                it.name == "removeTask" && it.parameterTypes.size == 1 && it.parameterTypes[0] == taskClass
+            }
+            if (method == null) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            registerHook(method) { chain ->
+                val cfg = config
+                val task = chain.args.firstOrNull()
+                val target = if (task != null) bridge.extractTaskUserPkg(task) else null
+                val result = chain.proceed()
+                if (target != null) {
+                    // AppLock: verify on task removed
+                    if (cfg.appLockEnabled && cfg.appLockOnTaskRemoved && target in cfg.appLockPkgs) {
+                        appLockUnlockedUntil.remove(target.toKey())
+                    }
+                    // Task removal clean & task removal smart-freeze
+                    val audioPkgs = if (cfg.cleanOnTaskRemovedEnabled || cfg.smartFreezeOnTaskRemovedEnabled) {
+                        bridge.getActiveAudioFocusPackages(mediaFocusControl)
+                    } else emptySet()
+                    if (cfg.cleanOnTaskRemovedEnabled) {
+                        if (PolicyEngine.shouldForceStopOnTaskRemoved(cfg, target, audioPkgs, activeNotificationPkgs)) {
+                            workerHandler?.postDelayed({
+                                val ams = amsInstance ?: return@postDelayed
+                                if (bridge.forceStopPackage(ams, target.packageName, target.userId)) {
+                                    statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, target.toKey(), "task_removed")
+                                }
+                            }, 300L)
+                        }
+                    }
+                    if (cfg.smartFreezeOnTaskRemovedEnabled &&
+                        PolicyEngine.shouldFreezeOnTaskRemoved(cfg, target, audioPkgs, activeNotificationPkgs)
+                    ) {
+                        workerHandler?.postDelayed({
+                            freezeSingleInternal(target, cfg.freezeMethod, "task_removed:${cfg.freezeMethod.name}")
+                        }, 450L)
+                    }
+                    if (cfg.profileEnabled) {
+                        profileExecutor.dispatch(ProfileTrigger.TASK_REMOVED, target.packageName, target.userId)
+                    }
+                }
+                result
+            }
+            statusWriter.recordHook(hookName, "OK(1)")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookMediaFocusControl() {
+        val hookName = "MediaFocusControl"
+        runCatching {
+            val clazz = Class.forName("com.android.server.audio.MediaFocusControl", false, classLoader)
+            val ctors = clazz.declaredConstructors
+            ctors.forEach { ctor ->
+                registerHook(ctor) { chain ->
+                    val res = chain.proceed()
+                    chain.thisObject?.let { mediaFocusControl = it }
+                    res
+                }
+            }
+            val reqMethods = clazz.declaredMethods.filter { it.name == "requestAudioFocus" }
+            reqMethods.forEach { method ->
+                registerHook(method) { chain ->
+                    if (mediaFocusControl == null) chain.thisObject?.let { mediaFocusControl = it }
+                    val cfg = config
+                    if (cfg.audioFocusHistoryEnabled) {
+                        // requestAudioFocus(AudioAttributes, int focusChangeHint, IBinder, IAudioFocusDispatcher, String clientId, String callingPackageName, ...)
+                        val focusHint = (chain.args.getOrNull(1) as? Int) ?: 0
+                        val pkg = chain.args.getOrNull(5) as? String ?: ""
+                        if (pkg.isNotEmpty() && pkg != "android" && pkg != "com.android.systemui") {
+                            statusWriter.recordAudioFocus(pkg, 0, focusHint)
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${ctors.size}+${reqMethods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * Only intercept checkBroadcast in IntentFirewall (NOT checkService,
+     * which throws SecurityException on bindService). Services are safely handled by ActiveServices hooks.
+     */
+    private fun hookIntentFirewallBroadcastOnly() {
+        val hookName = "IntentFirewall.broadcast"
+        runCatching {
+            val clazz = Class.forName("com.android.server.firewall.IntentFirewall", false, classLoader)
+            val m = clazz.declaredMethods.firstOrNull { it.name == "checkBroadcast" }
+            if (m == null) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            registerHook(m) { chain ->
+                val cfg = config
+                if (!cfg.startBlockerEnabled || cfg.startBlockPkgs.isEmpty()) return@registerHook chain.proceed()
+                val args = chain.args
+                if (args.size >= 5) {
+                    val intent = args[0] as? Intent
+                    val callerUid = (args[1] as? Int) ?: -1
+                    val receivingUid = (args[4] as? Int) ?: -1
+                    if (receivingUid >= 10000 && callerUid != receivingUid) {
+                        val userId = receivingUid / 100000
+                        val pkgs = bridge.getPackagesForUid(receivingUid)
+                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+                        val action = intent?.action
+                        for (pkg in pkgs) {
+                            val target = UserPkg(userId, pkg)
+                            if (PolicyEngine.shouldBlockBackgroundStart(cfg, target, callerUid, receivingUid, fg, action, isService = false)) {
+                                statusWriter.recordStartBlocked(pkg, userId, "uid=$callerUid", "broadcast", action ?: "null")
+                                return@registerHook false
+                            }
+                        }
+                    }
+                }
+                chain.proceed()
+            }
+            statusWriter.recordHook(hookName, "OK(1)")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * ActiveServices hooks (Android 16 verified signatures):
+     * - startServiceLocked: returns null cleanly when blocked (no caller crash!)
+     * - bindServiceLocked: returns 0 cleanly when blocked (no SecurityException!)
+     * Drives BOTH Start Blocker AND Smart Standby blockBgServiceStart.
+     */
+    private fun hookActiveServicesStartAndBind() {
+        val hookName = "ActiveServices.startBind"
+        runCatching {
+            val clazz = Class.forName("com.android.server.am.ActiveServices", false, classLoader)
+            var hooked = 0
+
+            val startMethods = clazz.declaredMethods.filter { it.name == "startServiceLocked" }
+            startMethods.forEach { m ->
+                registerHook(m) { chain ->
+                    val cfg = config
+                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
+                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
+                    if (!needCheck) return@registerHook chain.proceed()
+
+                    val intent = chain.args.getOrNull(1) as? Intent ?: return@registerHook chain.proceed()
+                    val callingUid = (chain.args.getOrNull(4) as? Int) ?: -1
+                    val callingPkg = (chain.args.getOrNull(6) as? String) ?: "uid=$callingUid"
+                    val targetPkg = intent.component?.packageName ?: intent.`package` ?: return@registerHook chain.proceed()
+                    val userId = (chain.args.getOrNull(8) as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    if (targetPkg != callingPkg) {
+                        val target = UserPkg(userId, targetPkg)
+                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+                        if (PolicyEngine.shouldBlockBackgroundStart(
+                                config = cfg,
+                                target = target,
+                                callerUid = callingUid,
+                                receivingUid = -2,
+                                foreground = fg,
+                                action = intent.action,
+                                componentName = intent.component?.className,
+                                isService = true
+                            )
+                        ) {
+                            statusWriter.recordStartBlocked(
+                                targetPkg, userId, callingPkg, "service",
+                                intent.component?.shortClassName ?: (intent.action ?: "service")
+                            )
+                            return@registerHook null
+                        }
+                    }
+                    chain.proceed()
+                }
+                hooked++
+            }
+
+            val bindMethods = clazz.declaredMethods.filter { it.name == "bindServiceLocked" }
+            bindMethods.forEach { m ->
+                registerHook(m) { chain ->
+                    val cfg = config
+                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
+                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
+                    if (!needCheck) return@registerHook chain.proceed()
+
+                    val intent = chain.args.getOrNull(2) as? Intent ?: return@registerHook chain.proceed()
+                    val callingPkg = (chain.args.getOrNull(6) as? String) ?: ""
+                    val targetPkg = intent.component?.packageName ?: intent.`package` ?: return@registerHook chain.proceed()
+                    val userId = (chain.args.lastOrNull() as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    if (targetPkg != callingPkg && callingPkg.isNotEmpty()) {
+                        val target = UserPkg(userId, targetPkg)
+                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+                        if (PolicyEngine.shouldBlockBackgroundStart(
+                                config = cfg,
+                                target = target,
+                                callerUid = -1,
+                                receivingUid = -2,
+                                foreground = fg,
+                                action = intent.action,
+                                componentName = intent.component?.className,
+                                isService = true
+                            )
+                        ) {
+                            statusWriter.recordStartBlocked(
+                                targetPkg, userId, callingPkg, "bind",
+                                intent.component?.shortClassName ?: (intent.action ?: "bind")
+                            )
+                            return@registerHook 0
+                        }
+                    }
+                    chain.proceed()
+                }
+                hooked++
+            }
+
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookContentProviderStartBlocker() {
+        val hookName = "ContentProvider.startBlock"
+        runCatching {
+            val clazz = Class.forName("com.android.server.am.ContentProviderHelper", false, classLoader)
+            val methods = clazz.declaredMethods.filter { it.name == "getContentProviderImpl" }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val cfg = config
+                    if (!cfg.startBlockerEnabled || cfg.startBlockPkgs.isEmpty()) return@registerHook chain.proceed()
+                    val args = chain.args
+                    val callingPkg = args.getOrNull(1) as? String ?: ""
+                    val callingUid = (args.getOrNull(3) as? Int) ?: -1
+                    val authority = args.getOrNull(4) as? String ?: ""
+                    val userId = (args.getOrNull(7) as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    val res = chain.proceed() ?: return@registerHook null
+                    val info = bridge.readField(res, "info") as? android.content.pm.ProviderInfo
+                    val targetPkg = info?.packageName ?: return@registerHook res
+                    val targetUid = info.applicationInfo?.uid ?: -1
+                    if (targetPkg != callingPkg && callingUid != targetUid && targetUid >= 10000) {
+                        val target = UserPkg(userId, targetPkg)
+                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+                        if (PolicyEngine.shouldBlockBackgroundStart(cfg, target, callingUid, targetUid, fg, "provider:$authority", isService = false)) {
+                            statusWriter.recordStartBlocked(targetPkg, userId, callingPkg, "provider", authority)
+                            return@registerHook null
+                        }
+                    }
+                    res
+                }
+            }
+            statusWriter.recordHook(hookName, if (methods.isNotEmpty()) "OK(${methods.size})" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun onScreenOff() {
+        val handler = workerHandler ?: return
+        refreshConfigIfSystemFileNewer()
+        val cfg = config
+
+        if (cfg.appLockOnScreenOff) {
+            appLockUnlockedUntil.clear()
+        }
+
+        handler.removeCallbacks(screenOffFreezeRunnable)
+        handler.removeCallbacks(screenOffCleanRunnable)
+        handler.removeCallbacks(screenOffStandbyRunnable)
+
+        if (cfg.smartFreezeScreenOffEnabled && cfg.smartFreezePkgs.isNotEmpty()) {
+            val delayMs = cfg.smartFreezeDelaySeconds.coerceAtLeast(0) * 1000L
+            if (delayMs == 0L) handler.post(screenOffFreezeRunnable) else handler.postDelayed(screenOffFreezeRunnable, delayMs)
+        }
+        if (cfg.bgRestrictScreenOffEnabled && cfg.bgRestrictPkgs.isNotEmpty()) {
+            val delayMs = cfg.bgRestrictDelaySeconds.coerceAtLeast(0) * 1000L
+            if (delayMs == 0L) handler.post(screenOffCleanRunnable) else handler.postDelayed(screenOffCleanRunnable, delayMs)
+        }
+        if (cfg.smartStandbyEnabled && cfg.smartStandbyPkgs.isNotEmpty()) {
+            handler.postDelayed(screenOffStandbyRunnable, 1500L)
+        }
+        if (cfg.profileEnabled) {
+            profileExecutor.dispatch(ProfileTrigger.SCREEN_OFF)
+        }
+    }
+
+    private fun onScreenOn() {
+        val handler = workerHandler ?: return
+        handler.removeCallbacks(screenOffFreezeRunnable)
+        handler.removeCallbacks(screenOffCleanRunnable)
+        handler.removeCallbacks(screenOffStandbyRunnable)
+        if (config.profileEnabled) {
+            profileExecutor.dispatch(ProfileTrigger.SCREEN_ON)
+        }
+    }
+
+    private fun performScreenOffFreeze() {
+        val cfg = config
+        val fg = bridge.getForegroundPackage(amsInstance, atmsInstance)
+        val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+        val targets = PolicyEngine.packagesToFreezeOnScreenOff(cfg, fg, audio, activeNotificationPkgs)
+        for (target in targets) {
+            freezeSingleInternal(target, cfg.freezeMethod, "screen_off:${cfg.freezeMethod.name}")
+        }
+    }
+
+    private fun freezeSingleInternal(target: UserPkg, method: FreezeMethod, reason: String) {
+        val changed = when (method) {
+            FreezeMethod.DISABLE -> !bridge.isPackageDisabled(target.packageName, target.userId) &&
+                bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER, target.userId)
+            FreezeMethod.SUSPEND -> !bridge.isPackageSuspended(target.packageName, target.userId) &&
+                bridge.setPackageSuspended(target.packageName, true, target.userId)
+        }
+        if (changed) {
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
+            if (config.smartFreezeShowTips) {
+                bridge.showSystemToast(systemContext, "已冻结 ${target.packageName}")
+            }
+        }
+    }
+
+    private fun performScreenOffBgClean() {
+        val ams = amsInstance ?: return
+        val cfg = config
+        val fg = bridge.getForegroundPackage(ams, atmsInstance)
+        val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+        val recents = if (cfg.bgSkipRecentTask) bridge.getRecentTaskPackages(atmsInstance) else emptySet()
+        val targets = PolicyEngine.packagesToForceStopOnScreenOff(cfg, null, fg, audio, activeNotificationPkgs, recents)
+        for (target in targets) {
+            if (target in cfg.smartFreezePkgs && bridge.isPackageDisabled(target.packageName, target.userId)) continue
+            if (bridge.forceStopPackage(ams, target.packageName, target.userId)) {
+                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, target.toKey(), "screen_off")
+            }
+        }
+    }
+
+    private fun performScreenOffStandby() {
+        val cfg = config
+        val fg = bridge.getForegroundPackage(amsInstance, atmsInstance)
+        val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+        val targets = PolicyEngine.packagesToStandby(cfg, fg, audio, activeNotificationPkgs)
+        for (target in targets) {
+            applyStandbyToPackage(target, "screen_off")
+        }
+    }
+
+    private fun applyStandbyToPackage(target: UserPkg, reason: String) {
+        val cfg = config
+        var didSomething = false
+        if (cfg.standbyStopService) {
+            val stopped = bridge.stopServicesForPackage(amsInstance, systemContext, target)
+            if (stopped > 0) didSomething = true
+        }
+        if (cfg.standbySetInactive) {
+            if (bridge.setAppInactive(target.packageName, true, target.userId)) didSomething = true
+        }
+        if (didSomething) {
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_STANDBY, target.toKey(), "$reason:idle/stopSvc")
+        }
+    }
+
+    private fun unfreezeIfNeeded(target: UserPkg, reason: String): Boolean {
+        var unfrozen = false
+        if (bridge.isPackageDisabled(target.packageName, target.userId)) {
+            if (bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, target.userId)) {
+                unfrozen = true
+            }
+        }
+        if (bridge.isPackageSuspended(target.packageName, target.userId)) {
+            if (bridge.setPackageSuspended(target.packageName, false, target.userId)) {
+                unfrozen = true
+            }
+        }
+        if (unfrozen) {
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_UNFREEZE, target.toKey(), reason)
+            if (config.smartFreezeShowTips) {
+                bridge.showSystemToast(systemContext, "已自动解冻 ${target.packageName}")
+            }
+        }
+        return unfrozen
+    }
+
+    private fun refreshConfigIfSystemFileNewer() {
+        runCatching {
+            val file = File(ConfigCodec.SYSTEM_CONFIG_PATH)
+            if (file.isFile && file.canRead()) {
+                val diskCfg = ConfigCodec.decodeConfig(file.readText(Charsets.UTF_8))
+                if (diskCfg.updatedAtMs > config.updatedAtMs) {
+                    config = diskCfg
+                    statusWriter.setConfigSource("system_file_sync")
+                }
+            }
+        }
+    }
+
+    private fun registerHook(executable: Executable, hooker: XposedInterface.Hooker) {
+        val handle = xposed.hook(executable)
+            .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+            .intercept(hooker)
+        hookHandles += handle
+    }
+
+    companion object {
+        private const val TAG = "Noctis"
+    }
+}

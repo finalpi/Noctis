@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Crescent moon embracing the crystal core (within 66dp adaptive safe circle) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-28">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M68.82,35.76 A23.5,23.5 0 1,0 68.82,72.24 A19.0,19.0 0 1,1 68.82,35.76 Z" />
+    </group>
+    <!-- Faceted hexagonal frost crystal (evenOdd cutout for crisp monochrome readability) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M62.4,36.0 L71.4,43.0 L71.4,56.0 L62.4,63.0 L53.4,56.0 L53.4,43.0 Z M62.4,43.2 L66.6,49.5 L62.4,55.8 L58.2,49.5 Z" />
+</vector>
