@@ -170,6 +170,37 @@ object PolicyEngine {
         return target in config.smartFreezePkgs || target in config.enableOnLaunchPkgs
     }
 
+    /**
+     * Pure decision helper for ComputerEngine.queryIntentActivitiesInternal Smart Wake:
+     * Exposes disabled enableOnLaunch targets ONLY for business intents (deep links, share, pay, explicit pkg),
+     * NEVER for desktop Launcher icon enumeration (ACTION_MAIN + CATEGORY_LAUNCHER) so frozen icons stay hidden.
+     */
+    fun shouldExposeDisabledForIntentQuery(
+        config: NoctisConfig,
+        action: String?,
+        categories: Set<String>?,
+        scheme: String?,
+        explicitPkg: String?
+    ): Boolean {
+        if (!config.enableOnLaunchEnabled) return false
+        if (config.smartFreezePkgs.isEmpty() && config.enableOnLaunchPkgs.isEmpty()) return false
+        // Strictly NEVER expose frozen apps to Launcher home/drawer queries!
+        val isLauncherQuery = action == "android.intent.action.MAIN" &&
+            (categories == null || "android.intent.category.LAUNCHER" in categories || "android.intent.category.LEANBACK_LAUNCHER" in categories)
+        if (isLauncherQuery && explicitPkg.isNullOrBlank()) return false
+        if (!explicitPkg.isNullOrBlank()) {
+            // Explicit query for a specific package (e.g. WeChat/Alipay SDK probe, shortcut check)
+            return !isLauncherQuery || (categories != null && "android.intent.category.LAUNCHER" !in categories)
+        }
+        // Implicit business intents: share sheets, deep links (weixin://, alipays://, https://), pay/open intents
+        if (!scheme.isNullOrBlank()) return true
+        return action == "android.intent.action.SEND" ||
+            action == "android.intent.action.SEND_MULTIPLE" ||
+            action == "android.intent.action.VIEW" ||
+            action == "android.intent.action.PROCESS_TEXT" ||
+            action == "android.intent.action.CHOOSER"
+    }
+
     fun packagesToFreezeOnScreenOff(
         config: NoctisConfig,
         foreground: UserPkg?,
@@ -231,7 +262,13 @@ object PolicyEngine {
             .asSequence()
             .filterNot { isProtectedCorePackage(it.packageName) }
             .filterNot { it in config.residentPkgs }
-            .filterNot { (config.bgSkipForeground || config.protectForeground) && foreground != null && it == foreground }
+            .filterNot {
+                foreground != null && it == foreground && (
+                    config.bgSkipForeground ||
+                        config.protectForeground ||
+                        (config.smartFreezeSkipForeground && it in config.smartFreezePkgs)
+                    )
+            }
             .filterNot { (config.bgSkipAudioFocus || config.protectAudioFocus) && it in audioFocusPkgs }
             .filterNot { config.bgSkipNotification && it in activeNotificationPkgs }
             .filterNot { config.bgSkipRecentTask && it in recentTaskPkgs }

@@ -139,7 +139,7 @@ object LegacyConfigImporter {
         val fileContents = linkedMapOf<Pair<Int, String>, String>()
         uRoot.listFiles()?.forEach { uDir ->
             val uid = uDir.name.toIntOrNull() ?: return@forEach
-            if (!uDir.isDirectory) return@forEach
+            if (uid < 0 || !uDir.isDirectory) return@forEach
             users += uid
             for (name in targetFiles) {
                 val f = java.io.File(uDir, name)

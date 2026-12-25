@@ -40,8 +40,8 @@ android {
         applicationId = "io.github.noctis"
         minSdk = 31
         targetSdk = 36
-        versionCode = 400
-        versionName = "4.0.0"
+        versionCode = 403
+        versionName = "4.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -88,6 +88,12 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        getByName("main") {
+            assets.directories.add("build/generated/proxyAssets")
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -112,4 +118,20 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+val syncProxyStubAsset = tasks.register<Copy>("syncProxyStubAsset") {
+    dependsOn(":proxy-stub:assembleRelease")
+    from(project(":proxy-stub").layout.buildDirectory.file("outputs/apk/release/proxy-stub-release-unsigned.apk"))
+    into(layout.buildDirectory.dir("generated/proxyAssets"))
+    rename { "proxy_stub_template.apk" }
+}
+
+tasks.matching {
+    it.name == "preBuild" ||
+        it.name.contains("Assets") ||
+        it.name.contains("Lint") ||
+        it.name == "testDebugUnitTest"
+}.configureEach {
+    dependsOn(syncProxyStubAsset)
 }

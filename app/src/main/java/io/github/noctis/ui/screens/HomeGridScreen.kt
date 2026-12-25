@@ -1,7 +1,13 @@
 package io.github.noctis.ui.screens
 
+import android.content.Intent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,52 +25,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.AltRoute
-import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.outlined.Launch
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Apps
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
-import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.ContentCut
-import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PauseCircleOutline
-import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RocketLaunch
-import androidx.compose.material.icons.outlined.SensorsOff
-import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.SystemUpdateAlt
-import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WorkOutline
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,8 +61,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,11 +73,21 @@ import androidx.compose.ui.unit.dp
 import io.github.noctis.root.RootProcessController
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FeatureRoute
+import io.github.noctis.ui.FreezeDrawerActivity
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.theme.AnimatedArcGauge
+import io.github.noctis.ui.theme.BreathingStatusDot
+import io.github.noctis.ui.theme.LocalNoctisBottomInset
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.StaggeredEntrance
+import io.github.noctis.ui.theme.bounceClick
 import kotlinx.coroutines.delay
 
-private data class GridTileItem(
+private data class QuickTileSpec(
     val label: String,
     val icon: ImageVector,
     val tint: Color,
@@ -95,25 +96,41 @@ private data class GridTileItem(
 )
 
 /**
- * Noctis Home Dashboard Screen:
- * 1. Top live CPU / RAM / Swap Dashboard Card -> tap opens 进程管理
- * 2. Live "正在运行 · N 个应用" Preview Strip Card -> tap opens 进程管理
- * 3. Compact kernel status pill -> tap opens 内核日志
- * 4. 4 feature groups (核心控制 incl. 进程管理 / 隐私 / 拓展 / 通知中心) + 系统与迁移
+ * Noctis Single-Screen Steady Cockpit Overview:
+ * - Budgeted cleanly to fit inside one modern phone viewport (~604dp) with zero micro-scroll wobble
+ * - Retains overflow-safe verticalScroll for small screens / large fonts + Material 3 Pull-to-Refresh
+ * - Glowing 240° Arc Gauge, rolling live metrics, staggered Bento reveal, and thumb-friendly BottomSheets
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeGridScreen(
     state: MainUiState,
     vm: MainViewModel,
-    onNavigate: (FeatureRoute) -> Unit
+    onNavigate: (FeatureRoute) -> Unit,
+    openSettingsTrigger: Int = 0
 ) {
+    val context = LocalContext.current
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config
     val runtimeStatus = state.runtimeStatus
     val runtimeActive = runtimeStatus?.active == true
     val xposedOk = state.xposedState.connected && state.xposedState.hasSystemScope
-    var showBoostSettings by remember { mutableStateOf(false) }
 
-    // Keep CPU/RAM/Swap live every 4s while on Home
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openSettingsTrigger) {
+        if (openSettingsTrigger > 0) showSettingsSheet = true
+    }
+
+    LaunchedEffect(state.loading, state.busy) {
+        if (!state.loading && !state.busy && isPullRefreshing) {
+            delay(240)
+            isPullRefreshing = false
+        }
+    }
+
     LaunchedEffect(state.hasBackend) {
         if (!state.hasBackend) return@LaunchedEffect
         while (true) {
@@ -125,437 +142,467 @@ fun HomeGridScreen(
     val runningThirdParty = remember(state.runningApps, state.cachedApps) {
         (state.runningApps.filterNot { it.isSystem } + state.cachedApps.filterNot { it.isSystem })
     }
+    val activeFreezeCount = remember(state.apps, cfg.smartFreezePkgs) {
+        state.apps.count { it.userPkg in cfg.smartFreezePkgs && !it.isFrozen }
+    }
     val totalRunningCount = state.runningApps.size + state.cachedApps.size
+    val ov = state.systemOverview
+    val animatedSwap by animateFloatAsState(
+        targetValue = (ov.swapUsedPercent / 100f).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 240f),
+        label = "swap_progress"
+    )
+    val animatedCpu by animateIntAsState(
+        targetValue = ov.cpuPercent.coerceIn(0, 100),
+        animationSpec = tween(380, easing = FastOutSlowInEasing),
+        label = "cpu_number"
+    )
 
-    val coreTiles = listOf(
-        GridTileItem("一键加速", Icons.Outlined.RocketLaunch, Color(0xFF66BB6A)) { vm.runOneKeyBoost() },
-        GridTileItem(
-            "进程管理",
-            Icons.Outlined.Memory,
-            Color(0xFF29B6F6),
-            badge = runningThirdParty.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PROCESS_MANAGE) },
-        GridTileItem(
-            "后台启动",
-            Icons.Outlined.Block,
-            Color(0xFFEF5350),
-            badge = cfg.startBlockPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.START_BLOCK) },
-        GridTileItem(
+    val quickTiles = listOf(
+        QuickTileSpec(
             "后台运行",
             Icons.Outlined.PauseCircleOutline,
-            Color(0xFF26C6DA),
-            badge = cfg.bgRestrictPkgs.size.takeIf { it > 0 }?.toString()
+            ext.teal,
+            cfg.bgRestrictPkgs.size.takeIf { it > 0 }?.toString()
         ) { onNavigate(FeatureRoute.BG_RESTRICT) },
-        GridTileItem(
+        QuickTileSpec(
+            "后台启动",
+            Icons.Outlined.Block,
+            ext.rose,
+            cfg.startBlockPkgs.size.takeIf { it > 0 }?.toString()
+        ) { onNavigate(FeatureRoute.START_BLOCK) },
+        QuickTileSpec(
             "任务清理",
             Icons.Outlined.CleaningServices,
-            Color(0xFFAB47BC),
-            badge = (cfg.taskRemovalCleanPkgs.size + cfg.recentForceExcludePkgs.size + cfg.recentForceIncludePkgs.size)
-                .takeIf { it > 0 }?.toString()
+            ext.violet,
+            (cfg.taskRemovalCleanPkgs.size + cfg.recentForceExcludePkgs.size).takeIf { it > 0 }?.toString()
         ) { onNavigate(FeatureRoute.TASK_CLEAN) },
-        GridTileItem(
-            "智能冻结",
-            Icons.Outlined.AcUnit,
-            Color(0xFF42A5F5),
-            badge = cfg.smartFreezePkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.SMART_FREEZE) },
-        GridTileItem("最近打开的应用", Icons.Outlined.History, Color(0xFFFFA726)) {
-            vm.loadRecentUsage()
-            onNavigate(FeatureRoute.RECENT_APPS)
-        },
-        GridTileItem(
-            "查看全部应用",
+        QuickTileSpec(
+            "应用锁",
+            Icons.Outlined.Lock,
+            ext.emerald,
+            cfg.appLockPkgs.size.takeIf { it > 0 }?.toString()
+        ) { onNavigate(FeatureRoute.APP_LOCK) },
+        QuickTileSpec(
+            "权限管理",
+            Icons.Outlined.AdminPanelSettings,
+            ext.frost
+        ) { onNavigate(FeatureRoute.APP_OPS) },
+        QuickTileSpec(
+            "隐匿防护",
+            Icons.Outlined.VisibilityOff,
+            ext.violet,
+            cfg.privacyCheats.size.takeIf { it > 0 }?.toString()
+        ) { onNavigate(FeatureRoute.PRIVACY_CHEAT) },
+        QuickTileSpec(
+            "经典双开",
+            Icons.Outlined.WorkOutline,
+            ext.teal,
+            state.users.count { it.id != 0 }.takeIf { it > 0 }?.toString()
+        ) { onNavigate(FeatureRoute.DUAL_APPS) },
+        QuickTileSpec(
+            "全部应用",
             Icons.Outlined.Apps,
-            Color(0xFFD4A24C),
-            badge = state.apps.size.takeIf { it > 0 }?.toString()
+            ext.amber,
+            state.apps.size.takeIf { it > 0 }?.toString()
         ) { onNavigate(FeatureRoute.ALL_APPS) }
     )
 
-    val sensorCount = cfg.sensorOffPkgSet().size
-    val privacyTiles = listOf(
-        GridTileItem(
-            "隐匿",
-            Icons.Outlined.VisibilityOff,
-            Color(0xFF7E57C2),
-            badge = cfg.privacyCheats.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PRIVACY_CHEAT) },
-        GridTileItem("权限管理", Icons.Outlined.AdminPanelSettings, Color(0xFF78909C)) {
-            onNavigate(FeatureRoute.APP_OPS)
+    PullToRefreshBox(
+        isRefreshing = isPullRefreshing,
+        onRefresh = {
+            isPullRefreshing = true
+            vm.refreshAll()
         },
-        GridTileItem(
-            "应用锁",
-            Icons.Outlined.Lock,
-            Color(0xFF66BB6A),
-            badge = cfg.appLockPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.APP_LOCK) },
-        GridTileItem(
-            "卡片模糊",
-            Icons.Outlined.BlurOn,
-            Color(0xFFEC407A),
-            badge = cfg.taskBlurPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.TASK_BLUR) },
-        GridTileItem(
-            "隐私提醒",
-            Icons.Outlined.NotificationsActive,
-            Color(0xFFEF9A9A),
-            badge = runtimeStatus?.privacyEvents?.size?.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.OPS_REMINDER) },
-        GridTileItem(
-            "关闭传感器",
-            Icons.Outlined.SensorsOff,
-            Color(0xFFBA68C8),
-            badge = if (cfg.globalSensorOff) "全" else sensorCount.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.SENSOR_OFF) },
-        GridTileItem(
-            "阻止卸载",
-            Icons.Outlined.PhonelinkLock,
-            Color(0xFFCE93D8),
-            badge = cfg.preventUninstallPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PREVENT_UNINSTALL) },
-        GridTileItem(
-            "阻止清除数据",
-            Icons.Outlined.DeleteForever,
-            Color(0xFFFFB74D),
-            badge = cfg.preventClearDataPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PREVENT_CLEAR_DATA) },
-        GridTileItem(
-            "阻止更新",
-            Icons.Outlined.SystemUpdateAlt,
-            Color(0xFF81C784),
-            badge = cfg.preventUpdatePkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PREVENT_UPDATE) }
-    )
-
-    val extensionTiles = listOf(
-        GridTileItem(
-            "移花接木",
-            Icons.AutoMirrored.Outlined.AltRoute,
-            Color(0xFFFF8A65),
-            badge = cfg.trampolineRules.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.TRAMPOLINE) },
-        GridTileItem(
-            "情景模式",
-            Icons.Outlined.AutoAwesome,
-            Color(0xFF7986CB),
-            badge = cfg.profileRules.count { it.enabled }.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.PROFILES) },
-        GridTileItem(
-            "乖巧模式",
-            Icons.Outlined.Layers,
-            Color(0xFF90A4AE),
-            badge = cfg.smartStandbyPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.SMART_STANDBY) },
-        GridTileItem(
-            "唤醒锁拦截",
-            Icons.Outlined.ContentCut,
-            Color(0xFFF06292),
-            badge = cfg.blockedWakelocks.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.WAKELOCK_BLOCKER) },
-        GridTileItem(
-            "经典双开",
-            Icons.Outlined.WorkOutline,
-            Color(0xFF4DB6AC),
-            badge = state.users.count { it.id != 0 }.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.DUAL_APPS) },
-        GridTileItem(
-            "打开其他应用",
-            Icons.AutoMirrored.Outlined.Launch,
-            Color(0xFFA1887F),
-            badge = cfg.launchOtherAppRules.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.LAUNCH_OTHER_APP) },
-        GridTileItem(
-            "后台保护",
-            Icons.Outlined.Shield,
-            Color(0xFF66BB6A),
-            badge = cfg.residentPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.RESIDENT) },
-        GridTileItem(
-            "净化快捷方式",
-            Icons.Outlined.ContentCut,
-            Color(0xFF29B6F6),
-            badge = cfg.hiddenShortcuts.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.SHORTCUT_CLEANER) }
-    )
-
-    val notificationTiles = listOf(
-        GridTileItem(
-            "息屏通知亮屏",
-            Icons.Outlined.LightMode,
-            Color(0xFFFFCA28),
-            badge = cfg.lightOnNotificationPkgs.size.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.LIGHT_ON_NOTIFICATION) },
-        GridTileItem(
-            "通知记录",
-            Icons.Outlined.NotificationsNone,
-            Color(0xFF4FC3F7),
-            badge = runtimeStatus?.notifications?.size?.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.NOTIFICATION_RECORDER) },
-        GridTileItem(
-            "音频焦点历史",
-            Icons.Outlined.GraphicEq,
-            Color(0xFF64B5F6),
-            badge = runtimeStatus?.audioFocusHistory?.size?.takeIf { it > 0 }?.toString()
-        ) { onNavigate(FeatureRoute.AUDIO_FOCUS_HISTORY) }
-    )
-
-    val systemTiles = listOf(
-        GridTileItem("导入旧配置", Icons.Outlined.Download, Color(0xFFFFB74D)) { vm.scanLegacyConfig() },
-        GridTileItem("加速设置", Icons.Outlined.Tune, Color(0xFF66BB6A)) { showBoostSettings = true },
-        GridTileItem(
-            "内核日志",
-            Icons.AutoMirrored.Outlined.Article,
-            Color(0xFF9575CD),
-            badge = runtimeStatus?.hooks?.values?.count { it.startsWith("OK") }?.toString()
-        ) { onNavigate(FeatureRoute.LOGS) }
-    )
-
-    val ov = state.systemOverview
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize()
     ) {
-        // Section 1: CPU & RAM/Swap Dashboard Card (click -> ProcessManage)
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigate(FeatureRoute.PROCESS_MANAGE) },
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
+            // 1. Hero System Vitals & Instant Actions Card
+            StaggeredEntrance(index = 0) {
+                NoctisCard(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    cornerRadius = 26.dp
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.Speed, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-                        Text("CPU & 内存实时监控", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "CPU ${ov.cpuPercent}%",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "进入进程管理", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                // RAM bar
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("内存 (RAM)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = if (ov.memTotalMb > 0) {
-                                "${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)} · ${ov.memUsedPercent}%（可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}）"
-                            } else "请在 LSPosed 启用 Noctis（system）并重启",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { (ov.memUsedPercent / 100f).coerceIn(0f, 1f) },
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(7.dp)
-                            .clip(RoundedCornerShape(50))
-                    )
-                }
-
-                // Swap bar
-                if (ov.swapEnabled) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("虚拟内存 (Swap)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
-                            Text(
-                                "${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)} · ${ov.swapUsedPercent}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { (ov.swapUsedPercent / 100f).coerceIn(0f, 1f) },
-                            color = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(50))
-                        )
-                    }
-                }
-            }
-        }
-
-        // Section 2: Running Apps Card with Icon Preview Strip (click -> ProcessManage)
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigate(FeatureRoute.PROCESS_MANAGE) },
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = "正在运行 · ${runningThirdParty.size} 个第三方应用",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "活跃进程组 ${state.runningApps.size} · 后台缓存 ${state.cachedApps.size}（共 $totalRunningCount 项，点此查看 CPU/内存并停止）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "查看正在运行应用", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (runningThirdParty.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .background(Brush.linearGradient(listOf(ext.heroStart, ext.heroEnd)))
+                            .padding(16.dp)
                     ) {
-                        runningThirdParty.take(7).forEach { app ->
-                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 34.dp)
-                        }
-                        if (runningThirdParty.size > 7) {
-                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
-                                Text(
-                                    text = "+${runningThirdParty.size - 7}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick(scaleDown = 0.985f) { onNavigate(FeatureRoute.PROCESS_MANAGE) },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                AnimatedArcGauge(
+                                    progress = (ov.memUsedPercent / 100f).coerceIn(0f, 1f),
+                                    centerValue = "--",
+                                    centerLabel = "内存",
+                                    numericValue = if (ov.memTotalMb > 0) ov.memUsedPercent else null,
+                                    accentColor = when {
+                                        ov.memUsedPercent >= 85 -> ext.rose
+                                        ov.memUsedPercent >= 70 -> ext.amber
+                                        else -> ext.frost
+                                    },
+                                    size = 90.dp,
+                                    strokeWidth = 8.5.dp
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("实时负载", style = MaterialTheme.typography.titleMedium)
+                                        NoctisPillBadge(
+                                            text = "CPU $animatedCpu%",
+                                            tint = if (animatedCpu >= 70) ext.rose else ext.frost
+                                        )
+                                    }
+
+                                    Text(
+                                        text = if (ov.memTotalMb > 0) {
+                                            "已用 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)}\n可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}"
+                                        } else {
+                                            "请在 LSPosed 启用 Noctis 并重启"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (ov.swapEnabled) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text("Swap", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(
+                                                    "${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { animatedSwap },
+                                                color = ext.violet,
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                                strokeCap = StrokeCap.Round,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(5.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Thumb-reach Quick Action Pills
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                HeroActionPill(
+                                    label = "一键加速",
+                                    icon = Icons.Outlined.RocketLaunch,
+                                    tint = ext.emerald,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { vm.runOneKeyBoost() }
+                                )
+                                HeroActionPill(
+                                    label = if (activeFreezeCount > 0) "冻结 ($activeFreezeCount)" else "已全冻",
+                                    icon = Icons.Outlined.AcUnit,
+                                    tint = ext.frost,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { vm.freezeAllSmartFreeze() }
+                                )
+                                HeroActionPill(
+                                    label = "冻结抽屉",
+                                    icon = Icons.Outlined.Apps,
+                                    tint = ext.violet,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { context.startActivity(Intent(context, FreezeDrawerActivity::class.java)) }
                                 )
                             }
                         }
                     }
                 }
             }
-        }
 
-        // Compact Xposed / Kernel Status Strip (click -> Logs)
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onNavigate(FeatureRoute.LOGS) },
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = if (state.lspEngineActive || runtimeActive || xposedOk) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                }
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Outlined.VerifiedUser, null, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = when {
-                        state.lspEngineActive -> {
+            // 2. Live Kernel Status Pill (click -> Logs)
+            StaggeredEntrance(index = 1) {
+                NoctisCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 18.dp,
+                    onClick = { onNavigate(FeatureRoute.LOGS) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 15.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        BreathingStatusDot(
+                            active = state.lspEngineActive || runtimeActive,
+                            activeColor = ext.emerald,
+                            inactiveColor = ext.amber
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             val ok = runtimeStatus?.hooks?.values?.count { it.startsWith("OK") } ?: 0
                             val total = runtimeStatus?.hooks?.size ?: 0
-                            "纯 LSP 内核已接管 ($ok/$total Hook · 零 Root) · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
+                            Text(
+                                text = when {
+                                    state.lspEngineActive -> "纯 LSP 内核运行中 · $ok/$total Hook"
+                                    runtimeActive -> "system_server 已激活 · $ok/$total Hook"
+                                    xposedOk -> "LSPosed 已连接 · 重启后零 Root 接管"
+                                    state.rootAvailable -> "Root 回退模式"
+                                    else -> "请在 LSPosed 启用 Noctis（system）"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "冻结名单 ${cfg.smartFreezePkgs.size} · 后台限制 ${cfg.bgRestrictPkgs.size} · 代理图标 ${state.installedProxyApps.size}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        runtimeActive -> {
-                            val ok = runtimeStatus.hooks.values.count { it.startsWith("OK") }
-                            val total = runtimeStatus.hooks.size
-                            "system_server 已激活 ($ok/$total Hook) · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
+                        Icon(
+                            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = "内核诊断",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 3. Running Third-Party Apps Preview Strip
+            StaggeredEntrance(index = 2) {
+                NoctisCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 22.dp,
+                    onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "正在运行 · ${runningThirdParty.size} 个第三方应用",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "活跃 ${state.runningApps.size} · 缓存 ${state.cachedApps.size}（共 $totalRunningCount 项）",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                contentDescription = "进入进程管理",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        xposedOk -> "LSPosed 已连接 · 重启后进入纯 LSP 零 Root 模式 · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
-                        state.rootAvailable -> "Root 回退模式（待重启激活纯 LSP） · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
-                        else -> "请在 LSPosed 启用 Noctis（系统框架 system）并重启"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                        if (runningThirdParty.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                runningThirdParty.take(7).forEach { app ->
+                                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 35.dp)
+                                }
+                                if (runningThirdParty.size > 7) {
+                                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                                        Text(
+                                            text = "+${runningThirdParty.size - 7}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Quick Access Bento Hub
+            StaggeredEntrance(index = 3) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader(
+                        title = "常用功能",
+                        trailingText = "全部 29 项 →",
+                        onTrailingClick = { onNavigate(FeatureRoute.TOOLBOX) }
+                    )
+
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 24.dp) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            quickTiles.chunked(4).forEach { row ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    row.forEach { item ->
+                                        BentoQuickTile(item = item, modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
-
-        TileGroupCard(title = null, tiles = coreTiles)
-        TileGroupCard(title = "隐私", tiles = privacyTiles)
-        TileGroupCard(title = "拓展", tiles = extensionTiles)
-        TileGroupCard(title = "通知中心", tiles = notificationTiles)
-        TileGroupCard(title = "系统与迁移", tiles = systemTiles)
-
-        Spacer(Modifier.height(14.dp))
     }
 
-    // One-Key Boost settings dialog
-    if (showBoostSettings) {
-        AlertDialog(
-            onDismissRequest = { showBoostSettings = false },
-            title = { Text("一键加速设置") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        "一键加速只清理「后台运行限制」中正在运行的应用，并温和回收空缓存（自动保护输入法、无障碍、壁纸、前台、音乐、Termux、KernelSU 等）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    // Thumb-friendly Home Quick Settings & Migration BottomSheet
+    if (showSettingsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("快捷设置与迁移", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "安全加速只强停「后台运行限制」中真正在运行的应用，并温和回收空缓存（自动保护输入法、无障碍、壁纸、前台、音乐与常驻白名单）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Column(Modifier.weight(1f)) {
                             Text("加速时同步冻结应用", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("勾选后一键加速同时冻结「智能冻结」名单应用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("同时冻结「智能冻结」中已激活的应用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(
                             checked = cfg.oneKeyBoostFreezeAppEnabled,
                             onCheckedChange = { v -> vm.updateConfig { it.copy(oneKeyBoostFreezeAppEnabled = v) } }
                         )
                     }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
                         onClick = {
                             vm.pinOneKeyBoostShortcut()
-                            showBoostSettings = false
+                            showSettingsSheet = false
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp))
+                        Icon(Icons.Outlined.PushPin, null, Modifier.size(17.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("固定「一键加速」快捷方式到桌面")
+                        Text("固定加速图标", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsSheet = false
+                            vm.scanLegacyConfig()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.Download, null, Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("导入旧配置", maxLines = 1)
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { showBoostSettings = false }) { Text("完成") }
+
+                Spacer(Modifier.height(10.dp))
             }
-        )
+        }
     }
 
-    // One-key Boost result dialog
+    // One-key Boost result BottomSheet
     state.boostResult?.let { boost ->
-        AlertDialog(
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { vm.dismissBoostResult() },
-            title = { Text("一键加速完成（安全模式）") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("已强停「后台运行限制」中活跃应用：${boost.stoppedCount} 个")
-                    if (boost.frozenCount > 0) {
-                        Text("已同步冻结「智能冻结」应用：${boost.frozenCount} 个")
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ext.emerald.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.RocketLaunch, null, tint = ext.emerald, modifier = Modifier.size(20.dp))
                     }
-                    Text("已执行温和缓存回收（am kill-all），自动保护 ${boost.protectedCount} 项活跃服务/白名单")
-                    Text("释放可用内存：+${boost.freedMb} MB（当前 ${boost.availAfterMb} / ${boost.totalMb} MB）")
+                    Column {
+                        Text("一键加速完成", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            "释放可用内存 +${boost.freedMb} MB · 当前可用 ${boost.availAfterMb} / ${boost.totalMb} MB",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = ext.emerald
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = ext.subtleDivider)
+
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("• 已强停活跃受限应用：${boost.stoppedCount} 个", style = MaterialTheme.typography.bodyMedium)
+                    if (boost.frozenCount > 0) {
+                        Text("• 已同步冻结应用：${boost.frozenCount} 个", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("• 已温和回收空缓存，自动保护 ${boost.protectedCount} 项活跃服务", style = MaterialTheme.typography.bodyMedium)
                     if (boost.bgListEmpty) {
                         Text(
-                            "提示：当前「后台运行」名单为空，仅温和回收了空缓存进程。请先点「导入旧配置」或在「后台运行」勾选需要清理的应用。",
+                            "提示：当前「后台运行」名单为空，仅回收了空缓存。可在「后台运行」勾选需要清理的应用。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -568,117 +615,136 @@ fun HomeGridScreen(
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = { vm.dismissBoostResult() }) { Text("好的") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    vm.dismissBoostResult()
-                    showBoostSettings = true
-                }) { Text("加速设置") }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            vm.dismissBoostResult()
+                            showSettingsSheet = true
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("加速设置") }
+                    Button(
+                        onClick = { vm.dismissBoostResult() },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("完成") }
+                }
+
+                Spacer(Modifier.height(10.dp))
             }
-        )
+        }
     }
 
-    // Legacy config migration confirmation dialog
+    // Legacy config migration confirmation BottomSheet
     state.legacyImportPreview?.let { preview ->
-        AlertDialog(
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { vm.dismissLegacyImportPreview() },
-            title = { Text("发现可迁移的旧配置") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("来源目录：${preview.sourceDir}", style = MaterialTheme.typography.bodySmall)
-                    Text("用户空间：${preview.detectedUsers.joinToString(", ") { if (it == 0) "主空间(0)" else "双开($it)" }}")
-                    Text("• 智能冻结：${preview.smartFreezePkgs.size} 个")
-                    Text("• 按需自动解冻：${preview.enableOnLaunchPkgs.size} 个")
-                    Text("• 后台运行限制：${preview.bgRestrictPkgs.size} 个")
-                    Text("• 后台保护常驻：${preview.residentPkgs.size} 个")
-                    if (preview.remindingOpCodes.isNotEmpty()) {
-                        Text("• 隐私提醒监控项：${preview.remindingOpCodes.size} 项")
-                    }
-                    Text(
-                        "只读迁移，不会改动原有配置数据。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = { vm.confirmImportLegacyConfig() }) { Text("确认导入") }
-            },
-            dismissButton = {
-                TextButton(onClick = { vm.dismissLegacyImportPreview() }) { Text("取消") }
-            }
-        )
-    }
-}
-
-@Composable
-private fun TileGroupCard(
-    title: String?,
-    tiles: List<GridTileItem>
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
-            if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
-            }
-            val rows = tiles.chunked(5)
-            rows.forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    rowItems.forEach { item ->
-                        FeatureCircleTile(item = item, modifier = Modifier.weight(1f))
-                    }
-                    repeat(5 - rowItems.size) {
-                        Spacer(Modifier.weight(1f))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("发现可迁移的旧配置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("来源目录：${preview.sourceDir}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("用户空间：${preview.detectedUsers.joinToString(", ") { if (it == 0) "主空间(0)" else "双开($it)" }}", style = MaterialTheme.typography.bodyMedium)
+                        Text("• 智能冻结：${preview.smartFreezePkgs.size} 个", style = MaterialTheme.typography.bodySmall)
+                        Text("• 按需自动解冻：${preview.enableOnLaunchPkgs.size} 个", style = MaterialTheme.typography.bodySmall)
+                        Text("• 后台运行限制：${preview.bgRestrictPkgs.size} 个", style = MaterialTheme.typography.bodySmall)
+                        Text("• 后台保护常驻：${preview.residentPkgs.size} 个", style = MaterialTheme.typography.bodySmall)
+                        if (preview.remindingOpCodes.isNotEmpty()) {
+                            Text("• 隐私提醒监控项：${preview.remindingOpCodes.size} 项", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
+                Text("只读迁移，不会改动原有配置数据。", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.dismissLegacyImportPreview() },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("取消") }
+                    Button(
+                        onClick = { vm.confirmImportLegacyConfig() },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("确认导入") }
+                }
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 }
 
 @Composable
-private fun FeatureCircleTile(
-    item: GridTileItem,
+private fun HeroActionPill(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .bounceClick(scaleDown = 0.94f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = tint.copy(alpha = 0.14f),
+        border = BorderStroke(0.6.dp, tint.copy(alpha = 0.30f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun BentoQuickTile(
+    item: QuickTileSpec,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = item.onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+            .clip(RoundedCornerShape(16.dp))
+            .bounceClick(scaleDown = 0.94f, haptic = true, onClick = item.onClick)
+            .padding(vertical = 5.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
             Box(
                 modifier = Modifier
-                    .size(50.dp)
-                    .clip(CircleShape)
-                    .background(item.tint.copy(alpha = 0.22f)),
+                    .size(46.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(item.tint.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = item.icon,
                     contentDescription = item.label,
                     tint = item.tint,
-                    modifier = Modifier.size(25.dp)
+                    modifier = Modifier.size(23.dp)
                 )
             }
             if (!item.badge.isNullOrBlank()) {
@@ -689,21 +755,20 @@ private fun FeatureCircleTile(
                 ) {
                     Text(
                         text = item.badge,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = Color.White,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                 }
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(5.dp))
         Text(
             text = item.label,
             style = MaterialTheme.typography.labelSmall,
             textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = MaterialTheme.typography.labelSmall.lineHeight
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

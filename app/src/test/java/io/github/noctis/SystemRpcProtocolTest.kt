@@ -65,6 +65,7 @@ class SystemRpcProtocolTest {
         val legacyRoot = File(fakeSystem, "thanos_TestProfile/data/u")
         val u0 = File(legacyRoot, "0").apply { mkdirs() }
         val u999 = File(legacyRoot, "999").apply { mkdirs() }
+        File(legacyRoot, "-2").apply { mkdirs() } // Negative user dir must be ignored
 
         File(u0, "thanos.xml").writeText(
             """

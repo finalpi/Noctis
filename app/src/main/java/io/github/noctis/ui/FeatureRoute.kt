@@ -2,9 +2,10 @@ package io.github.noctis.ui
 
 enum class FeatureRoute(val title: String) {
     HOME("Noctis"),
+    TOOLBOX("工具箱"),
 
     // 核心控制 (8)
-    PROCESS_MANAGE("正在运行 · 进程管理"),
+    PROCESS_MANAGE("进程管理"),
     RUNNING_APP_DETAIL("进程与服务详情"),
     START_BLOCK("后台启动"),
     BG_RESTRICT("后台运行"),

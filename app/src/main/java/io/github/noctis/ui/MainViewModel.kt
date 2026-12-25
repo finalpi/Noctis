@@ -1,6 +1,7 @@
 package io.github.noctis.ui
 
 import android.app.Application
+import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.noctis.config.ConfigCodec
@@ -20,6 +21,8 @@ import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
+import io.github.noctis.proxy.InstalledProxyApp
+import io.github.noctis.proxy.ProxyAppManager
 import io.github.noctis.root.AndroidUserRecord
 import io.github.noctis.root.AppComponentItem
 import io.github.noctis.root.AppOpEntry
@@ -59,6 +62,7 @@ data class MainUiState(
     val runtimeStatus: RuntimeStatus? = null,
     val config: NoctisConfig = NoctisConfig(),
     val apps: List<ManagedAppInfo> = emptyList(),
+    val installedProxyApps: List<InstalledProxyApp> = emptyList(),
     val users: List<AndroidUserRecord> = emptyList(),
     val memAvailMb: Int = 0,
     val memTotalMb: Int = 0,
@@ -129,6 +133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         RootAppController.loadManagedApps(ctx, root)
                     }
+                    val proxyApps = ProxyAppManager.listInstalledProxyApps(ctx)
                     val status = if (lsp) {
                         SystemRpcClient.getRuntimeStatus(ctx)
                     } else if (root) {
@@ -151,6 +156,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         root = root,
                         cfg = cfg,
                         apps = apps,
+                        proxyApps = proxyApps,
                         status = status,
                         users = users,
                         overview = overview,
@@ -168,6 +174,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         rootAvailable = loaded.root,
                         config = loaded.cfg,
                         apps = loaded.apps,
+                        installedProxyApps = loaded.proxyApps,
                         runtimeStatus = loaded.status,
                         users = loaded.users,
                         memAvailMb = loaded.overview.memAvailMb,
@@ -194,6 +201,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val root: Boolean,
         val cfg: NoctisConfig,
         val apps: List<ManagedAppInfo>,
+        val proxyApps: List<InstalledProxyApp>,
         val status: RuntimeStatus?,
         val users: List<AndroidUserRecord>,
         val overview: SystemOverviewStats,
@@ -1167,6 +1175,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(message = if (ok) "已请求固定「一键加速」到桌面" else "当前桌面不支持固定快捷方式") }
     }
 
+    // --- Standalone Proxy Apps (独立代理应用) ---
+    fun createProxyApp(
+        target: UserPkg,
+        displayLabel: String,
+        addSnowflakeBadge: Boolean = false,
+        onFallbackIntent: (Intent) -> Unit = {}
+    ) {
+        val ctx = getApplication<Application>()
+        val rootFallback = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在生成并安装「$displayLabel」代理应用...") }
+            val res = withContext(Dispatchers.IO) {
+                ProxyAppManager.createAndInstallProxyApp(
+                    context = ctx,
+                    target = target,
+                    displayLabel = displayLabel,
+                    addSnowflakeBadge = addSnowflakeBadge,
+                    rootFallback = rootFallback
+                )
+            }
+            val updatedProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
+            if (res.installedSilently) {
+                _uiState.update {
+                    it.copy(
+                        busy = false,
+                        installedProxyApps = updatedProxies,
+                        message = "已创建独立代理应用「$displayLabel」（桌面与应用抽屉均已可见）"
+                    )
+                }
+            } else if (res.fallbackInstallIntent != null) {
+                _uiState.update {
+                    it.copy(
+                        busy = false,
+                        installedProxyApps = updatedProxies,
+                        message = "请在系统弹窗中确认安装代理应用「$displayLabel」"
+                    )
+                }
+                onFallbackIntent(res.fallbackInstallIntent)
+            } else {
+                _uiState.update {
+                    it.copy(busy = false, message = "创建代理应用失败：${res.error.ifBlank { "未知错误" }}")
+                }
+            }
+        }
+    }
+
+    fun uninstallProxyApp(
+        proxyPackageName: String,
+        label: String,
+        onFallbackIntent: (Intent) -> Unit = {}
+    ) {
+        val ctx = getApplication<Application>()
+        val rootFallback = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在卸载代理应用「$label」...") }
+            val (silentOk, fallbackIntent) = withContext(Dispatchers.IO) {
+                ProxyAppManager.uninstallProxyApp(ctx, proxyPackageName, rootFallback)
+            }
+            val updatedProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
+            if (silentOk) {
+                _uiState.update {
+                    it.copy(
+                        busy = false,
+                        installedProxyApps = updatedProxies,
+                        message = "已卸载代理应用「$label」"
+                    )
+                }
+            } else if (fallbackIntent != null) {
+                _uiState.update { it.copy(busy = false, installedProxyApps = updatedProxies) }
+                onFallbackIntent(fallbackIntent)
+            } else {
+                _uiState.update { it.copy(busy = false, message = "卸载代理应用失败") }
+            }
+        }
+    }
+
     fun scanLegacyConfig() {
         val st = _uiState.value
         if (!st.hasBackend) {
@@ -1231,26 +1315,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var lastQuietRefreshMs: Long = 0L
+
+    fun refreshOnResume() {
+        val st = _uiState.value
+        if (st.loading || !st.hasBackend) return
+        val now = System.currentTimeMillis()
+        if (now - lastQuietRefreshMs < 1500L) return
+        lastQuietRefreshMs = now
+        viewModelScope.launch {
+            refreshAppsQuietly()
+        }
+    }
+
     private suspend fun refreshAppsQuietly() {
         val st = _uiState.value
         val ctx = getApplication<Application>()
-        val (apps, status, users) = withContext(Dispatchers.IO) {
+        val (apps, status, users, proxies) = withContext(Dispatchers.IO) {
+            val proxyList = ProxyAppManager.listInstalledProxyApps(ctx)
             if (st.lspEngineActive) {
-                Triple(
+                Quadruple(
                     SystemRpcClient.loadManagedApps(ctx) ?: _uiState.value.apps,
                     SystemRpcClient.getRuntimeStatus(ctx),
-                    SystemRpcClient.listUsers(ctx) ?: _uiState.value.users
+                    SystemRpcClient.listUsers(ctx) ?: _uiState.value.users,
+                    proxyList
                 )
             } else {
-                Triple(
+                Quadruple(
                     RootAppController.loadManagedApps(ctx, st.rootAvailable),
                     if (st.rootAvailable) RootAppController.readSystemRuntimeStatus() else null,
-                    if (st.rootAvailable) RootAdvancedController.listAndroidUsersDetailed() else _uiState.value.users
+                    if (st.rootAvailable) RootAdvancedController.listAndroidUsersDetailed() else _uiState.value.users,
+                    proxyList
                 )
             }
         }
-        _uiState.update { it.copy(apps = apps, runtimeStatus = status, users = users) }
+        _uiState.update { it.copy(apps = apps, runtimeStatus = status, users = users, installedProxyApps = proxies) }
     }
+
+    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
         private const val NO_BACKEND_HINT = "请在 LSPosed 中启用 Noctis（系统框架 system）并重启一次手机"

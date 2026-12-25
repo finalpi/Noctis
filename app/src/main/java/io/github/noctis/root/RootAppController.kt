@@ -12,6 +12,7 @@ import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.UserPkg
+import io.github.noctis.proxy.ProxyApkBuilder
 
 data class ManagedAppInfo(
     val userPkg: UserPkg,
@@ -123,7 +124,7 @@ object RootAppController {
 
         if (!rootAvailable) {
             return pmInfoMap.values
-                .filter { it.packageName != PolicyEngine.SELF_PACKAGE }
+                .filter { it.packageName != PolicyEngine.SELF_PACKAGE && !ProxyApkBuilder.isProxyPackage(it.packageName) }
                 .map { info ->
                     val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
                     val isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -210,7 +211,7 @@ object RootAppController {
             val thirdParty = thirdPartyPerUser[userId].orEmpty()
             val disabled = disabledPerUser[userId].orEmpty()
             for (pkg in pkgs) {
-                if (pkg == PolicyEngine.SELF_PACKAGE) continue
+                if (pkg == PolicyEngine.SELF_PACKAGE || ProxyApkBuilder.isProxyPackage(pkg)) continue
                 val appInfo = pmInfoMap[pkg]
                 val label = if (appInfo != null) {
                     runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkg)

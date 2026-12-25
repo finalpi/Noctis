@@ -2,15 +2,20 @@ package io.github.noctis.xposed
 
 import android.app.ActivityManager
 import android.app.AppOpsManager
+import android.app.PendingIntent
 import android.app.usage.UsageStats
 import android.app.usage.UsageStatsManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Binder
+import android.os.Build
 import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
@@ -23,6 +28,9 @@ import io.github.noctis.model.UserPkg
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class SystemBridge(
     private val classLoader: ClassLoader,
@@ -532,6 +540,70 @@ class SystemBridge(
         }
     }
 
+    /**
+     * Silently installs a tiny generated Proxy APK directly from system_server via PackageInstaller
+     * (zero Root, zero confirmation dialog).
+     */
+    fun installApkBytesSilently(context: Context?, apkBytes: ByteArray): Pair<Boolean, String> {
+        val ctx = context ?: return false to "systemContext unavailable"
+        return withClearedIdentity {
+            val action = "io.github.noctis.INTERNAL_PROXY_INSTALL_${System.nanoTime()}"
+            val latch = CountDownLatch(1)
+            val resultRef = AtomicReference<Pair<Boolean, String>>(false to "install timeout")
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(c: Context?, intent: Intent?) {
+                    val status = intent?.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                        ?: PackageInstaller.STATUS_FAILURE
+                    val msg = intent?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                    if (status == PackageInstaller.STATUS_SUCCESS) {
+                        resultRef.set(true to "OK")
+                    } else {
+                        resultRef.set(false to "status=$status $msg".trim())
+                    }
+                    latch.countDown()
+                }
+            }
+            var session: PackageInstaller.Session? = null
+            try {
+                val filter = IntentFilter(action)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.registerReceiver(receiver, filter)
+                }
+                val installer = ctx.packageManager.packageInstaller
+                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                    setSize(apkBytes.size.toLong())
+                }
+                val sessionId = installer.createSession(params)
+                session = installer.openSession(sessionId)
+                session.openWrite("base.apk", 0L, apkBytes.size.toLong()).use { out ->
+                    out.write(apkBytes)
+                    session.fsync(out)
+                }
+                val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                val pi = PendingIntent.getBroadcast(
+                    ctx,
+                    sessionId,
+                    Intent(action).setPackage(ctx.packageName),
+                    piFlags
+                )
+                session.commit(pi.intentSender)
+                session.close()
+                session = null
+                latch.await(15, TimeUnit.SECONDS)
+                resultRef.get()
+            } catch (t: Throwable) {
+                runCatching { session?.abandon() }
+                logWarn("installApkBytesSilently failed", t)
+                false to (t.message ?: t.javaClass.simpleName)
+            } finally {
+                runCatching { ctx.unregisterReceiver(receiver) }
+            }
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun getInstalledPackages(flags: Int, userId: Int): List<PackageInfo> {
         val pm = getIPackageManager() ?: return emptyList()
@@ -688,20 +760,21 @@ class SystemBridge(
     }
 
     fun strOpToOpCode(opName: String): Int {
+        // Prefer strDebugOpToOp first since MANAGED_APP_OPS uses uppercase debug op names (e.g. RUN_IN_BACKGROUND)
+        runCatching {
+            val m = AppOpsManager::class.java.methods.firstOrNull {
+                it.name == "strDebugOpToOp" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
+            }
+            val code = m?.invoke(null, opName) as? Int
+            if (code != null && code >= 0) return code
+        }
         return runCatching {
             val m = AppOpsManager::class.java.methods.firstOrNull {
                 it.name == "strOpToOp" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
-            }
-            if (m != null) {
-                (m.invoke(null, "android:${opName.lowercase()}") as? Int)
-                    ?: (m.invoke(null, opName) as? Int)
-                    ?: -1
-            } else -1
-        }.recoverCatching {
-            val m = AppOpsManager::class.java.methods.firstOrNull {
-                it.name == "strDebugOpToOp" && it.parameterTypes.size == 1
-            }
-            (m?.invoke(null, opName) as? Int) ?: -1
+            } ?: return -1
+            (m.invoke(null, "android:${opName.lowercase()}") as? Int)
+                ?: (m.invoke(null, opName) as? Int)
+                ?: -1
         }.getOrDefault(-1)
     }
 
@@ -742,17 +815,31 @@ class SystemBridge(
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun queryRecentUsageStats(daysBack: Int = 7): List<UsageStats> {
-        val usm = getIUsageStatsManager() ?: return emptyList()
+    fun queryRecentUsageStats(context: Context? = null, daysBack: Int = 7): List<UsageStats> {
+        val now = System.currentTimeMillis()
+        val begin = now - daysBack * 86_400_000L
         return withClearedIdentity {
+            // Fast path: systemContext UsageStatsManager works across Android 12-17 without AIDL arg shifts
+            if (context != null) {
+                val direct = runCatching {
+                    context.getSystemService(UsageStatsManager::class.java)
+                        ?.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, begin, now)
+                }.getOrNull()
+                if (!direct.isNullOrEmpty()) return@withClearedIdentity direct
+            }
+            val usm = getIUsageStatsManager() ?: return@withClearedIdentity emptyList()
             runCatching {
-                val now = System.currentTimeMillis()
-                val begin = now - daysBack * 86_400_000L
-                val m = usm.javaClass.methods.firstOrNull {
-                    it.name == "queryUsageStats" && it.parameterTypes.size == 4
+                val m5 = usm.javaClass.methods.firstOrNull {
+                    it.name == "queryUsageStats" && it.parameterTypes.size == 5
+                }
+                val slice = if (m5 != null) {
+                    m5.invoke(usm, UsageStatsManager.INTERVAL_DAILY, begin, now, "android", 0)
+                } else {
+                    val m4 = usm.javaClass.methods.firstOrNull {
+                        it.name == "queryUsageStats" && it.parameterTypes.size == 4
+                    } ?: return@runCatching emptyList()
+                    m4.invoke(usm, UsageStatsManager.INTERVAL_DAILY, begin, now, "android")
                 } ?: return@runCatching emptyList()
-                val slice = m.invoke(usm, UsageStatsManager.INTERVAL_DAILY, begin, now, "android")
-                    ?: return@runCatching emptyList()
                 val list = when (slice) {
                     is List<*> -> slice
                     else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>

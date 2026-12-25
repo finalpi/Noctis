@@ -36,6 +36,7 @@ object NoctisRpcProtocol {
     const val KEY_MODE = "mode"
     const val KEY_NAME = "name"
     const val KEY_TOKEN = "token"
+    const val KEY_APK_BYTES = "apk_bytes"
 
     // RPC commands
     const val CMD_PING = "ping"
@@ -74,6 +75,8 @@ object NoctisRpcProtocol {
     const val CMD_UNLOCK_APPLOCK = "unlock_applock"
     const val CMD_ALLOW_LAUNCH_OTHER = "allow_launch_other"
     const val CMD_SCAN_LEGACY_CONFIG = "scan_legacy_config"
+    const val CMD_INSTALL_PROXY_APK = "install_proxy_apk"
+    const val CMD_UNINSTALL_PROXY_APK = "uninstall_proxy_apk"
 
     data class ExtractedCall(val cmd: String, val extrasIndex: Int)
 

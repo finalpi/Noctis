@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Noctis"
-include(":app")
+include(":app", ":proxy-stub")

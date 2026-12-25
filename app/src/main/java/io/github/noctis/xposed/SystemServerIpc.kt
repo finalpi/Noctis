@@ -59,6 +59,9 @@ class SystemServerIpc(
     @Volatile
     private var prevCpuTotalForPids: Long = 0L
 
+    @Volatile
+    private var transportHookInstalled = false
+
     private val componentPkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)/""")
 
     fun installTransportHook() {
@@ -77,6 +80,7 @@ class SystemServerIpc(
                     handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
                 }
             }
+            transportHookInstalled = true
             statusWriter.recordHook(hookName, "OK(${methods.size})")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
@@ -85,6 +89,7 @@ class SystemServerIpc(
     }
 
     fun installSettingsProviderFallback(settingsClassLoader: ClassLoader) {
+        if (transportHookInstalled) return
         runCatching {
             val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
             clazz.declaredMethods.filter { it.name == "call" && it.parameterTypes.size >= 3 }.forEach { m ->
@@ -160,6 +165,8 @@ class SystemServerIpc(
                 okBundle()
             }
             NoctisRpcProtocol.CMD_SCAN_LEGACY_CONFIG -> handleScanLegacyConfig()
+            NoctisRpcProtocol.CMD_INSTALL_PROXY_APK -> handleInstallProxyApk(args)
+            NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK -> handleUninstallProxyApk(args)
             else -> errBundle("unknown cmd: $cmd")
         }
     }
@@ -247,7 +254,7 @@ class SystemServerIpc(
             val pkgs = bridge.getInstalledPackages(flags, uid)
             for (pi in pkgs) {
                 val pkg = pi.packageName
-                if (pkg.isBlank() || pkg == PolicyEngine.SELF_PACKAGE) continue
+                if (pkg.isBlank() || pkg == PolicyEngine.SELF_PACKAGE || pkg.startsWith("io.github.noctis.proxy.")) continue
                 val appInfo = pi.applicationInfo ?: continue
                 val up = UserPkg(uid, pkg)
                 if (!seen.add(up)) continue
@@ -685,7 +692,7 @@ class SystemServerIpc(
     }
 
     private fun handleRecentUsage(): Bundle {
-        val stats = bridge.queryRecentUsageStats(daysBack = 7)
+        val stats = bridge.queryRecentUsageStats(contextProvider(), daysBack = 7)
         val merged = linkedMapOf<String, Pair<Long, Long>>() // pkg -> (lastUsedMs, totalFgMs)
         for (s in stats) {
             val pkg = s.packageName ?: continue
@@ -759,6 +766,20 @@ class SystemServerIpc(
             put("smartFreezeScreenOffEnabled", res.smartFreezeScreenOffEnabled)
         }
         return okJson(obj.toString())
+    }
+
+    private fun handleInstallProxyApk(args: Bundle): Bundle {
+        val bytes = args.getByteArray(NoctisRpcProtocol.KEY_APK_BYTES) ?: return errBundle("missing apk_bytes")
+        if (bytes.size !in 1024..512_000) return errBundle("invalid proxy apk size: ${bytes.size}")
+        val (ok, detail) = bridge.installApkBytesSilently(contextProvider(), bytes)
+        return if (ok) okBundle() else errBundle(detail)
+    }
+
+    private fun handleUninstallProxyApk(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        if (!pkg.startsWith("io.github.noctis.proxy.")) return errBundle("refusing non-proxy uninstall: $pkg")
+        val ok = bridge.deletePackageAsUser(pkg, 0)
+        return if (ok) okBundle() else errBundle("deletePackageAsUser failed")
     }
 
     private fun freezePackageDirect(target: UserPkg, method: FreezeMethod, reason: String): Boolean {

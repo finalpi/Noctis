@@ -7,7 +7,9 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,22 +21,29 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,14 +54,16 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +87,8 @@ import io.github.noctis.config.ConfigRepository
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
+import io.github.noctis.proxy.ProxyApkBuilder
+import io.github.noctis.proxy.ProxyAppManager
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
@@ -84,6 +97,9 @@ import io.github.noctis.service.ShortcutHelper
 import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.ui.screens.MiniTag
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -101,8 +117,10 @@ class FreezeDrawerActivity : ComponentActivity() {
 
     private var expandSearchState by mutableStateOf(false)
     private var searchRequestSeq by mutableIntStateOf(0)
+    private var resumeSeq by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         XposedBridgeClient.init()
         handleIncomingIntent(intent)
@@ -111,16 +129,23 @@ class FreezeDrawerActivity : ComponentActivity() {
                 FreezeDrawerContent(
                     expandSearchRequested = expandSearchState,
                     searchRequestSeq = searchRequestSeq,
+                    resumeSeq = resumeSeq,
                     onLaunchDone = { finish() }
                 )
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumeSeq++
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+        resumeSeq++
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -142,6 +167,7 @@ class FreezeDrawerActivity : ComponentActivity() {
     private fun FreezeDrawerContent(
         expandSearchRequested: Boolean,
         searchRequestSeq: Int,
+        resumeSeq: Int,
         onLaunchDone: () -> Unit
     ) {
         val scope = rememberCoroutineScope()
@@ -204,7 +230,7 @@ class FreezeDrawerActivity : ComponentActivity() {
                         val installed = runCatching { pm.getInstalledApplications(flags) }.getOrDefault(emptyList())
                         installed
                             .asSequence()
-                            .filter { it.packageName != PolicyEngine.SELF_PACKAGE }
+                            .filter { it.packageName != PolicyEngine.SELF_PACKAGE && !ProxyApkBuilder.isProxyPackage(it.packageName) }
                             .map { info ->
                                 val label = runCatching { pm.getApplicationLabel(info).toString() }.getOrDefault(info.packageName)
                                 val isSys = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
@@ -302,7 +328,7 @@ class FreezeDrawerActivity : ComponentActivity() {
             }
         }
 
-        LaunchedEffect(Unit) { reloadFast() }
+        LaunchedEffect(resumeSeq) { reloadFast() }
 
         LaunchedEffect(searchVisible, searchRequestSeq) {
             if (searchVisible) {
@@ -321,12 +347,22 @@ class FreezeDrawerActivity : ComponentActivity() {
             }
         }
 
+        val ext = LocalNoctisColors.current
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
                     title = {
-                        val subtitle = if (activeCount > 0) "激活 $activeCount / 共 ${drawerApps.size}" else "已全冻结 · ${drawerApps.size}"
-                        Text("冻结抽屉 ($subtitle)")
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("冻结抽屉", style = MaterialTheme.typography.titleLarge)
+                            NoctisPillBadge(
+                                text = if (activeCount > 0) "激活 $activeCount/${drawerApps.size}" else "全冻 ${drawerApps.size}",
+                                tint = if (activeCount > 0) ext.emerald else ext.frost
+                            )
+                        }
                     },
                     actions = {
                         IconButton(onClick = { openQuickAddPicker() }) {
@@ -371,19 +407,10 @@ class FreezeDrawerActivity : ComponentActivity() {
                     .padding(padding)
             ) {
                 if (searchVisible) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("输入应用名快速解冻启动（长按图标可管理）…") },
-                        leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                        trailingIcon = if (query.isNotEmpty()) {
-                            {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Outlined.Close, contentDescription = "清除")
-                                }
-                            }
-                        } else null,
-                        singleLine = true,
+                    NoctisSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "搜索冻结应用，点图标秒醒（长按管理）",
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
@@ -394,10 +421,8 @@ class FreezeDrawerActivity : ComponentActivity() {
                                 }
                             }
                         ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                            .focusRequester(focusRequester)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        inputModifier = Modifier.focusRequester(focusRequester)
                     )
                 }
 
@@ -436,6 +461,7 @@ class FreezeDrawerActivity : ComponentActivity() {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .animateItem()
                                         .combinedClickable(
                                             onClick = { launchSingle(app) },
                                             onLongClick = { menuApp = app }
@@ -443,12 +469,21 @@ class FreezeDrawerActivity : ComponentActivity() {
                                         .padding(4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    AppIconImage(
-                                        packageName = app.userPkg.packageName,
-                                        label = app.label,
-                                        isFrozen = app.isFrozen,
-                                        size = 52.dp
-                                    )
+                                    Box(contentAlignment = Alignment.TopEnd) {
+                                        AppIconImage(
+                                            packageName = app.userPkg.packageName,
+                                            label = app.label,
+                                            isFrozen = app.isFrozen,
+                                            size = 54.dp
+                                        )
+                                        if (!app.isFrozen) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(11.dp)
+                                                    .background(ext.emerald, CircleShape)
+                                            )
+                                        }
+                                    }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         text = app.label,
@@ -459,20 +494,10 @@ class FreezeDrawerActivity : ComponentActivity() {
                                     )
                                     if (!app.isFrozen) {
                                         Spacer(Modifier.height(2.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFF2E7D32)
-                                        ) {
-                                            Text(
-                                                text = "已激活",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
-                                        }
+                                        NoctisPillBadge("已激活", ext.emerald)
                                     } else if (app.userPkg.userId != 0) {
                                         Spacer(Modifier.height(2.dp))
-                                        MiniTag("双开${app.userPkg.userId}")
+                                        NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
                                     }
                                 }
                             }
@@ -501,13 +526,10 @@ class FreezeDrawerActivity : ComponentActivity() {
                 title = { Text("快速添加 / 管理冻结列表") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = pQuery,
-                            onValueChange = { pQuery = it },
-                            placeholder = { Text("搜索应用打开开关即加入冻结（已选 ${config.smartFreezePkgs.size}）") },
-                            leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        NoctisSearchBar(
+                            query = pQuery,
+                            onQueryChange = { pQuery = it },
+                            placeholder = "搜索应用添加冻结（已选 ${config.smartFreezePkgs.size}）"
                         )
                         FilterChip(
                             selected = showSystem,
@@ -557,65 +579,133 @@ class FreezeDrawerActivity : ComponentActivity() {
             )
         }
 
-        // Long-press quick menu for any app in the drawer
+        // Modern ModalBottomSheet for long-press quick actions
         menuApp?.let { app ->
-            AlertDialog(
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
                 onDismissRequest = { menuApp = null },
-                title = { Text(app.label) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            "${app.userPkg.packageName} (User ${app.userPkg.userId}) · ${if (app.isFrozen) "已冻结" else "已激活"} · ${if (config.enableOnLaunchEnabled) "智能唤醒已开" else "智能唤醒已关"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                sheetState = sheetState,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 48.dp)
+                        Column(Modifier.weight(1f)) {
+                            Text(app.label, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "${app.userPkg.packageName} · User ${app.userPkg.userId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        NoctisPillBadge(
+                            if (app.isFrozen) "已冻结" else "已激活",
+                            if (app.isFrozen) ext.frost else ext.emerald
                         )
-                        FilledTonalButton(
-                            onClick = {
-                                menuApp = null
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        if (app.isFrozen) {
-                                            SystemRpcClient.unfreezePackage(applicationContext, app.userPkg)
-                                                ?: RootAppController.unfreezePackage(app.userPkg).isSuccess
-                                        } else {
-                                            SystemRpcClient.freezePackage(applicationContext, app.userPkg, config.freezeMethod)
-                                                ?: RootAppController.freezePackage(app.userPkg, config.freezeMethod).isSuccess
-                                        }
-                                    }
-                                    Toast.makeText(
-                                        applicationContext,
-                                        if (ok) (if (app.isFrozen) "已解冻 ${app.label}" else "已冻结 ${app.label}") else "操作失败",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    reloadFast()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(if (app.isFrozen) "临时解冻（不启动）" else "立即冻结此应用") }
-
-                        OutlinedButton(
-                            onClick = {
-                                menuApp = null
-                                val ok = ShortcutHelper.pinFrozenAppShortcut(applicationContext, app.userPkg, app.label)
-                                Toast.makeText(applicationContext, if (ok) "已请求固定桌面快捷方式" else "当前桌面不支持固定", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("固定桌面快捷方式") }
-
-                        OutlinedButton(
-                            onClick = {
-                                menuApp = null
-                                toggleAppInSmartFreeze(app.userPkg, add = false)
-                                Toast.makeText(applicationContext, "已将 ${app.label} 移出冻结列表并恢复显示", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("移出冻结列表（恢复正常应用）") }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { menuApp = null }) { Text("关闭") }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    Button(
+                        onClick = {
+                            menuApp = null
+                            val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
+                            scope.launch {
+                                Toast.makeText(applicationContext, "正在创建「$defaultLabel」代理应用...", Toast.LENGTH_SHORT).show()
+                                val res = withContext(Dispatchers.IO) {
+                                    ProxyAppManager.createAndInstallProxyApp(
+                                        context = applicationContext,
+                                        target = app.userPkg,
+                                        displayLabel = defaultLabel,
+                                        addSnowflakeBadge = false,
+                                        rootFallback = !SystemRpcClient.isAvailable && RootShell.isRootAvailable()
+                                    )
+                                }
+                                if (res.installedSilently) {
+                                    Toast.makeText(applicationContext, "已创建「$defaultLabel」独立代理应用（桌面/抽屉可见）", Toast.LENGTH_SHORT).show()
+                                } else if (res.fallbackInstallIntent != null) {
+                                    runCatching { startActivity(res.fallbackInstallIntent) }
+                                } else {
+                                    Toast.makeText(applicationContext, "创建代理应用失败：${res.error}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.AddToHomeScreen, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("创建独立代理应用（${ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)}）")
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            menuApp = null
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) {
+                                    if (app.isFrozen) {
+                                        SystemRpcClient.unfreezePackage(applicationContext, app.userPkg)
+                                            ?: RootAppController.unfreezePackage(app.userPkg).isSuccess
+                                    } else {
+                                        SystemRpcClient.freezePackage(applicationContext, app.userPkg, config.freezeMethod)
+                                            ?: RootAppController.freezePackage(app.userPkg, config.freezeMethod).isSuccess
+                                    }
+                                }
+                                Toast.makeText(
+                                    applicationContext,
+                                    if (ok) (if (app.isFrozen) "已解冻 ${app.label}" else "已冻结 ${app.label}") else "操作失败",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                reloadFast()
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(if (app.isFrozen) Icons.Outlined.WbSunny else Icons.Outlined.AcUnit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (app.isFrozen) "临时解冻（不启动）" else "立即冻结此应用")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            menuApp = null
+                            val ok = ShortcutHelper.pinFrozenAppShortcut(applicationContext, app.userPkg, app.label)
+                            Toast.makeText(applicationContext, if (ok) "已请求固定桌面快捷方式" else "当前桌面不支持固定", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.PushPin, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("固定桌面快捷方式")
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            menuApp = null
+                            toggleAppInSmartFreeze(app.userPkg, add = false)
+                            Toast.makeText(applicationContext, "已将 ${app.label} 移出冻结列表并恢复显示", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Outlined.DeleteOutline, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("移出冻结列表（恢复正常应用）")
+                    }
+
+                    Spacer(Modifier.height(10.dp))
                 }
-            )
+            }
         }
     }
 

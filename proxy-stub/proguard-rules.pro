@@ -1,0 +1,2 @@
+-keep class io.github.noctis.proxy.ProxyLauncherActivity { *; }
+-dontwarn kotlin.**

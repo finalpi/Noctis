@@ -130,7 +130,13 @@ jobs:
           cat > release_notes.md <<EOF
           ## Noctis ${TAG}
 
-          开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 KernelSU / Magisk Root 与 LSPosed API 101/102）。
+          开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
+
+          ### 本版亮点
+          - **独立代理应用（零 Root 静默安装）**：纯 Kotlin APK v2 签名生成轻量代理应用（\`io.github.noctis.proxy.*\`，默认命名「应用名+代理」），支持雪花微标、原位改名更新，适配桌面搜索与 Tasker 一键秒醒。
+          - **全链路智能唤醒**：补全 \`ComputerEngine.queryIntentActivitiesInternal\` 预检/深链/系统分享暴露（严格屏蔽桌面查询）与前台调用方 \`ActiveServices\` 服务自动解冻，跨应用支付/登录/分享无缝唤醒已冻结目标。
+          - **Obsidian & Frost 旗舰界面与动效重构**：一屏稳态首页驾驶舱、发光 240° 内存圆弧仪表盘、真悬浮液态滑块底栏、方向感知 Tab 转场、分段滑动筛选条、全页下拉刷新与单手 \`ModalBottomSheet\`。
+          - **稳定性修复**：修复锁屏时前台应用被后台限制误强停、冻结抽屉与主页面回前台状态未刷新、Android 16 最近使用统计与 AppOps 解析问题。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
@@ -139,9 +145,9 @@ jobs:
           - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
 
           ### 使用说明
-          1. 安装 APK 后，在 **KernelSU / Magisk** 授予 \`Noctis\` Root 权限。
-          2. 在 **LSPosed** 中勾选启用 \`Noctis\`（作用域已静态锁定系统框架 \`android\`）并重启生效。
-          3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，下拉控制栏支持「一键冻结 / 一键加速」系统磁贴。
+          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域已静态锁定系统框架 \`system\`）并重启一次即可零 Root 生效（支持 LSPosed 2.2+ 热更新）。
+          2. 无需授予 Root 权限；重启前自动回退可选 Root 通道，重启后自动切换纯 LSP 零 Root 通道。
+          3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

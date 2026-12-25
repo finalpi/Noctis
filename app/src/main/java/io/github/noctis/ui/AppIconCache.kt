@@ -6,8 +6,11 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.util.LruCache
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,17 +26,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.noctis.root.RootAppController
+import io.github.noctis.ui.theme.LocalNoctisColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object AppIconCache {
-    private val cache = LruCache<String, ImageBitmap>(220)
+    private val cache = LruCache<String, ImageBitmap>(240)
 
     fun getCached(packageName: String): ImageBitmap? = cache.get(packageName)
 
@@ -42,7 +48,7 @@ object AppIconCache {
         return withContext(Dispatchers.IO) {
             cache.get(packageName)?.let { return@withContext it }
             val drawable = RootAppController.loadAppIcon(context, packageName) ?: return@withContext null
-            val bmp = drawableToBitmap(drawable, 96).asImageBitmap()
+            val bmp = drawableToBitmap(drawable, 112).asImageBitmap()
             cache.put(packageName, bmp)
             bmp
         }
@@ -65,9 +71,10 @@ fun AppIconImage(
     packageName: String,
     label: String,
     isFrozen: Boolean,
-    size: Dp = 42.dp
+    size: Dp = 44.dp
 ) {
     val context = LocalContext.current
+    val ext = LocalNoctisColors.current
     var icon by remember(packageName) { mutableStateOf(AppIconCache.getCached(packageName)) }
 
     LaunchedEffect(packageName) {
@@ -76,15 +83,36 @@ fun AppIconImage(
         }
     }
 
+    val targetAlpha by animateFloatAsState(
+        targetValue = if (isFrozen) 0.58f else 1f,
+        animationSpec = tween(220),
+        label = "icon_frozen_alpha"
+    )
+    val saturation by animateFloatAsState(
+        targetValue = if (isFrozen) 0.25f else 1f,
+        animationSpec = tween(260),
+        label = "icon_frozen_sat"
+    )
+    val colorFilter = remember(saturation) {
+        if (saturation >= 0.99f) null
+        else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
+    }
+
+    val shape = RoundedCornerShape(size * 0.28f)
     val mod = Modifier
         .size(size)
-        .clip(RoundedCornerShape(12.dp))
-        .alpha(if (isFrozen) 0.62f else 1f)
+        .clip(shape)
+        .then(
+            if (isFrozen) Modifier.border(1.dp, ext.frost.copy(alpha = 0.45f), shape)
+            else Modifier
+        )
+        .alpha(targetAlpha)
 
     if (icon != null) {
         Image(
             bitmap = icon!!,
             contentDescription = label,
+            colorFilter = colorFilter,
             modifier = mod
         )
     } else {

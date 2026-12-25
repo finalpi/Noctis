@@ -4,7 +4,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,18 +31,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LabelImportant
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RocketLaunch
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,9 +46,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +57,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -68,24 +71,31 @@ import io.github.noctis.root.RunningAppGroup
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.theme.LocalNoctisBottomInset
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSearchBar
+import io.github.noctis.ui.theme.NoctisSegmentedControl
+import io.github.noctis.ui.theme.bounceClick
 import kotlinx.coroutines.delay
 import java.util.Locale
 
 private enum class ProcessFilterScope(val label: String) {
-    THIRD_PARTY("第三方应用"),
-    ALL("全部应用"),
-    SYSTEM("系统应用"),
-    DUAL_USER("双开应用")
+    THIRD_PARTY("第三方"),
+    ALL("全部"),
+    SYSTEM("系统"),
+    DUAL_USER("双开")
 }
 
 /**
  * Process Management Screen:
- * - Real-time CPU %, RAM, and Swap usage strip
+ * - Real-time CPU %, RAM, and Swap usage strip with smooth numeric & bar transitions
+ * - Material 3 Pull-to-Refresh + gliding Segmented Pill scope & sort controls
  * - Collapsible 3-group list: 正在运行 / 后台缓存 / 未运行
  * - Per-app memory + live CPU % badges + quick Force-Stop + tap to inspect processes & services
- * - Sort by Memory or CPU % + FAB One-Key Boost
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ProcessManageScreen(
     state: MainUiState,
@@ -99,6 +109,14 @@ fun ProcessManageScreen(
     var expandRunning by remember { mutableStateOf(true) }
     var expandCached by remember { mutableStateOf(true) }
     var expandNotRunning by remember { mutableStateOf(false) }
+    var isPullRefreshing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.loadingProcesses) {
+        if (!state.loadingProcesses && isPullRefreshing) {
+            delay(200)
+            isPullRefreshing = false
+        }
+    }
 
     // Initial fresh snapshot + live 2s CPU % polling while screen is open
     LaunchedEffect(Unit) {
@@ -152,97 +170,121 @@ fun ProcessManageScreen(
     }
 
     val ov = state.systemOverview
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
+    val animatedRam by animateFloatAsState(
+        targetValue = (ov.memUsedPercent / 100f).coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 240f),
+        label = "proc_ram"
+    )
+    val animatedCpuNum by animateIntAsState(
+        targetValue = ov.cpuPercent.coerceIn(0, 100),
+        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        label = "proc_cpu_num"
+    )
+    val animatedRamNum by animateIntAsState(
+        targetValue = ov.memUsedPercent.coerceIn(0, 100),
+        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        label = "proc_ram_num"
+    )
 
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        PullToRefreshBox(
+            isRefreshing = isPullRefreshing,
+            onRefresh = {
+                isPullRefreshing = true
+                vm.refreshProcessSnapshot(showLoading = true)
+            },
+            modifier = Modifier.fillMaxSize()
         ) {
-            // Live CPU / RAM / Swap summary header
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "CPU ${ov.cpuPercent}%",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                "活跃 ${filteredRunning.size} · 缓存 ${filteredCached.size} · 总计 ${filteredRunning.size + filteredCached.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { (ov.memUsedPercent / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(
-                                "内存 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)} (${ov.memUsedPercent}%)",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            if (ov.swapEnabled) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 84.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                // Live CPU / RAM / Swap summary header
+                item(key = "proc_header") {
+                    NoctisCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 22.dp
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    NoctisPillBadge(
+                                        text = "CPU $animatedCpuNum%",
+                                        tint = if (animatedCpuNum >= 70) ext.rose else ext.frost
+                                    )
+                                    Text(
+                                        "活跃 ${filteredRunning.size} · 缓存 ${filteredCached.size}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                                 Text(
-                                    "Swap ${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    "$animatedRamNum%",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (animatedRamNum >= 85) ext.rose else ext.frost
                                 )
+                            }
+                            LinearProgressIndicator(
+                                progress = { animatedRam },
+                                color = if (ov.memUsedPercent >= 85) ext.rose else ext.frost,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(50))
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(
+                                    "内存 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                                )
+                                if (ov.swapEnabled) {
+                                    Text(
+                                        "Swap ${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Search + Scope + Sort controls
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("搜索运行中的应用或包名") },
-                        leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ProcessFilterScope.entries.forEach { scope ->
-                            FilterChip(
-                                selected = filterScope == scope,
-                                onClick = { filterScope = scope },
-                                label = { Text(scope.label) }
-                            )
-                        }
-                        FilterChip(
-                            selected = !sortByCpu,
-                            onClick = { sortByCpu = false },
-                            label = { Text("按内存排序") }
+                // Search + Gliding Segmented Scope & Sort controls
+                item(key = "proc_search") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NoctisSearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "搜索运行中的应用或包名"
                         )
-                        FilterChip(
-                            selected = sortByCpu,
-                            onClick = { sortByCpu = true },
-                            label = { Text("按 CPU 排序") }
+                        NoctisSegmentedControl(
+                            items = ProcessFilterScope.entries.map { it.label },
+                            selectedIndex = filterScope.ordinal,
+                            onSelect = { idx -> filterScope = ProcessFilterScope.entries[idx] }
+                        )
+                        NoctisSegmentedControl(
+                            items = listOf("按内存占用排序", "按实时 CPU 排序"),
+                            selectedIndex = if (sortByCpu) 1 else 0,
+                            onSelect = { idx -> sortByCpu = idx == 1 }
                         )
                     }
                 }
-            }
 
             // Group 1: 正在运行 (Active / Foreground / Service / Perceptible)
             if (filteredRunning.isNotEmpty()) {
-                item {
+                item(key = "hdr_running") {
                     CollapsibleGroupHeader(
-                        title = "正在运行 - ${filteredRunning.size}",
+                        title = "正在运行 · ${filteredRunning.size}",
                         expanded = expandRunning,
                         onToggle = { expandRunning = !expandRunning }
                     )
@@ -251,6 +293,7 @@ fun ProcessManageScreen(
                     items(filteredRunning, key = { "run_${it.userPkg.toKey()}" }) { group ->
                         RunningAppRowCard(
                             group = group,
+                            modifier = Modifier.animateItem(),
                             onClick = {
                                 vm.selectRunningApp(group)
                                 onOpenRunningDetail(group)
@@ -263,9 +306,9 @@ fun ProcessManageScreen(
 
             // Group 2: 后台缓存 (Cached)
             if (filteredCached.isNotEmpty()) {
-                item {
+                item(key = "hdr_cached") {
                     CollapsibleGroupHeader(
-                        title = "后台缓存 - ${filteredCached.size}",
+                        title = "后台缓存 · ${filteredCached.size}",
                         expanded = expandCached,
                         onToggle = { expandCached = !expandCached }
                     )
@@ -274,6 +317,7 @@ fun ProcessManageScreen(
                     items(filteredCached, key = { "cch_${it.userPkg.toKey()}" }) { group ->
                         RunningAppRowCard(
                             group = group,
+                            modifier = Modifier.animateItem(),
                             onClick = {
                                 vm.selectRunningApp(group)
                                 onOpenRunningDetail(group)
@@ -284,56 +328,62 @@ fun ProcessManageScreen(
                 }
             }
 
-            // Group 3: 未运行
-            if (notRunningApps.isNotEmpty()) {
-                item {
-                    CollapsibleGroupHeader(
-                        title = "未运行 - ${notRunningApps.size}",
-                        expanded = expandNotRunning,
-                        onToggle = { expandNotRunning = !expandNotRunning }
-                    )
-                }
-                if (expandNotRunning) {
-                    items(notRunningApps, key = { "nr_${it.userPkg.toKey()}" }) { app ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenAppDetail(app) }
-                        ) {
-                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        if (app.userPkg.userId != 0) MiniTag("双开${app.userPkg.userId}")
-                                        if (app.isFrozen) MiniTag("已冻结")
+                // Group 3: 未运行
+                if (notRunningApps.isNotEmpty()) {
+                    item(key = "hdr_not_running") {
+                        CollapsibleGroupHeader(
+                            title = "未运行 · ${notRunningApps.size}",
+                            expanded = expandNotRunning,
+                            onToggle = { expandNotRunning = !expandNotRunning }
+                        )
+                    }
+                    if (expandNotRunning) {
+                        items(notRunningApps, key = { "nr_${it.userPkg.toKey()}" }) { app ->
+                            NoctisCard(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(),
+                                cornerRadius = 18.dp,
+                                onClick = { onOpenAppDetail(app) }
+                            ) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
+                                            if (app.isFrozen) NoctisPillBadge("已冻结", ext.frost)
+                                        }
+                                        Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
-                item {
-                    Text(
-                        "当前筛选范围内暂无运行中应用（请确认已在 LSPosed 启用 Noctis 并重启手机，或切换为「全部应用」）。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
+                    item {
+                        Text(
+                            "当前筛选范围内暂无运行中应用（请确认已在 LSPosed 启用 Noctis 并重启手机，或切换为「全部」）。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
 
-        // FAB: One-Key Safe Boost
+        // FAB: One-Key Safe Boost (always positioned cleanly above the floating dock)
         FloatingActionButton(
             onClick = { vm.runOneKeyBoost() },
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.primary,
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(16.dp)
+                .padding(end = 16.dp, bottom = bottomInset + 14.dp)
         ) {
             Icon(Icons.Outlined.RocketLaunch, contentDescription = "一键加速")
         }
@@ -346,12 +396,18 @@ private fun CollapsibleGroupHeader(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
+    val rot by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "grp_chevron"
+    )
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggle),
+            .clip(RoundedCornerShape(14.dp))
+            .bounceClick(scaleDown = 0.985f, onClick = onToggle),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
             modifier = Modifier
@@ -362,8 +418,9 @@ private fun CollapsibleGroupHeader(
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开"
+                imageVector = Icons.Outlined.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开",
+                modifier = Modifier.rotate(rot)
             )
         }
     }
@@ -372,13 +429,15 @@ private fun CollapsibleGroupHeader(
 @Composable
 private fun RunningAppRowCard(
     group: RunningAppGroup,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onStopClick: () -> Unit
 ) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
+    val ext = LocalNoctisColors.current
+    NoctisCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = 18.dp,
+        onClick = onClick
     ) {
         Row(
             modifier = Modifier
@@ -386,34 +445,33 @@ private fun RunningAppRowCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 40.dp)
+            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 42.dp)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = group.label,
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (group.userPkg.userId != 0) MiniTag("双开${group.userPkg.userId}")
+                    if (group.userPkg.userId != 0) NoctisPillBadge("双开${group.userPkg.userId}", ext.amber)
                     if (group.isPlayingAudio) {
-                        Icon(Icons.Outlined.MusicNote, contentDescription = "正在播放音频", tint = Color(0xFFE53935), modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.MusicNote, contentDescription = "正在播放音频", tint = ext.rose, modifier = Modifier.size(16.dp))
                     }
                 }
                 val psSummary = if (group.serviceCount > 0) {
-                    "${group.processCount} 个进程 · ${group.serviceCount} 个服务"
+                    "${group.processCount} 进程 · ${group.serviceCount} 服务"
                 } else {
-                    "${group.processCount} 个进程"
+                    "${group.processCount} 进程"
                 }
                 val timePart = if (group.maxRunningSeconds > 0L) {
-                    " · 运行 ${RootProcessController.formatDurationSeconds(group.maxRunningSeconds)}"
+                    " · ${RootProcessController.formatDurationSeconds(group.maxRunningSeconds)}"
                 } else ""
                 Text(
                     text = psSummary + timePart,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -421,25 +479,19 @@ private fun RunningAppRowCard(
             }
             Spacer(Modifier.width(6.dp))
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MiniTag(RootProcessController.formatMemKb(group.totalMemKb))
+                NoctisPillBadge(RootProcessController.formatMemKb(group.totalMemKb), ext.frost)
                 val cpuText = if (group.totalCpuPercent >= 0.1f) {
                     String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent)
                 } else {
                     "CPU 0%"
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (group.totalCpuPercent >= 5f) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant
-                ) {
-                    Text(
-                        text = cpuText,
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+                NoctisPillBadge(
+                    text = cpuText,
+                    tint = if (group.totalCpuPercent >= 5f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             IconButton(onClick = onStopClick) {
-                Icon(Icons.Outlined.StopCircle, contentDescription = "强行停止", tint = MaterialTheme.colorScheme.error)
+                Icon(Icons.Outlined.StopCircle, contentDescription = "强行停止", tint = ext.rose)
             }
         }
     }
@@ -507,7 +559,7 @@ fun RunningAppDetailScreen(
     ) {
         // App summary card
         item {
-            Card(Modifier.fillMaxWidth()) {
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 46.dp)
@@ -534,10 +586,9 @@ fun RunningAppDetailScreen(
         // Each process card + its nested running services
         items(group.processes, key = { it.pid }) { proc ->
             val exact = state.exactDetailMem[proc.pid]
-            Card(
+            NoctisCard(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+                cornerRadius = 20.dp
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Process header

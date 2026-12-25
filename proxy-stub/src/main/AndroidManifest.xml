@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="NOCTIS_PROXY_LABEL_PLACEHOLDER">
+
+        <activity
+            android:name="io.github.noctis.proxy.ProxyLauncherActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+
+            <meta-data
+                android:name="noctis.target_pkg"
+                android:value="NOCTIS_TARGET_PKG_PLACEHOLDER" />
+            <meta-data
+                android:name="noctis.target_user"
+                android:value="NOCTIS_TARGET_USER_PLACEHOLDER" />
+        </activity>
+    </application>
+</manifest>

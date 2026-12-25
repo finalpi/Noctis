@@ -31,7 +31,7 @@ object ShortcutHelper {
 
         val drawable = RootAppController.loadAppIcon(context, target.packageName)
         val icon = if (drawable != null) {
-            Icon.createWithBitmap(drawableToBitmap(drawable))
+            Icon.createWithAdaptiveBitmap(drawableToBitmap(drawable))
         } else {
             Icon.createWithResource(context, R.mipmap.ic_launcher)
         }

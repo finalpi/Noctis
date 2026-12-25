@@ -71,6 +71,9 @@ class SystemServerEngine(
     private var lastResumedPkg: UserPkg? = null
 
     @Volatile
+    private var screenOffForegroundPkg: UserPkg? = null
+
+    @Volatile
     private var config: NoctisConfig = NoctisConfig()
 
     @Volatile
@@ -304,6 +307,7 @@ class SystemServerEngine(
         hookActivityRecordSetState()
         hookActivityStarterResolve()
         hookActivityStarterExecuteRequest()
+        hookQueryIntentActivitiesForSmartWake()
         hookLauncherAppsStartShortcut()
         hookAtmsRemoveTask()
         hookMediaFocusControl()
@@ -636,6 +640,120 @@ class SystemServerEngine(
         }
     }
 
+    private val querySmartWakeGuard = ThreadLocal.withInitial { false }
+
+    /**
+     * Smart Wake for pre-flight intent probes (e.g. Taobao/Meituan checking weixin:// / alipays://)
+     * and Android Share sheets (ACTION_SEND): exposes frozen enableOnLaunch targets without showing them on Launcher.
+     */
+    private fun hookQueryIntentActivitiesForSmartWake() {
+        val hookName = "ComputerEngine.smartWake"
+        runCatching {
+            val clazz = Class.forName("com.android.server.pm.ComputerEngine", false, classLoader)
+            val methods = clazz.declaredMethods.filter {
+                it.name == "queryIntentActivitiesInternal" &&
+                    it.parameterTypes.size >= 5 &&
+                    it.parameterTypes[0] == Intent::class.java
+            }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            val matchDisabledFlag = PackageManager.MATCH_DISABLED_COMPONENTS.toLong()
+            methods.forEach { method ->
+                val flagIdx = method.parameterTypes.indexOfFirst {
+                    it == Long::class.javaPrimitiveType || it == Int::class.javaPrimitiveType
+                }.takeIf { it >= 2 } ?: 2
+                val flagIsLong = method.parameterTypes[flagIdx] == Long::class.javaPrimitiveType
+                // Last Int param in ComputerEngine.queryIntentActivitiesInternal is userId
+                val userIdx = method.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
+
+                registerHook(method) { chain ->
+                    if (querySmartWakeGuard.get() == true) return@registerHook chain.proceed()
+                    val cfg = config
+                    val intent = chain.args.getOrNull(0) as? Intent ?: return@registerHook chain.proceed()
+                    val rawFlags = when (val f = chain.args.getOrNull(flagIdx)) {
+                        is Long -> f
+                        is Int -> f.toLong()
+                        else -> 0L
+                    }
+                    if ((rawFlags and matchDisabledFlag) != 0L) return@registerHook chain.proceed()
+
+                    val explicitPkg = intent.component?.packageName ?: intent.`package`
+                    if (!PolicyEngine.shouldExposeDisabledForIntentQuery(
+                            config = cfg,
+                            action = intent.action,
+                            categories = intent.categories,
+                            scheme = intent.scheme,
+                            explicitPkg = explicitPkg
+                        )
+                    ) {
+                        return@registerHook chain.proceed()
+                    }
+
+                    val userId = (chain.args.getOrNull(userIdx) as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    val wakeCandidates = cfg.effectiveEnableOnLaunchPkgs()
+                        .asSequence()
+                        .filter { it.userId == userId }
+                        .map { it.packageName }
+                        .toSet()
+                    if (wakeCandidates.isEmpty()) return@registerHook chain.proceed()
+                    if (!explicitPkg.isNullOrBlank() && explicitPkg !in wakeCandidates) {
+                        return@registerHook chain.proceed()
+                    }
+
+                    val normalResult = chain.proceed()
+                    val existingList = normalResult as? List<*> ?: return@registerHook normalResult
+                    val alreadyHasTarget = existingList.any { item ->
+                        val ri = item as? android.content.pm.ResolveInfo
+                        val p = ri?.activityInfo?.packageName
+                        p != null && p in wakeCandidates
+                    }
+                    if (alreadyHasTarget && !explicitPkg.isNullOrBlank()) return@registerHook normalResult
+
+                    // Re-query with MATCH_DISABLED_COMPONENTS and merge ONLY disabled enableOnLaunch candidates
+                    val newFlags = rawFlags or matchDisabledFlag
+                    val patchedArgs = chain.args.toTypedArray()
+                    patchedArgs[flagIdx] = if (flagIsLong) newFlags else newFlags.toInt()
+                    querySmartWakeGuard.set(true)
+                    val extraList = try {
+                        runCatching { method.invoke(chain.thisObject, *patchedArgs) as? List<*> }.getOrNull()
+                    } finally {
+                        querySmartWakeGuard.set(false)
+                    } ?: return@registerHook normalResult
+
+                    val seenComps = hashSetOf<String>()
+                    val merged = ArrayList<Any?>(existingList.size + 4)
+                    for (item in existingList) {
+                        val ri = item as? android.content.pm.ResolveInfo
+                        if (ri?.activityInfo != null) {
+                            seenComps += "${ri.activityInfo.packageName}/${ri.activityInfo.name}"
+                        }
+                        merged += item
+                    }
+                    var addedAny = false
+                    for (item in extraList) {
+                        val ri = item as? android.content.pm.ResolveInfo ?: continue
+                        val ai = ri.activityInfo ?: continue
+                        if (ai.packageName !in wakeCandidates) continue
+                        val compKey = "${ai.packageName}/${ai.name}"
+                        if (compKey in seenComps) continue
+                        if (bridge.isPackageDisabled(ai.packageName, userId) || bridge.isPackageSuspended(ai.packageName, userId)) {
+                            seenComps += compKey
+                            merged += ri
+                            addedAny = true
+                        }
+                    }
+                    if (addedAny) merged else normalResult
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
     private fun hookLauncherAppsStartShortcut() {
         val hookName = "LauncherApps.startShortcut"
         runCatching {
@@ -819,18 +937,27 @@ class SystemServerEngine(
             startMethods.forEach { m ->
                 registerHook(m) { chain ->
                     val cfg = config
-                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
-                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
-                    if (!needCheck) return@registerHook chain.proceed()
-
                     val intent = chain.args.getOrNull(1) as? Intent ?: return@registerHook chain.proceed()
                     val callingUid = (chain.args.getOrNull(4) as? Int) ?: -1
                     val callingPkg = (chain.args.getOrNull(6) as? String) ?: "uid=$callingUid"
                     val targetPkg = intent.component?.packageName ?: intent.`package` ?: return@registerHook chain.proceed()
                     val userId = (chain.args.getOrNull(8) as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+
+                    // Smart Wake: ONLY if the currently visible foreground app explicitly calls a frozen enableOnLaunch service
+                    if (cfg.enableOnLaunchEnabled && targetPkg != callingPkg && fg != null && fg.packageName == callingPkg) {
+                        val target = UserPkg(userId, targetPkg)
+                        if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                            unfreezeIfNeeded(target, "fg_service_start:$callingPkg")
+                        }
+                    }
+
+                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
+                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
+                    if (!needCheck) return@registerHook chain.proceed()
+
                     if (targetPkg != callingPkg) {
                         val target = UserPkg(userId, targetPkg)
-                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
                         if (PolicyEngine.shouldBlockBackgroundStart(
                                 config = cfg,
                                 target = target,
@@ -858,17 +985,28 @@ class SystemServerEngine(
             bindMethods.forEach { m ->
                 registerHook(m) { chain ->
                     val cfg = config
-                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
-                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
-                    if (!needCheck) return@registerHook chain.proceed()
-
                     val intent = chain.args.getOrNull(2) as? Intent ?: return@registerHook chain.proceed()
                     val callingPkg = (chain.args.getOrNull(6) as? String) ?: ""
                     val targetPkg = intent.component?.packageName ?: intent.`package` ?: return@registerHook chain.proceed()
                     val userId = (chain.args.lastOrNull() as? Int)?.let { if (it < 0) 0 else it } ?: 0
+                    val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+
+                    // Smart Wake: ONLY if the foreground app binds a frozen payment/login SDK service (e.g. Alipay IAlixPay)
+                    if (cfg.enableOnLaunchEnabled && callingPkg.isNotEmpty() && targetPkg != callingPkg &&
+                        fg != null && fg.packageName == callingPkg
+                    ) {
+                        val target = UserPkg(userId, targetPkg)
+                        if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                            unfreezeIfNeeded(target, "fg_service_bind:$callingPkg")
+                        }
+                    }
+
+                    val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
+                        (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
+                    if (!needCheck) return@registerHook chain.proceed()
+
                     if (targetPkg != callingPkg && callingPkg.isNotEmpty()) {
                         val target = UserPkg(userId, targetPkg)
-                        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
                         if (PolicyEngine.shouldBlockBackgroundStart(
                                 config = cfg,
                                 target = target,
@@ -940,6 +1078,9 @@ class SystemServerEngine(
         refreshConfigIfSystemFileNewer()
         val cfg = config
 
+        // Snapshot foreground app at the exact moment screen turns off (before Keyguard settles)
+        screenOffForegroundPkg = resolveScreenOffForeground()
+
         if (cfg.appLockOnScreenOff) {
             appLockUnlockedUntil.clear()
         }
@@ -965,6 +1106,7 @@ class SystemServerEngine(
     }
 
     private fun onScreenOn() {
+        screenOffForegroundPkg = null
         val handler = workerHandler ?: return
         handler.removeCallbacks(screenOffFreezeRunnable)
         handler.removeCallbacks(screenOffCleanRunnable)
@@ -974,9 +1116,15 @@ class SystemServerEngine(
         }
     }
 
+    private fun resolveScreenOffForeground(): UserPkg? {
+        val live = bridge.getForegroundPackage(amsInstance, atmsInstance)
+            ?.takeUnless { it.packageName == "com.android.systemui" }
+        return live ?: screenOffForegroundPkg ?: lastResumedPkg?.takeUnless { it.packageName == "com.android.systemui" }
+    }
+
     private fun performScreenOffFreeze() {
         val cfg = config
-        val fg = bridge.getForegroundPackage(amsInstance, atmsInstance)
+        val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
         val targets = PolicyEngine.packagesToFreezeOnScreenOff(cfg, fg, audio, activeNotificationPkgs)
         xposed.log(
@@ -1013,10 +1161,24 @@ class SystemServerEngine(
     private fun performScreenOffBgClean() {
         val ams = amsInstance ?: return
         val cfg = config
-        val fg = bridge.getForegroundPackage(ams, atmsInstance)
+        val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
         val recents = if (cfg.bgSkipRecentTask) bridge.getRecentTaskPackages(atmsInstance) else emptySet()
-        val targets = PolicyEngine.packagesToForceStopOnScreenOff(cfg, null, fg, audio, activeNotificationPkgs, recents)
+        // Only force-stop packages that are ACTUALLY running right now (avoids spamming forceStop on idle apps)
+        val runningSet = hashSetOf<UserPkg>()
+        for (proc in bridge.getRunningAppProcesses(ams)) {
+            val uid = proc.uid / 100000
+            proc.pkgList?.forEach { p -> runningSet += UserPkg(uid, p) }
+            proc.processName?.substringBefore(':')?.takeIf { it.isNotBlank() }?.let { runningSet += UserPkg(uid, it) }
+        }
+        val targets = PolicyEngine.packagesToForceStopOnScreenOff(
+            config = cfg,
+            runningPkgs = runningSet,
+            foreground = fg,
+            audioFocusPkgs = audio,
+            activeNotificationPkgs = activeNotificationPkgs,
+            recentTaskPkgs = recents
+        )
         for (target in targets) {
             if (target in cfg.smartFreezePkgs && bridge.isPackageDisabled(target.packageName, target.userId)) continue
             if (bridge.forceStopPackage(ams, target.packageName, target.userId)) {
@@ -1027,7 +1189,7 @@ class SystemServerEngine(
 
     private fun performScreenOffStandby() {
         val cfg = config
-        val fg = bridge.getForegroundPackage(amsInstance, atmsInstance)
+        val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
         val targets = PolicyEngine.packagesToStandby(cfg, fg, audio, activeNotificationPkgs)
         for (target in targets) {

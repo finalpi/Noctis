@@ -1,13 +1,21 @@
-# Noctis (v4.0.0)
+# Noctis (v4.0.3)
 
-面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / LSPosed v2.2.0 API 102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.6 MB）。
+面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / LSPosed v2.2.0 API 102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结、独立代理应用、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.97 MB）。
 
-## 纯 LSP 零 Root 架构（v4.0.0）
+## 纯 LSP 零 Root 架构（v4.0.x）
 - **零 Root、零 `su` 子进程、极速响应**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，无需给 Noctis 授予 KernelSU/Magisk Root 权限。
 - **`system_server` 系统级 Binder IPC 通道**：`SystemServerIpc` 在 `system_server` 内挂载严格鉴权（`Binder.getCallingUid()` 仅放行 `io.github.noctis` 与系统自身）的零 Root 通道，全部 29 项功能、进程管理、精确内存 `PSS/Swap/RSS`、实时 CPU %、单进程/单服务停止、一键加速、智能冻结抽屉、桌面微件、下拉磁贴、AppOps/组件管理、经典双开与旧配置迁移均走原生内存/Binder IPC（毫秒级耗时，无 shell 启动开销）。
 - **优雅降级**：若刚安装尚未重启，自动回退至可选 Root 通道，重启后无缝切入纯 LSP 零 Root 模式（检测到纯 LSP IPC 激活后不再触发任何 `su` 探测）。
 
 ## 核心功能一览（桌面微件 + 下拉磁贴 + 实时仪表盘 + 4 大分组 29 项功能）
+
+### 旗舰级 UI 与微动效（v4.0.3）
+- **Obsidian & Frost 视觉与单屏驾驶舱**：Edge-to-Edge 全面屏沉浸适配，首页收敛为一屏稳态驾驶舱（内置发光 240° 内存圆弧仪表盘、平滑滚动 CPU/内存读数、Material 3 下拉刷新与错峰轻浮入场）。
+- **液态滑块真悬浮底栏**：`总览 / 冻结 / 进程 / 工具` 四栏弹簧滑动胶囊 + 底部微渐变遮罩 + 方向感知 Tab 转场，工具箱内置 29 项功能中文关键词实时检索；高频配置与代理管理统一采用单手友好的 `ModalBottomSheet`。
+
+### 独立代理应用 & 完整智能唤醒（v4.0.3）
+- **独立桌面代理应用（`io.github.noctis.proxy.*`）**：无需 Root，直接通过纯 Kotlin APK v2 签名器与 `system_server` `PackageInstaller` IPC 静默生成并安装轻量代理应用（约 4.8 KB，默认命名如「微信代理 / 微信代理(双开)」，支持自定义名称、雪花微标与原位改名更新），冻结本体后桌面、抽屉与 Tasker 均可直接秒醒拉起。
+- **全链路智能唤醒**：在 `ActivityStarter.resolveActivity`、`LauncherApps.startShortcut`、`ComputerEngine.queryIntentActivitiesInternal`（预检支付/登录 Scheme、系统分享面板，同时严格屏蔽桌面查询防止冻结图标回显）与前台调用方 `ActiveServices.startServiceLocked / bindServiceLocked` 四重联动，跨应用跳转、支付、分享均能按需瞬时解冻目标应用。
 
 ### 桌面微件 & 快捷设置磁贴
 - **智能冻结搜索微件（`SmartFreezeWidgetProvider`）**：自适应深浅色半透明圆角搜索条（支持 `1×1 ~ 5×1` 自由拉伸），点击秒开冻结抽屉（~15 ms 首帧直出）并自动展开搜索框与软键盘；抽屉右上角 `+` 支持直接用开关增删任意冻结应用，长按图标可快速冻结/解冻/固定快捷方式/移出并恢复。
@@ -54,7 +62,7 @@
 26. **通知记录**：留存近期 60 条通知标题与正文（含已撤回/划掉通知），支持按应用计数标签筛选与全文检索。
 27. **音频焦点历史**：Hook `MediaFocusControl.requestAudioFocus`，追踪谁抢占或打断了音频焦点。
 28. **旧配置无损迁移**：提供只读旧配置导入工具（`LegacyConfigImporter`），支持扫描设备上既有 XML 配置目录，一键无损迁移冻结名单、按需解冻、后台限制、常驻保护与隐私提醒项，不改动原始数据。
-29. **内核日志与诊断**：实时展示全部 19 组 `system_server` Hook 挂载状态、13 项计数与精简事件流。
+29. **内核日志与诊断**：实时展示全部 24 项 `system_server` Hook 挂载状态、13 项计数与精简事件流。
 
 ## 构建与签名
 
@@ -63,7 +71,7 @@
   ./gradlew testDebugUnitTest assembleRelease
   ```
 - **Release 正式签名**：通过环境变量（`NOCTIS_KEYSTORE_PATH`、`NOCTIS_KEYSTORE_PASSWORD`、`NOCTIS_KEY_ALIAS`、`NOCTIS_KEY_PASSWORD`）或在项目根目录放置未入库的 `keystore.properties` 提供正式签名；未提供时自动回退至调试签名以便本地验证。
-- **GitHub Actions 自动发布**：推送 `v*` 标签（如 `git tag v4.0.0 && git push origin v4.0.0`）后自动执行单测、使用仓库 Secrets 签名构建并发布 GitHub Release 及 SHA-256 校验文件。
+- **GitHub Actions 自动发布**：推送 `v*` 标签（如 `git tag v4.0.3 && git push origin v4.0.3`）后自动执行单测、使用仓库 Secrets 签名构建并发布 GitHub Release 及 SHA-256 校验文件。
 
 ## License
 

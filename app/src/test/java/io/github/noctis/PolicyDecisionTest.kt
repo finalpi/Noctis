@@ -230,10 +230,98 @@ class PolicyDecisionTest {
     }
 
     @Test
+    fun bgRestrictRespectsSmartFreezeForegroundProtectionAndRunningFilter() {
+        val cfg = NoctisConfig(
+            smartFreezeScreenOffEnabled = true,
+            smartFreezeSkipForeground = true,
+            smartFreezePkgs = setOf(wechat0, taobao),
+            bgRestrictScreenOffEnabled = true,
+            bgSkipForeground = false,
+            protectForeground = false,
+            bgRestrictPkgs = setOf(wechat0, taobao, zhihu)
+        )
+        // Even if bgSkipForeground=false, foreground WeChat protected by smartFreezeSkipForeground must NOT be force-stopped,
+        // and non-running zhihu must NOT be force-stopped when runningPkgs is provided.
+        val targets = PolicyEngine.packagesToForceStopOnScreenOff(
+            config = cfg,
+            runningPkgs = setOf(wechat0, taobao),
+            foreground = wechat0,
+            audioFocusPkgs = emptySet()
+        )
+        assertEquals(listOf(taobao), targets)
+    }
+
+    @Test
     fun filterActiveToFreezeSkipsAlreadyFrozenAndProtectedPackages() {
         val candidates = listOf(wechat0, wechat999, taobao, zhihu, systemUi)
         val alreadyFrozen = setOf(wechat0, wechat999, zhihu)
         val activeOnly = PolicyEngine.filterActiveToFreeze(candidates, alreadyFrozen)
         assertEquals(listOf(taobao), activeOnly)
+    }
+
+    @Test
+    fun smartWakeExposesBusinessIntentsButNeverLauncherIcons() {
+        val cfg = NoctisConfig(
+            enableOnLaunchEnabled = true,
+            smartFreezePkgs = setOf(wechat0, taobao)
+        )
+        // Launcher icon enumeration MUST NEVER see frozen apps
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.MAIN",
+                categories = setOf("android.intent.category.LAUNCHER"),
+                scheme = null,
+                explicitPkg = null
+            )
+        )
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.MAIN",
+                categories = setOf("android.intent.category.LAUNCHER"),
+                scheme = null,
+                explicitPkg = "com.tencent.mm"
+            )
+        )
+        // Deep links (payment/login schemes), share sheets, and explicit non-launcher probes MUST see frozen apps
+        assertTrue(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.VIEW",
+                categories = null,
+                scheme = "weixin",
+                explicitPkg = null
+            )
+        )
+        assertTrue(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.SEND",
+                categories = null,
+                scheme = null,
+                explicitPkg = null
+            )
+        )
+        assertTrue(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.VIEW",
+                categories = null,
+                scheme = null,
+                explicitPkg = "com.tencent.mm"
+            )
+        )
+        // Disabled master switch returns false for everything
+        val disabledCfg = cfg.copy(enableOnLaunchEnabled = false)
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = disabledCfg,
+                action = "android.intent.action.VIEW",
+                categories = null,
+                scheme = "weixin",
+                explicitPkg = null
+            )
+        )
     }
 }

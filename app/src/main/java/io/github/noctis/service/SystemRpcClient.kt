@@ -585,6 +585,21 @@ object SystemRpcClient {
         )
     }
 
+    fun installProxyApk(context: Context, apkBytes: ByteArray): Pair<Boolean, String>? {
+        val res = call(context, NoctisRpcProtocol.CMD_INSTALL_PROXY_APK, Bundle().apply {
+            putByteArray(NoctisRpcProtocol.KEY_APK_BYTES, apkBytes)
+        }) ?: return null
+        val ok = res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
+        return ok to res.getString(NoctisRpcProtocol.KEY_ERROR).orEmpty()
+    }
+
+    fun uninstallProxyApk(context: Context, proxyPackageName: String): Boolean? {
+        val res = call(context, NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK, Bundle().apply {
+            putString(NoctisRpcProtocol.KEY_PKG, proxyPackageName)
+        }) ?: return null
+        return res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
+    }
+
     private fun parseOverview(o: JSONObject): SystemOverviewStats = SystemOverviewStats(
         cpuPercent = o.optInt("cpu", 0),
         memUsedMb = o.optInt("memUsed", 0),
