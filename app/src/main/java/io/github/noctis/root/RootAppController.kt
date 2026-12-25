@@ -416,7 +416,9 @@ object RootAppController {
         val b64 = Base64.encodeToString(configJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val script = """
             mkdir -p ${ConfigCodec.SYSTEM_DIR}
-            chmod 755 ${ConfigCodec.SYSTEM_DIR}
+            chown 1000:1000 ${ConfigCodec.SYSTEM_DIR} 2>/dev/null || true
+            chmod 775 ${ConfigCodec.SYSTEM_DIR}
+            restorecon ${ConfigCodec.SYSTEM_DIR} 2>/dev/null || true
             printf '%s' '$b64' | base64 -d > ${ConfigCodec.SYSTEM_CONFIG_PATH}.tmp
             chown 1000:1000 ${ConfigCodec.SYSTEM_CONFIG_PATH}.tmp 2>/dev/null || true
             chmod 644 ${ConfigCodec.SYSTEM_CONFIG_PATH}.tmp

@@ -80,6 +80,23 @@ class SystemBridge(
         }
     }
 
+    fun resolveLocalActivityManagerService(): Any? {
+        return runCatching {
+            val smClass = Class.forName("android.os.ServiceManager", false, classLoader)
+            val getService = smClass.getDeclaredMethod("getService", String::class.java)
+            val svc = getService.invoke(null, "activity") ?: return null
+            if (svc.javaClass.name == "com.android.server.am.ActivityManagerService") svc else null
+        }.getOrNull()
+    }
+
+    fun resolveSystemContext(): Context? {
+        return runCatching {
+            val atClass = Class.forName("android.app.ActivityThread", false, classLoader)
+            val current = atClass.getMethod("currentActivityThread").invoke(null) ?: return null
+            atClass.getMethod("getSystemContext").invoke(current) as? Context
+        }.getOrNull()
+    }
+
     fun getIPackageManager(): Any? {
         cachedIPackageManager?.let { return it }
         return resolveBinderService("package", "android.content.pm.IPackageManager\$Stub")?.also {

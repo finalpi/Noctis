@@ -16,7 +16,8 @@ class RuntimeStatusWriter(
     private val frameworkName: String,
     private val frameworkVersion: String,
     private val apiVersion: Int,
-    private val sdkInt: Int
+    private val sdkInt: Int,
+    private val logWarn: (String, Throwable?) -> Unit = { _, _ -> }
 ) {
     private val lock = Any()
     private val bootTimeMs = System.currentTimeMillis()
@@ -217,7 +218,14 @@ class RuntimeStatusWriter(
             val tmp = File(ConfigCodec.SYSTEM_DIR, "status.json.tmp")
             val dst = File(ConfigCodec.SYSTEM_STATUS_PATH)
             tmp.writeText(ConfigCodec.encodeStatus(snapshot), Charsets.UTF_8)
-            tmp.renameTo(dst)
+            tmp.setReadable(true, false)
+            if (!tmp.renameTo(dst)) {
+                dst.writeText(ConfigCodec.encodeStatus(snapshot), Charsets.UTF_8)
+                dst.setReadable(true, false)
+                tmp.delete()
+            }
+        }.onFailure { err ->
+            logWarn("Failed to flush runtime status to ${ConfigCodec.SYSTEM_STATUS_PATH}", err)
         }
     }
 

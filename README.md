@@ -1,4 +1,4 @@
-# Noctis (v3.5.1)
+# Noctis (v3.5.2)
 
 面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / KernelSU / LSPosed v2.2.0 API 102）的开源、轻量级 Android 后台管控、智能冻结、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.6 MB）。
 

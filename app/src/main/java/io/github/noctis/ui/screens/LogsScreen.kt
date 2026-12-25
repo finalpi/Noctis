@@ -87,7 +87,7 @@ fun LogsScreen(
                     Text("system_server 诊断摘要", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     if (status == null) {
                         Text(
-                            text = "尚未读取到 /data/system/noctis/status.json。\n请先在 LSPosed 中启用「Noctis」（作用域已锁定为系统框架 android）并重启手机；首次启动后此处将展示所有 Hook 状态和精简动作流。",
+                            text = "尚未读取到 /data/system/noctis/status.json。\n请先在 LSPosed 中启用「Noctis」（作用域已锁定为系统框架 system）并重启手机；首次启动后此处将展示所有 Hook 状态和精简动作流。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

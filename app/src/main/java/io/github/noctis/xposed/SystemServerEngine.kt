@@ -23,6 +23,7 @@ import java.io.File
 import java.lang.reflect.Executable
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Noctis core system_server engine (v3):
@@ -46,8 +47,13 @@ class SystemServerEngine(
         frameworkName = runCatching { xposed.frameworkName }.getOrDefault("LSPosed"),
         frameworkVersion = runCatching { xposed.frameworkVersion }.getOrDefault("unknown"),
         apiVersion = runCatching { xposed.apiVersion }.getOrDefault(XposedInterface.API_102),
-        sdkInt = Build.VERSION.SDK_INT
+        sdkInt = Build.VERSION.SDK_INT,
+        logWarn = { msg, err ->
+            if (err != null) xposed.log(Log.WARN, TAG, msg, err) else xposed.log(Log.WARN, TAG, msg)
+        }
     )
+
+    private val systemReadyInitialized = AtomicBoolean(false)
 
     private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
     private val reentrantResolveGuard = ThreadLocal.withInitial { false }
@@ -149,6 +155,13 @@ class SystemServerEngine(
         installCoreHooks()
         privacyHooks.installAll()
         extensionHooks.installAll()
+        // If loaded via hot-reload after boot (AMS.systemReady already finished), bootstrap immediately
+        if (amsInstance == null) {
+            bridge.resolveLocalActivityManagerService()?.let { existingAms ->
+                xposed.log(Log.INFO, TAG, "Bootstrapping already-running ActivityManagerService")
+                onSystemReady(existingAms)
+            }
+        }
     }
 
     fun onSettingsProviderReady(settingsClassLoader: ClassLoader) {
@@ -170,6 +183,7 @@ class SystemServerEngine(
         }
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
+        systemReadyInitialized.set(false)
         hookHandles.forEach { runCatching { it.unhook() } }
         hookHandles.clear()
         xposed.log(Log.INFO, TAG, "Noctis SystemServerEngine stopped")
@@ -287,9 +301,10 @@ class SystemServerEngine(
     }
 
     private fun onSystemReady(ams: Any) {
+        if (!systemReadyInitialized.compareAndSet(false, true)) return
         amsInstance = ams
         atmsInstance = bridge.readField(ams, "mActivityTaskManager")
-        val ctx = bridge.readField(ams, "mContext") as? Context
+        val ctx = (bridge.readField(ams, "mContext") as? Context) ?: bridge.resolveSystemContext()
         systemContext = ctx
 
         val thread = HandlerThread("NoctisCore").apply { start() }
@@ -324,9 +339,23 @@ class SystemServerEngine(
                 addAction(Intent.ACTION_BATTERY_LOW)
                 addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             }
-            ctx.registerReceiver(receiver, filter, null, handler)
-            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_SYSTEM, "system_server", "AMS ready (v3)")
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ctx.registerReceiver(receiver, filter, null, handler, Context.RECEIVER_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    ctx.registerReceiver(receiver, filter, null, handler)
+                }
+                xposed.log(Log.INFO, TAG, "Noctis receiver registered (screen_off/on, power, wifi); smartFreeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size}")
+                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_SYSTEM, "system_server", "AMS ready (freeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size})")
+            }.onFailure { err ->
+                xposed.log(Log.ERROR, TAG, "Failed to register system BroadcastReceiver!", err)
+                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_SYSTEM, "receiver_err", err.message ?: err.javaClass.simpleName)
+            }
+        } else {
+            xposed.log(Log.WARN, TAG, "onSystemReady: systemContext is null; BroadcastReceiver not registered")
         }
+        handler.post { statusWriter.flushNow() }
     }
 
     /**
@@ -914,6 +943,14 @@ class SystemServerEngine(
         val fg = bridge.getForegroundPackage(amsInstance, atmsInstance)
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
         val targets = PolicyEngine.packagesToFreezeOnScreenOff(cfg, fg, audio, activeNotificationPkgs)
+        xposed.log(
+            Log.INFO,
+            TAG,
+            "screen_off freeze: fg=${fg?.toKey() ?: "none"}, candidates=${targets.size}/${cfg.smartFreezePkgs.size}, skipFg=${cfg.smartFreezeSkipForeground}"
+        )
+        if (cfg.smartFreezeSkipForeground && fg != null && fg in cfg.smartFreezePkgs && fg !in targets) {
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_SYSTEM, fg.toKey(), "screen_off:skipped_foreground")
+        }
         for (target in targets) {
             freezeSingleInternal(target, cfg.freezeMethod, "screen_off:${cfg.freezeMethod.name}")
         }
@@ -927,6 +964,9 @@ class SystemServerEngine(
                 bridge.setPackageSuspended(target.packageName, true, target.userId)
         }
         if (changed) {
+            if (method == FreezeMethod.DISABLE) {
+                amsInstance?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+            }
             statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
             if (config.smartFreezeShowTips) {
                 bridge.showSystemToast(systemContext, "已冻结 ${target.packageName}")
