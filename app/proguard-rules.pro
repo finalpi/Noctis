@@ -3,6 +3,8 @@
 -keep class io.github.libxposed.** { *; }
 -dontwarn io.github.libxposed.**
 
-# Preserve data models / codecs used across system_server & app
+# Preserve data models / codecs / IPC used across system_server & app
 -keep class io.github.noctis.model.** { *; }
 -keep class io.github.noctis.config.ConfigCodec { *; }
+-keep class io.github.noctis.config.NoctisRpcProtocol { *; }
+-keep class io.github.noctis.service.SystemRpcClient { *; }

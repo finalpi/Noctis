@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Android Quick Settings Tile for safe One-Key Boost.
+ * Android Quick Settings Tile for safe One-Key Boost (Pure-LSP IPC first, Root fallback).
  */
 class OneKeyBoostTileService : TileService() {
 
@@ -27,9 +27,11 @@ class OneKeyBoostTileService : TileService() {
     override fun onClick() {
         super.onClick()
         CoroutineScope(Dispatchers.IO).launch {
-            val cfg = ConfigRepository(applicationContext).load()
-            val apps = RootAppController.loadManagedApps(applicationContext, rootAvailable = true)
-            val res = RootAdvancedController.performOneKeyBoost(apps, cfg)
+            val res = SystemRpcClient.performOneKeyBoost(applicationContext) ?: run {
+                val cfg = ConfigRepository(applicationContext).load()
+                val apps = RootAppController.loadManagedApps(applicationContext, rootAvailable = true)
+                RootAdvancedController.performOneKeyBoost(apps, cfg)
+            }
             val freezePart = if (res.frozenCount > 0) "、冻结 ${res.frozenCount} 个" else ""
             withContext(Dispatchers.Main) {
                 Toast.makeText(

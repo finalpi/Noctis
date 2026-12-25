@@ -1,0 +1,963 @@
+package io.github.noctis.xposed
+
+import android.app.ActivityManager
+import android.app.AppOpsManager
+import android.app.WallpaperManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Binder
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.config.LegacyConfigImporter
+import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.UserPkg
+import io.github.libxposed.api.XposedInterface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.lang.reflect.Executable
+import kotlin.math.roundToInt
+
+/**
+ * Pure-LSP system_server Binder IPC engine:
+ * Hooks ContentProvider$Transport.call (and SettingsProvider.call fallback) inside system_server
+ * to provide a zero-Root, SELinux-clean, UID-authenticated RPC channel exclusively for io.github.noctis.
+ */
+class SystemServerIpc(
+    private val xposed: XposedInterface,
+    private val classLoader: ClassLoader,
+    private val bridge: SystemBridge,
+    private val statusWriter: RuntimeStatusWriter,
+    private val configProvider: () -> NoctisConfig,
+    private val configUpdater: (NoctisConfig, String) -> Unit,
+    private val amsProvider: () -> Any?,
+    private val atmsProvider: () -> Any?,
+    private val contextProvider: () -> Context?,
+    private val mediaFocusProvider: () -> Any?,
+    private val onUnlockToken: (String) -> Unit,
+    private val onLaunchAllowToken: (String) -> Unit,
+    private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
+) {
+    private data class CpuSample(val total: Long, val idle: Long)
+
+    @Volatile
+    private var prevCpu: CpuSample? = null
+
+    @Volatile
+    private var prevPidTicks: Map<Int, Long> = emptyMap()
+
+    @Volatile
+    private var prevCpuTotalForPids: Long = 0L
+
+    private val componentPkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)/""")
+
+    fun installTransportHook() {
+        val hookName = "SystemServerIPC.transport"
+        runCatching {
+            val clazz = Class.forName("android.content.ContentProvider\$Transport", false, classLoader)
+            val methods = clazz.declaredMethods.filter { it.name == "call" }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val call = NoctisRpcProtocol.extractRpcCall(chain.args)
+                        ?: return@registerHook chain.proceed()
+                    handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    fun installSettingsProviderFallback(settingsClassLoader: ClassLoader) {
+        runCatching {
+            val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
+            clazz.declaredMethods.filter { it.name == "call" && it.parameterTypes.size >= 3 }.forEach { m ->
+                registerHook(m) { chain ->
+                    val call = NoctisRpcProtocol.extractRpcCall(chain.args)
+                        ?: return@registerHook chain.proceed()
+                    handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                }
+            }
+        }
+    }
+
+    private fun handleInterceptedCall(cmd: String, extras: Bundle?): Bundle {
+        val callingUid = Binder.getCallingUid()
+        val pkgs = if (callingUid >= 10000) bridge.getPackagesForUid(callingUid) else emptyArray()
+        if (!NoctisRpcProtocol.isAuthorizedCaller(callingUid, pkgs)) {
+            return errBundle("unauthorized uid=$callingUid")
+        }
+        val token = Binder.clearCallingIdentity()
+        return try {
+            dispatch(cmd, extras ?: Bundle.EMPTY)
+        } catch (t: Throwable) {
+            xposed.log(Log.WARN, TAG, "IPC cmd=$cmd failed", t)
+            errBundle(t.message ?: t.javaClass.simpleName)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    private fun dispatch(cmd: String, args: Bundle): Bundle {
+        return when (cmd) {
+            NoctisRpcProtocol.CMD_PING -> handlePing()
+            NoctisRpcProtocol.CMD_GET_STATUS -> okJson(ConfigCodec.encodeStatus(statusWriter.buildSnapshot()))
+            NoctisRpcProtocol.CMD_GET_CONFIG -> okJson(ConfigCodec.encodeConfig(configProvider()))
+            NoctisRpcProtocol.CMD_SAVE_CONFIG -> handleSaveConfig(args)
+            NoctisRpcProtocol.CMD_LIST_USERS -> handleListUsers()
+            NoctisRpcProtocol.CMD_CREATE_CLONE_USER -> handleCreateCloneUser(args)
+            NoctisRpcProtocol.CMD_CLONE_APP -> handleCloneApp(args)
+            NoctisRpcProtocol.CMD_REMOVE_CLONED_APP -> handleRemoveClonedApp(args)
+            NoctisRpcProtocol.CMD_LIST_APPS -> handleListApps()
+            NoctisRpcProtocol.CMD_QUERY_DISABLED -> handleQueryDisabled(args)
+            NoctisRpcProtocol.CMD_FREEZE_SINGLE -> handleFreezeSingle(args)
+            NoctisRpcProtocol.CMD_UNFREEZE_SINGLE -> handleUnfreezeSingle(args)
+            NoctisRpcProtocol.CMD_FREEZE_ACTIVE -> handleFreezeActive(args)
+            NoctisRpcProtocol.CMD_UNFREEZE_ALL -> handleUnfreezeAll(args)
+            NoctisRpcProtocol.CMD_UNFREEZE_AND_LAUNCH -> handleUnfreezeAndLaunch(args)
+            NoctisRpcProtocol.CMD_FORCE_STOP -> handleForceStop(args)
+            NoctisRpcProtocol.CMD_FORCE_STOP_ALL -> handleForceStopAll(args)
+            NoctisRpcProtocol.CMD_ONE_KEY_BOOST -> handleOneKeyBoost()
+            NoctisRpcProtocol.CMD_READ_OVERVIEW -> okJson(encodeOverview(readSystemOverview()))
+            NoctisRpcProtocol.CMD_PROCESS_SNAPSHOT -> handleProcessSnapshot()
+            NoctisRpcProtocol.CMD_EXACT_MEM -> handleExactMem(args)
+            NoctisRpcProtocol.CMD_KILL_PROCESS -> handleKillProcess(args)
+            NoctisRpcProtocol.CMD_STOP_SERVICE -> handleStopService(args)
+            NoctisRpcProtocol.CMD_LIST_COMPONENTS -> handleListComponents(args)
+            NoctisRpcProtocol.CMD_SET_COMPONENT -> handleSetComponent(args)
+            NoctisRpcProtocol.CMD_RESTORE_COMPONENTS -> handleRestoreComponents(args)
+            NoctisRpcProtocol.CMD_GET_APP_OPS -> handleGetAppOps(args)
+            NoctisRpcProtocol.CMD_SET_APP_OP -> handleSetAppOp(args)
+            NoctisRpcProtocol.CMD_QUERY_OP_MATRIX -> handleQueryOpMatrix(args)
+            NoctisRpcProtocol.CMD_RECENT_USAGE -> handleRecentUsage()
+            NoctisRpcProtocol.CMD_APPLY_STANDBY -> handleApplyStandby(args)
+            NoctisRpcProtocol.CMD_WHITELIST_BATTERY -> handleWhitelistBattery(args)
+            NoctisRpcProtocol.CMD_CLEAR_CACHE -> handleClearCache(args)
+            NoctisRpcProtocol.CMD_UNLOCK_APPLOCK -> {
+                val t = args.getString(NoctisRpcProtocol.KEY_TOKEN).orEmpty()
+                if (t.isNotBlank()) onUnlockToken(t)
+                okBundle()
+            }
+            NoctisRpcProtocol.CMD_ALLOW_LAUNCH_OTHER -> {
+                val t = args.getString(NoctisRpcProtocol.KEY_TOKEN).orEmpty()
+                if (t.isNotBlank()) onLaunchAllowToken(t)
+                okBundle()
+            }
+            NoctisRpcProtocol.CMD_SCAN_LEGACY_CONFIG -> handleScanLegacyConfig()
+            else -> errBundle("unknown cmd: $cmd")
+        }
+    }
+
+    private fun handlePing(): Bundle = Bundle().apply {
+        putBoolean(NoctisRpcProtocol.KEY_OK, true)
+        putBoolean(NoctisRpcProtocol.KEY_ACTIVE, true)
+        putString(NoctisRpcProtocol.KEY_FRAMEWORK_NAME, runCatching { xposed.frameworkName }.getOrDefault("LSPosed"))
+        putString(NoctisRpcProtocol.KEY_FRAMEWORK_VERSION, runCatching { xposed.frameworkVersion }.getOrDefault("unknown"))
+        putInt(NoctisRpcProtocol.KEY_API_VERSION, runCatching { xposed.apiVersion }.getOrDefault(XposedInterface.API_102))
+        putInt(NoctisRpcProtocol.KEY_SDK_INT, Build.VERSION.SDK_INT)
+        putInt(NoctisRpcProtocol.KEY_PID, Process.myPid())
+        putBoolean(NoctisRpcProtocol.KEY_SYSTEM_READY, amsProvider() != null)
+    }
+
+    private fun handleSaveConfig(args: Bundle): Bundle {
+        val json = args.getString(NoctisRpcProtocol.KEY_JSON) ?: return errBundle("missing json")
+        val decoded = ConfigCodec.decodeConfig(json)
+        configUpdater(decoded, "ipc_live")
+        runCatching {
+            val dir = File(ConfigCodec.SYSTEM_DIR)
+            if (!dir.exists()) dir.mkdirs()
+            val tmp = File(ConfigCodec.SYSTEM_DIR, "config.json.tmp")
+            val dst = File(ConfigCodec.SYSTEM_CONFIG_PATH)
+            tmp.writeText(json, Charsets.UTF_8)
+            tmp.setReadable(true, false)
+            if (!tmp.renameTo(dst)) {
+                dst.writeText(json, Charsets.UTF_8)
+                dst.setReadable(true, false)
+                tmp.delete()
+            }
+        }
+        return okBundle()
+    }
+
+    private fun handleListUsers(): Bundle {
+        val users = bridge.listUsers(amsProvider())
+        val arr = JSONArray()
+        for (u in users) {
+            arr.put(JSONObject().apply {
+                put("id", u.id)
+                put("name", u.name)
+                put("running", u.running)
+            })
+        }
+        return okJson(arr.toString())
+    }
+
+    private fun handleCreateCloneUser(args: Bundle): Bundle {
+        val name = args.getString(NoctisRpcProtocol.KEY_NAME).orEmpty().ifBlank { "NoctisDual" }
+        val (ok, detail) = bridge.createCloneUser(name)
+        return if (ok) okBundle().apply { putString(NoctisRpcProtocol.KEY_JSON, detail) } else errBundle(detail)
+    }
+
+    private fun handleCloneApp(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        bridge.startUserInBackground(amsProvider(), uid)
+        val ok = bridge.installExistingPackageAsUser(pkg, uid)
+        return if (ok) okBundle() else errBundle("installExistingPackageAsUser failed")
+    }
+
+    private fun handleRemoveClonedApp(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        if (uid == 0) return errBundle("refusing user 0 uninstall")
+        val ok = bridge.deletePackageAsUser(pkg, uid)
+        return if (ok) okBundle() else errBundle("deletePackageAsUser failed")
+    }
+
+    private fun handleListApps(): Bundle {
+        val users = bridge.listUsers(amsProvider()).map { it.id }
+        val runningSet = hashSetOf<UserPkg>()
+        for (proc in bridge.getRunningAppProcesses(amsProvider())) {
+            val uid = proc.uid / 100000
+            proc.pkgList?.forEach { p -> runningSet += UserPkg(uid, p) }
+            val mainPkg = proc.processName?.substringBefore(':')
+            if (!mainPkg.isNullOrBlank()) runningSet += UserPkg(uid, mainPkg)
+        }
+
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val arr = JSONArray()
+        val seen = hashSetOf<UserPkg>()
+        for (uid in users) {
+            val pkgs = bridge.getInstalledPackages(flags, uid)
+            for (pi in pkgs) {
+                val pkg = pi.packageName
+                if (pkg.isBlank() || pkg == PolicyEngine.SELF_PACKAGE) continue
+                val appInfo = pi.applicationInfo ?: continue
+                val up = UserPkg(uid, pkg)
+                if (!seen.add(up)) continue
+                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                val isDisabled = !appInfo.enabled || bridge.isPackageDisabled(pkg, uid)
+                val isSuspended = bridge.isPackageSuspended(pkg, uid)
+                arr.put(JSONObject().apply {
+                    put("u", uid)
+                    put("p", pkg)
+                    put("s", isSystem)
+                    put("d", isDisabled)
+                    put("su", isSuspended)
+                    put("r", up in runningSet)
+                })
+            }
+        }
+        return okJson(arr.toString())
+    }
+
+    private fun handleQueryDisabled(args: Bundle): Bundle {
+        val userIds = args.getIntArray(NoctisRpcProtocol.KEY_USER_IDS)?.toList()
+            ?: bridge.listUsers(amsProvider()).map { it.id }
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val arr = JSONArray()
+        for (uid in userIds.distinct()) {
+            for (pi in bridge.getInstalledPackages(flags, uid)) {
+                val pkg = pi.packageName
+                if (pkg.isBlank()) continue
+                val appInfo = pi.applicationInfo ?: continue
+                if (!appInfo.enabled || bridge.isPackageDisabled(pkg, uid) || bridge.isPackageSuspended(pkg, uid)) {
+                    arr.put(UserPkg(uid, pkg).toKey())
+                }
+            }
+        }
+        return okJson(arr.toString())
+    }
+
+    private fun handleFreezeSingle(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val method = FreezeMethod.fromName(args.getString(NoctisRpcProtocol.KEY_METHOD))
+        if (PolicyEngine.isProtectedCorePackage(pkg)) return errBundle("protected core package")
+        val ok = freezePackageDirect(UserPkg(uid, pkg), method, "manual_ipc")
+        return if (ok) okBundle() else errBundle("freeze failed")
+    }
+
+    private fun handleUnfreezeSingle(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val ok = unfreezePackageDirect(UserPkg(uid, pkg), "manual_ipc")
+        return if (ok) okBundle() else errBundle("unfreeze failed")
+    }
+
+    private fun handleFreezeActive(args: Bundle): Bundle {
+        val cfg = configProvider()
+        val method = FreezeMethod.fromName(args.getString(NoctisRpcProtocol.KEY_METHOD) ?: cfg.freezeMethod.name)
+        val rawTargets = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS)
+            ?.mapNotNull { UserPkg.parse(it) }
+            ?: run {
+                val audio = if (cfg.smartFreezeSkipAudio) bridge.getActiveAudioFocusPackages(mediaFocusProvider()) else emptySet()
+                PolicyEngine.packagesToFreezeOnScreenOff(
+                    cfg.copy(smartFreezeScreenOffEnabled = true),
+                    foreground = null,
+                    audioFocusPkgs = audio
+                )
+            }
+        val candidates = rawTargets.filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) }.distinct()
+        val alreadyFrozen = hashSetOf<UserPkg>()
+        for (t in candidates) {
+            if (bridge.isPackageDisabled(t.packageName, t.userId) || bridge.isPackageSuspended(t.packageName, t.userId)) {
+                alreadyFrozen += t
+            }
+        }
+        val activeOnly = PolicyEngine.filterActiveToFreeze(candidates, alreadyFrozen)
+        val frozen = mutableListOf<String>()
+        for (t in activeOnly) {
+            if (freezePackageDirect(t, method, "manual_active_ipc")) {
+                frozen += t.toKey()
+            }
+        }
+        val res = JSONObject().apply {
+            put("frozenCount", frozen.size)
+            put("skippedAlreadyFrozen", candidates.size - activeOnly.size)
+            put("totalCandidates", candidates.size)
+            put("frozenPackages", JSONArray(frozen))
+        }
+        return okJson(res.toString())
+    }
+
+    private fun handleUnfreezeAll(args: Bundle): Bundle {
+        val targets = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS)
+            ?.mapNotNull { UserPkg.parse(it) }
+            ?: configProvider().smartFreezePkgs.toList()
+        var count = 0
+        for (t in targets) {
+            if (bridge.isPackageDisabled(t.packageName, t.userId) || bridge.isPackageSuspended(t.packageName, t.userId)) {
+                if (unfreezePackageDirect(t, "manual_unfreeze_all")) count++
+            }
+        }
+        return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, count) }
+    }
+
+    private fun handleUnfreezeAndLaunch(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val target = UserPkg(uid, pkg)
+        if (bridge.isPackageDisabled(pkg, uid) || bridge.isPackageSuspended(pkg, uid)) {
+            unfreezePackageDirect(target, "drawer_launch")
+        }
+        if (uid != 0) bridge.startUserInBackground(amsProvider(), uid)
+        val launched = bridge.launchAppAsUser(contextProvider(), pkg, uid)
+        return if (launched) okBundle() else errBundle("launch failed for $pkg u$uid")
+    }
+
+    private fun handleForceStop(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        if (PolicyEngine.isProtectedCorePackage(pkg)) return errBundle("protected core package")
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val ok = bridge.forceStopPackage(ams, pkg, uid)
+        if (ok) statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, "$uid:$pkg", "manual_ipc")
+        return if (ok) okBundle() else errBundle("forceStopPackage failed")
+    }
+
+    private fun handleForceStopAll(args: Bundle): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val targets = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS)
+            ?.mapNotNull { UserPkg.parse(it) }
+            ?: emptyList()
+        var count = 0
+        for (t in targets) {
+            if (!PolicyEngine.isProtectedCorePackage(t.packageName) && bridge.forceStopPackage(ams, t.packageName, t.userId)) {
+                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, t.toKey(), "batch_ipc")
+                count++
+            }
+        }
+        return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, count) }
+    }
+
+    private fun handleOneKeyBoost(): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val cfg = configProvider()
+        val memBefore = readMemInfo()
+        val protectedPkgs = collectProtectedPackages(ams)
+        val runningSet = hashSetOf<UserPkg>()
+        for (p in bridge.getRunningAppProcesses(ams)) {
+            val uid = p.uid / 100000
+            p.pkgList?.forEach { runningSet += UserPkg(uid, it) }
+            p.processName?.substringBefore(':')?.takeIf { it.isNotBlank() }?.let { runningSet += UserPkg(uid, it) }
+        }
+        val targets = PolicyEngine.packagesForOneKeyBoost(cfg, runningSet, protectedPkgs)
+        val stoppedPkgs = mutableListOf<String>()
+        for (t in targets) {
+            if (bridge.forceStopPackage(ams, t.packageName, t.userId)) {
+                stoppedPkgs += t.toKey()
+                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, t.toKey(), "boost_ipc")
+            }
+        }
+        var frozenCount = 0
+        if (cfg.oneKeyBoostFreezeAppEnabled && cfg.smartFreezePkgs.isNotEmpty()) {
+            val freezeCandidates = cfg.smartFreezePkgs
+                .filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) }
+                .filterNot { it in cfg.residentPkgs }
+                .filterNot { it.packageName in protectedPkgs }
+            for (t in freezeCandidates) {
+                if (!bridge.isPackageDisabled(t.packageName, t.userId) && !bridge.isPackageSuspended(t.packageName, t.userId)) {
+                    if (freezePackageDirect(t, cfg.freezeMethod, "boost_freeze_ipc")) frozenCount++
+                }
+            }
+        }
+        bridge.killAllBackgroundProcesses(ams)
+        runCatching { Thread.sleep(200) }
+        val memAfter = readMemInfo()
+        val availBefore = memBefore.availMb
+        val availAfter = memAfter.availMb
+        val obj = JSONObject().apply {
+            put("stoppedCount", stoppedPkgs.size)
+            put("stoppedPackages", JSONArray(stoppedPkgs))
+            put("frozenCount", frozenCount)
+            put("protectedCount", protectedPkgs.size + cfg.residentPkgs.size)
+            put("bgListEmpty", cfg.bgRestrictPkgs.isEmpty())
+            put("freedMb", (availAfter - availBefore).coerceAtLeast(0))
+            put("availBeforeMb", availBefore)
+            put("availAfterMb", availAfter)
+            put("totalMb", memAfter.totalMb)
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleProcessSnapshot(): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val overview = readSystemOverview()
+        val uptimeSec = SystemClock.elapsedRealtime() / 1000L
+        val curCpuTotal = readCpuSample()?.total ?: 0L
+        val cpuTotalDelta = (curCpuTotal - prevCpuTotalForPids).coerceAtLeast(1L)
+        val prevTicksSnapshot = prevPidTicks
+        val newTicksMap = hashMapOf<Int, Long>()
+
+        val audioPkgs = bridge.getActiveAudioFocusPackages(mediaFocusProvider()).map { it.packageName }.toSet()
+        val services = bridge.getRunningServices(ams, 250)
+        val servicesByPid = hashMapOf<Int, MutableList<JSONObject>>()
+        for (svc in services) {
+            val comp = svc.service ?: continue
+            val uid = svc.uid / 100000
+            val elapsedSec = ((SystemClock.elapsedRealtime() - svc.activeSince) / 1000L).coerceAtLeast(0L)
+            val obj = JSONObject().apply {
+                put("pid", svc.pid)
+                put("uid", uid)
+                put("short", comp.flattenToShortString())
+                put("pkg", comp.packageName)
+                put("cls", comp.className)
+                put("fg", svc.foreground)
+                put("ct", if (elapsedSec > 0L) "${elapsedSec}s" else "")
+            }
+            servicesByPid.getOrPut(svc.pid) { mutableListOf() } += obj
+        }
+
+        val procs = bridge.getRunningAppProcesses(ams)
+        val rssMap = hashMapOf<Int, Long>()
+        val swapMap = hashMapOf<Int, Long>()
+        val needMemInfoPids = mutableListOf<Int>()
+
+        for (p in procs) {
+            val (rss, swap) = readProcMemKb(p.pid)
+            if (rss > 0L) {
+                rssMap[p.pid] = rss
+                swapMap[p.pid] = swap
+            } else {
+                needMemInfoPids += p.pid
+            }
+        }
+        if (needMemInfoPids.isNotEmpty()) {
+            val pidArr = needMemInfoPids.take(80).toIntArray()
+            val infos = bridge.getProcessMemoryInfo(ams, pidArr)
+            for (i in pidArr.indices) {
+                val info = infos.getOrNull(i) ?: continue
+                rssMap[pidArr[i]] = info.totalPss.toLong().coerceAtLeast(0L)
+                swapMap[pidArr[i]] = info.getMemoryStat("summary.total-swap")?.toLongOrNull() ?: 0L
+            }
+        }
+
+        val procArr = JSONArray()
+        for (p in procs) {
+            val uid = p.uid / 100000
+            val pkg = p.pkgList?.firstOrNull() ?: p.processName?.substringBefore(':') ?: continue
+            if (pkg.isBlank() || pkg == PolicyEngine.SELF_PACKAGE) continue
+            val (ticks, startTicks) = readProcStatTicks(p.pid)
+            if (ticks >= 0L) newTicksMap[p.pid] = ticks
+            val cpuPct = if (ticks >= 0L && prevCpuTotalForPids > 0L && prevTicksSnapshot.containsKey(p.pid)) {
+                val dt = (ticks - (prevTicksSnapshot[p.pid] ?: ticks)).coerceAtLeast(0L)
+                ((dt.toFloat() / cpuTotalDelta.toFloat()) * 100f).coerceIn(0f, 100f)
+            } else 0f
+            val runningSec = if (startTicks > 0L) (uptimeSec - startTicks / 100L).coerceAtLeast(0L) else 0L
+            val isCached = p.importance >= ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED
+            val stateLabel = importanceToState(p.importance)
+            val svcArr = JSONArray()
+            servicesByPid[p.pid]?.forEach { svcArr.put(it) }
+
+            procArr.put(JSONObject().apply {
+                put("pid", p.pid)
+                put("uid", uid)
+                put("pkg", pkg)
+                put("name", p.processName ?: pkg)
+                put("adj", stateLabel)
+                put("st", stateLabel)
+                put("cch", isCached)
+                put("mem", rssMap[p.pid] ?: 0L)
+                put("sw", swapMap[p.pid] ?: 0L)
+                put("cpu", cpuPct.toDouble())
+                put("sec", runningSec)
+                put("svcs", svcArr)
+            })
+        }
+        prevPidTicks = newTicksMap
+        prevCpuTotalForPids = curCpuTotal
+
+        val out = JSONObject().apply {
+            put("overview", encodeOverviewObj(overview))
+            put("audio", JSONArray(audioPkgs.toList()))
+            put("procs", procArr)
+        }
+        return okJson(out.toString())
+    }
+
+    private fun handleExactMem(args: Bundle): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val pids = args.getIntArray(NoctisRpcProtocol.KEY_PIDS) ?: return okJson("{}")
+        val infos = bridge.getProcessMemoryInfo(ams, pids)
+        val obj = JSONObject()
+        for (i in pids.indices) {
+            val info = infos.getOrNull(i) ?: continue
+            val pss = info.totalPss.toLong().coerceAtLeast(0L)
+            val swapPss = info.getMemoryStat("summary.total-swap")?.toLongOrNull()
+                ?: info.totalSwappablePss.toLong().coerceAtLeast(0L)
+            val rss = (info.totalPrivateDirty + info.totalSharedDirty).toLong().coerceAtLeast(pss)
+            obj.put(pids[i].toString(), JSONObject().apply {
+                put("pss", pss)
+                put("swap", swapPss)
+                put("rss", rss)
+            })
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleKillProcess(args: Bundle): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val pid = args.getInt(NoctisRpcProtocol.KEY_PID, -1)
+        val procName = args.getString(NoctisRpcProtocol.KEY_PROCESS_NAME).orEmpty()
+        var targetUid = -1
+        for (p in bridge.getRunningAppProcesses(ams)) {
+            if (p.pid == pid || (procName.isNotBlank() && p.processName == procName)) {
+                targetUid = p.uid
+                break
+            }
+        }
+        val ok = if (procName.isNotBlank() && targetUid >= 10000) {
+            bridge.killApplicationProcess(ams, procName, targetUid)
+        } else if (pid > 0) {
+            runCatching { Process.killProcess(pid); true }.getOrDefault(false)
+        } else false
+        return if (ok) okBundle() else errBundle("kill process failed")
+    }
+
+    private fun handleStopService(args: Bundle): Bundle {
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val compStr = args.getString(NoctisRpcProtocol.KEY_COMPONENT) ?: return errBundle("missing component")
+        val comp = ComponentName.unflattenFromString(compStr) ?: return errBundle("invalid component")
+        val ok = bridge.stopServiceComponent(contextProvider(), comp, uid)
+        return if (ok) okBundle() else errBundle("stopService failed")
+    }
+
+    private fun handleListComponents(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val flags = PackageManager.GET_ACTIVITIES or
+            PackageManager.GET_SERVICES or
+            PackageManager.GET_RECEIVERS or
+            PackageManager.GET_PROVIDERS or
+            PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val pi = bridge.getPackageInfo(pkg, flags, uid) ?: return okJson("[]")
+        val arr = JSONArray()
+
+        fun addItems(infos: Array<out android.content.pm.ComponentInfo>?, type: String) {
+            infos?.forEach { ci ->
+                val cls = ci.name ?: return@forEach
+                val setting = bridge.getComponentEnabledSetting(ComponentName(pkg, cls), uid)
+                val enabled = when (setting) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> false
+                    else -> ci.enabled
+                }
+                arr.put(JSONObject().apply {
+                    put("cls", cls)
+                    put("type", type)
+                    put("en", enabled)
+                })
+            }
+        }
+        addItems(pi.activities, "ACTIVITY")
+        addItems(pi.services, "SERVICE")
+        addItems(pi.receivers, "RECEIVER")
+        addItems(pi.providers, "PROVIDER")
+        return okJson(arr.toString())
+    }
+
+    private fun handleSetComponent(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val cls = args.getString(NoctisRpcProtocol.KEY_COMPONENT) ?: return errBundle("missing component")
+        val enabled = args.getBoolean(NoctisRpcProtocol.KEY_ENABLED, true)
+        val state = if (enabled) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        val ok = bridge.setComponentEnabledSetting(ComponentName(pkg, cls), state, uid)
+        return if (ok) okBundle() else errBundle("setComponentEnabledSetting failed")
+    }
+
+    private fun handleRestoreComponents(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val comps = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS) ?: return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, 0) }
+        var restored = 0
+        for (cls in comps) {
+            if (bridge.setComponentEnabledSetting(ComponentName(pkg, cls), PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, uid)) {
+                restored++
+            }
+        }
+        return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, restored) }
+    }
+
+    private fun handleGetAppOps(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val opNames = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS) ?: return okJson("{}")
+        val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, uid)
+        val appUid = pi?.applicationInfo?.uid ?: return okJson("{}")
+        val obj = JSONObject()
+        for (name in opNames) {
+            val code = bridge.strOpToOpCode(name)
+            val modeInt = if (code >= 0) bridge.getAppOpMode(code, appUid, pkg) else AppOpsManager.MODE_DEFAULT
+            obj.put(name, opModeIntToString(modeInt))
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleSetAppOp(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val opName = args.getString(NoctisRpcProtocol.KEY_OP_NAME) ?: return errBundle("missing op")
+        val modeStr = args.getString(NoctisRpcProtocol.KEY_MODE) ?: "default"
+        val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, uid)
+        val appUid = pi?.applicationInfo?.uid ?: return errBundle("uid not found for $pkg")
+        val code = bridge.strOpToOpCode(opName)
+        if (code < 0) return errBundle("unknown op: $opName")
+        val ok = bridge.setAppOpMode(code, appUid, pkg, opModeStringToInt(modeStr))
+        return if (ok) okBundle() else errBundle("setAppOpMode failed")
+    }
+
+    private fun handleQueryOpMatrix(args: Bundle): Bundle {
+        val opName = args.getString(NoctisRpcProtocol.KEY_OP_NAME) ?: return errBundle("missing op")
+        val pkgs = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS) ?: return okJson("{}")
+        val code = bridge.strOpToOpCode(opName)
+        if (code < 0) return okJson("{}")
+        val obj = JSONObject()
+        for (pkg in pkgs) {
+            val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, 0) ?: continue
+            val appUid = pi.applicationInfo?.uid ?: continue
+            val mode = opModeIntToString(bridge.getAppOpMode(code, appUid, pkg))
+            if (mode != "allow" && mode != "default") {
+                obj.put(pkg, mode)
+            }
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleRecentUsage(): Bundle {
+        val stats = bridge.queryRecentUsageStats(daysBack = 7)
+        val merged = linkedMapOf<String, Pair<Long, Long>>() // pkg -> (lastUsedMs, totalFgMs)
+        for (s in stats) {
+            val pkg = s.packageName ?: continue
+            val last = s.lastTimeUsed
+            if (last <= 0L) continue
+            val fg = s.totalTimeInForeground.coerceAtLeast(0L)
+            val prev = merged[pkg]
+            if (prev == null) {
+                merged[pkg] = last to fg
+            } else {
+                merged[pkg] = maxOf(prev.first, last) to (prev.second + fg)
+            }
+        }
+        val arr = JSONArray()
+        merged.entries.sortedByDescending { it.value.first }.take(100).forEach { (pkg, pair) ->
+            arr.put(JSONObject().apply {
+                put("pkg", pkg)
+                put("last", pair.first)
+                put("fg", pair.second)
+            })
+        }
+        return okJson(arr.toString())
+    }
+
+    private fun handleApplyStandby(args: Bundle): Bundle {
+        val targets = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS)
+            ?.mapNotNull { UserPkg.parse(it) }
+            ?: configProvider().smartStandbyPkgs.toList()
+        val cfg = configProvider()
+        val ams = amsProvider()
+        val ctx = contextProvider()
+        val opRunAny = bridge.strOpToOpCode("RUN_ANY_IN_BACKGROUND")
+        var count = 0
+        for (t in targets) {
+            if (PolicyEngine.isProtectedCorePackage(t.packageName)) continue
+            if (cfg.standbySetInactive) bridge.setAppInactive(t.packageName, true, t.userId)
+            if (cfg.standbyStopService) bridge.stopServicesForPackage(ams, ctx, t)
+            if ((cfg.standbyBlockBgServiceStart || cfg.standbyStopService) && opRunAny >= 0) {
+                val appUid = bridge.getPackageInfo(t.packageName, 0, t.userId)?.applicationInfo?.uid
+                if (appUid != null) bridge.setAppOpMode(opRunAny, appUid, t.packageName, AppOpsManager.MODE_IGNORED)
+            }
+            count++
+        }
+        return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, count) }
+    }
+
+    private fun handleWhitelistBattery(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val ok = bridge.addPowerSaveWhitelistApp(pkg)
+        return if (ok) okBundle() else errBundle("addPowerSaveWhitelistApp failed")
+    }
+
+    private fun handleClearCache(args: Bundle): Bundle {
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
+        val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
+        val ok = bridge.deleteApplicationCacheFiles(pkg, uid)
+        return if (ok) okBundle() else errBundle("deleteApplicationCacheFiles failed")
+    }
+
+    private fun handleScanLegacyConfig(): Bundle {
+        val res = LegacyConfigImporter.scanDirectFromFilesystem() ?: return errBundle("not found")
+        val obj = JSONObject().apply {
+            put("sourceDir", res.sourceDir)
+            put("detectedUsers", JSONArray(res.detectedUsers))
+            put("smartFreezePkgs", JSONArray(res.smartFreezePkgs.map { it.toKey() }))
+            put("enableOnLaunchPkgs", JSONArray(res.enableOnLaunchPkgs.map { it.toKey() }))
+            put("bgRestrictPkgs", JSONArray(res.bgRestrictPkgs.map { it.toKey() }))
+            put("residentPkgs", JSONArray(res.residentPkgs.map { it.toKey() }))
+            put("remindingOpCodes", JSONArray(res.remindingOpCodes.toList()))
+            put("bgRestrictEnabled", res.bgRestrictEnabled)
+            put("smartFreezeScreenOffEnabled", res.smartFreezeScreenOffEnabled)
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun freezePackageDirect(target: UserPkg, method: FreezeMethod, reason: String): Boolean {
+        val ok = when (method) {
+            FreezeMethod.DISABLE -> {
+                val dis = bridge.setApplicationEnabledSetting(
+                    target.packageName,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+                    target.userId
+                )
+                if (dis) amsProvider()?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+                dis
+            }
+            FreezeMethod.SUSPEND -> bridge.setPackageSuspended(target.packageName, true, target.userId)
+        }
+        if (ok) statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
+        return ok
+    }
+
+    private fun unfreezePackageDirect(target: UserPkg, reason: String): Boolean {
+        var ok = false
+        if (bridge.isPackageDisabled(target.packageName, target.userId)) {
+            if (bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, target.userId)) ok = true
+        }
+        if (bridge.isPackageSuspended(target.packageName, target.userId)) {
+            if (bridge.setPackageSuspended(target.packageName, false, target.userId)) ok = true
+        }
+        if (!ok) {
+            ok = bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, target.userId)
+        }
+        if (ok) statusWriter.recordEvent(RuntimeStatusWriter.EVENT_UNFREEZE, target.toKey(), reason)
+        return ok
+    }
+
+    private fun collectProtectedPackages(ams: Any): Set<String> {
+        val out = linkedSetOf<String>()
+        bridge.getForegroundPackage(ams, atmsProvider())?.let { out += it.packageName }
+        bridge.getActiveAudioFocusPackages(mediaFocusProvider()).forEach { out += it.packageName }
+        bridge.getRunningServices(ams, 250).forEach { svc ->
+            if (svc.foreground) svc.service?.packageName?.let { out += it }
+        }
+        val ctx = contextProvider()
+        if (ctx != null) {
+            runCatching {
+                val cr = ctx.contentResolver
+                for (key in listOf("default_input_method", "enabled_accessibility_services", "enabled_notification_listeners")) {
+                    val v = Settings.Secure.getString(cr, key) ?: continue
+                    componentPkgRegex.findAll(v).forEach { m -> out += m.groupValues[1] }
+                }
+            }
+            runCatching {
+                WallpaperManager.getInstance(ctx).wallpaperInfo?.packageName?.let { out += it }
+            }
+        }
+        return out
+    }
+
+    private data class MemSummary(
+        val totalMb: Int,
+        val availMb: Int,
+        val usedMb: Int,
+        val usedPct: Int,
+        val swapTotalMb: Int,
+        val swapUsedMb: Int,
+        val swapUsedPct: Int
+    )
+
+    private fun readMemInfo(): MemSummary {
+        var totalKb = 0L
+        var availKb = 0L
+        var swapTotalKb = 0L
+        var swapFreeKb = 0L
+        runCatching {
+            File("/proc/meminfo").forEachLine { line ->
+                when {
+                    line.startsWith("MemTotal:") -> totalKb = extractKb(line)
+                    line.startsWith("MemAvailable:") -> availKb = extractKb(line)
+                    line.startsWith("SwapTotal:") -> swapTotalKb = extractKb(line)
+                    line.startsWith("SwapFree:") -> swapFreeKb = extractKb(line)
+                }
+            }
+        }
+        val totalMb = (totalKb / 1024L).toInt()
+        val availMb = (availKb / 1024L).toInt()
+        val usedMb = (totalMb - availMb).coerceAtLeast(0)
+        val usedPct = if (totalMb > 0) ((usedMb * 100f) / totalMb).roundToInt().coerceIn(0, 100) else 0
+        val swapTotalMb = (swapTotalKb / 1024L).toInt()
+        val swapUsedMb = ((swapTotalKb - swapFreeKb).coerceAtLeast(0L) / 1024L).toInt()
+        val swapPct = if (swapTotalMb > 0) ((swapUsedMb * 100f) / swapTotalMb).roundToInt().coerceIn(0, 100) else 0
+        return MemSummary(totalMb, availMb, usedMb, usedPct, swapTotalMb, swapUsedMb, swapPct)
+    }
+
+    private fun readCpuSample(): CpuSample? {
+        return runCatching {
+            val first = File("/proc/stat").useLines { it.firstOrNull() } ?: return null
+            if (!first.startsWith("cpu ")) return null
+            val parts = first.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+            if (parts.size < 4) return null
+            val total = parts.sum()
+            val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
+            CpuSample(total, idle)
+        }.getOrNull()
+    }
+
+    private data class OverviewData(val cpuPct: Int, val mem: MemSummary)
+
+    private fun readSystemOverview(): OverviewData {
+        val mem = readMemInfo()
+        val cur = readCpuSample()
+        val prev = prevCpu
+        val cpuPct = if (cur != null && prev != null && cur.total > prev.total) {
+            val dt = cur.total - prev.total
+            val di = (cur.idle - prev.idle).coerceAtLeast(0L)
+            (((dt - di) * 100f) / dt).roundToInt().coerceIn(0, 100)
+        } else 0
+        if (cur != null) prevCpu = cur
+        return OverviewData(cpuPct, mem)
+    }
+
+    private fun encodeOverviewObj(ov: OverviewData): JSONObject = JSONObject().apply {
+        put("cpu", ov.cpuPct)
+        put("memUsed", ov.mem.usedMb)
+        put("memAvail", ov.mem.availMb)
+        put("memTotal", ov.mem.totalMb)
+        put("memPct", ov.mem.usedPct)
+        put("swapEn", ov.mem.swapTotalMb > 0)
+        put("swapUsed", ov.mem.swapUsedMb)
+        put("swapTotal", ov.mem.swapTotalMb)
+        put("swapPct", ov.mem.swapUsedPct)
+    }
+
+    private fun encodeOverview(ov: OverviewData): String = encodeOverviewObj(ov).toString()
+
+    private fun readProcMemKb(pid: Int): Pair<Long, Long> {
+        var rss = 0L
+        var swap = 0L
+        runCatching {
+            File("/proc/$pid/status").forEachLine { line ->
+                when {
+                    line.startsWith("VmRSS:") -> rss = extractKb(line)
+                    line.startsWith("VmSwap:") -> swap = extractKb(line)
+                }
+            }
+        }
+        return rss to swap
+    }
+
+    private fun readProcStatTicks(pid: Int): Pair<Long, Long> {
+        return runCatching {
+            val raw = File("/proc/$pid/stat").readText()
+            val rparen = raw.lastIndexOf(')')
+            if (rparen <= 0) return -1L to 0L
+            val fields = raw.substring(rparen + 2).trim().split(' ')
+            // After ") ": index 0 is state (field 3), utime=11 (field 14), stime=12 (field 15), starttime=19 (field 22)
+            val utime = fields.getOrNull(11)?.toLongOrNull() ?: return -1L to 0L
+            val stime = fields.getOrNull(12)?.toLongOrNull() ?: 0L
+            val start = fields.getOrNull(19)?.toLongOrNull() ?: 0L
+            (utime + stime) to start
+        }.getOrDefault(-1L to 0L)
+    }
+
+    private fun extractKb(line: String): Long {
+        val parts = line.trim().split(Regex("\\s+"))
+        return parts.getOrNull(1)?.toLongOrNull() ?: 0L
+    }
+
+    private fun importanceToState(imp: Int): String = when {
+        imp <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND -> "TOP"
+        imp <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE -> "FGS"
+        imp <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE -> "VIS"
+        imp <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_PERCEPTIBLE -> "PER"
+        imp <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE -> "SVC"
+        else -> "CAC"
+    }
+
+    private fun opModeIntToString(mode: Int): String = when (mode) {
+        AppOpsManager.MODE_ALLOWED -> "allow"
+        AppOpsManager.MODE_IGNORED -> "ignore"
+        AppOpsManager.MODE_ERRORED -> "deny"
+        AppOpsManager.MODE_FOREGROUND -> "foreground"
+        else -> "default"
+    }
+
+    private fun opModeStringToInt(mode: String): Int = when (mode.lowercase()) {
+        "allow" -> AppOpsManager.MODE_ALLOWED
+        "ignore" -> AppOpsManager.MODE_IGNORED
+        "deny" -> AppOpsManager.MODE_ERRORED
+        "foreground" -> AppOpsManager.MODE_FOREGROUND
+        else -> AppOpsManager.MODE_DEFAULT
+    }
+
+    private fun okBundle(): Bundle = Bundle().apply { putBoolean(NoctisRpcProtocol.KEY_OK, true) }
+    private fun okJson(json: String): Bundle = okBundle().apply { putString(NoctisRpcProtocol.KEY_JSON, json) }
+    private fun errBundle(msg: String): Bundle = Bundle().apply {
+        putBoolean(NoctisRpcProtocol.KEY_OK, false)
+        putString(NoctisRpcProtocol.KEY_ERROR, msg)
+    }
+
+    companion object {
+        private const val TAG = "Noctis-IPC"
+    }
+}

@@ -8,15 +8,16 @@ import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
+import io.github.noctis.service.SystemRpcClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Transparent trampoline for native pinned shortcuts:
+ * Transparent trampoline for native pinned shortcuts (Pure-LSP IPC first, Root fallback):
  * - ACTION_LAUNCH_FROZEN: instantly unfreezes and launches target UserPkg (User 0 or User 999)
- * - ACTION_FREEZE_ALL: freezes all smartFreezePkgs in one tap
+ * - ACTION_FREEZE_ALL: freezes active smartFreezePkgs in one tap
  * - ACTION_ONE_KEY_BOOST: safe One-Key Boost (+ optional Smart Freeze)
  */
 class ShortcutLaunchActivity : Activity() {
@@ -28,9 +29,11 @@ class ShortcutLaunchActivity : Activity() {
         when (action) {
             ACTION_ONE_KEY_BOOST -> {
                 CoroutineScope(Dispatchers.IO).launch {
-                    val cfg = ConfigRepository(applicationContext).load()
-                    val apps = RootAppController.loadManagedApps(applicationContext, rootAvailable = true)
-                    val res = RootAdvancedController.performOneKeyBoost(apps, cfg)
+                    val res = SystemRpcClient.performOneKeyBoost(applicationContext) ?: run {
+                        val cfg = ConfigRepository(applicationContext).load()
+                        val apps = RootAppController.loadManagedApps(applicationContext, rootAvailable = true)
+                        RootAdvancedController.performOneKeyBoost(apps, cfg)
+                    }
                     val freezePart = if (res.frozenCount > 0) "、冻结 ${res.frozenCount} 个" else ""
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
@@ -45,12 +48,14 @@ class ShortcutLaunchActivity : Activity() {
             ACTION_FREEZE_ALL -> {
                 CoroutineScope(Dispatchers.IO).launch {
                     val cfg = ConfigRepository(applicationContext).load()
-                    val targets = PolicyEngine.packagesToFreezeOnScreenOff(
-                        cfg.copy(smartFreezeScreenOffEnabled = true),
-                        null,
-                        emptySet()
-                    )
-                    val res = RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+                    val res = SystemRpcClient.freezeActiveOnly(applicationContext, null, cfg.freezeMethod) ?: run {
+                        val targets = PolicyEngine.packagesToFreezeOnScreenOff(
+                            cfg.copy(smartFreezeScreenOffEnabled = true),
+                            null,
+                            emptySet()
+                        )
+                        RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+                    }
                     val msg = if (res.frozenCount > 0) {
                         "Noctis 已冻结 ${res.frozenCount} 个已激活应用"
                     } else {
@@ -70,7 +75,9 @@ class ShortcutLaunchActivity : Activity() {
                     return
                 }
                 CoroutineScope(Dispatchers.IO).launch {
-                    val ok = RootAppController.unfreezeAndLaunch(applicationContext, UserPkg(userId, pkg))
+                    val target = UserPkg(userId, pkg)
+                    val ok = SystemRpcClient.unfreezeAndLaunch(applicationContext, target)
+                        ?: RootAppController.unfreezeAndLaunch(applicationContext, target)
                     withContext(Dispatchers.Main) {
                         if (!ok) {
                             Toast.makeText(applicationContext, "解冻启动失败: $pkg", Toast.LENGTH_SHORT).show()

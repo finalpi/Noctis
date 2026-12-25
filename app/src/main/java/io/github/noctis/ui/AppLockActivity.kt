@@ -47,6 +47,7 @@ import io.github.noctis.model.PinHasher
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
+import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.ui.theme.NoctisTheme
 import kotlinx.coroutines.CoroutineScope
@@ -149,9 +150,13 @@ class AppLockActivity : ComponentActivity() {
     private suspend fun completeUnlock() {
         val expiry = System.currentTimeMillis() + cfg.appLockTimeoutSeconds * 1000L
         val token = "${UserPkg(targetUserId, targetPkg).toKey()}|$expiry"
+        val target = UserPkg(targetUserId, targetPkg)
         withContext(Dispatchers.IO) {
+            val pushedIpc = SystemRpcClient.pushAppLockUnlock(applicationContext, token)
             XposedBridgeClient.pushUnlockToken(token)
-            RootAdvancedController.writeAppLockUnlockToken(token)
+            if (!pushedIpc) {
+                RootAdvancedController.writeAppLockUnlockToken(token)
+            }
         }
         val orig = originalIntent
         if (orig != null && targetUserId == 0) {
@@ -159,12 +164,14 @@ class AppLockActivity : ComponentActivity() {
             runCatching { startActivity(orig) }
                 .onFailure {
                     withContext(Dispatchers.IO) {
-                        RootAppController.unfreezeAndLaunch(applicationContext, UserPkg(targetUserId, targetPkg))
+                        SystemRpcClient.unfreezeAndLaunch(applicationContext, target)
+                            ?: RootAppController.unfreezeAndLaunch(applicationContext, target)
                     }
                 }
         } else {
             withContext(Dispatchers.IO) {
-                RootAppController.unfreezeAndLaunch(applicationContext, UserPkg(targetUserId, targetPkg))
+                SystemRpcClient.unfreezeAndLaunch(applicationContext, target)
+                    ?: RootAppController.unfreezeAndLaunch(applicationContext, target)
             }
         }
         Toast.makeText(applicationContext, "已解锁 $appLabel", Toast.LENGTH_SHORT).show()

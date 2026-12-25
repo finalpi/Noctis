@@ -320,7 +320,7 @@ fun ProcessManageScreen(
             if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
                 item {
                     Text(
-                        "当前筛选范围内暂无运行中应用（请确认已授予 Root 权限，或切换为「全部应用」）。",
+                        "当前筛选范围内暂无运行中应用（请确认已在 LSPosed 启用 Noctis 并重启手机，或切换为「全部应用」）。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

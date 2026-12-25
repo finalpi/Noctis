@@ -84,17 +84,30 @@ fun LogsScreen(
         item {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("system_server 诊断摘要", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("system_server 诊断摘要", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        MiniTag(
+                            if (state.lspEngineActive) "纯 LSP 零 Root · IPC 直连"
+                            else if (state.rootAvailable) "Root 回退模式"
+                            else "待重启激活"
+                        )
+                    }
                     if (status == null) {
                         Text(
-                            text = "尚未读取到 /data/system/noctis/status.json。\n请先在 LSPosed 中启用「Noctis」（作用域已锁定为系统框架 system）并重启手机；首次启动后此处将展示所有 Hook 状态和精简动作流。",
+                            text = "尚未连接到 system_server 内核 IPC。\n纯 LSP 模式无需授予 Root 权限：请先在 LSPosed 中启用「Noctis」（作用域已锁定为系统框架 system）并重启一次手机；重启后所有 29 项功能与实时诊断将通过系统级 Binder IPC 零 Root 接管。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
+                        val pidNote = if (state.ipcPing.systemServerPid > 0) " · PID ${state.ipcPing.systemServerPid}" else ""
                         Text(
-                            text = "框架：${status.frameworkName} ${status.frameworkVersion} (API ${status.apiVersion}) · SDK ${status.sdkInt}\n" +
-                                "配置源：${status.configSource} · 启动于 ${timeFmt.format(Date(status.bootTimeMs))}",
+                            text = "框架：${status.frameworkName} ${status.frameworkVersion} (API ${status.apiVersion}) · SDK ${status.sdkInt}$pidNote\n" +
+                                "运行模式：${if (state.lspEngineActive) "纯 LSP Binder IPC（零 Root）" else "文件读取"} · 配置源：${status.configSource}\n" +
+                                "启动于 ${timeFmt.format(Date(status.bootTimeMs))}",
                             style = MaterialTheme.typography.bodySmall
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

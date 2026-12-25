@@ -114,8 +114,8 @@ fun HomeGridScreen(
     var showBoostSettings by remember { mutableStateOf(false) }
 
     // Keep CPU/RAM/Swap live every 4s while on Home
-    LaunchedEffect(state.rootAvailable) {
-        if (!state.rootAvailable) return@LaunchedEffect
+    LaunchedEffect(state.hasBackend) {
+        if (!state.hasBackend) return@LaunchedEffect
         while (true) {
             delay(4000)
             vm.refreshHomeOverviewOnly()
@@ -355,7 +355,7 @@ fun HomeGridScreen(
                         Text(
                             text = if (ov.memTotalMb > 0) {
                                 "${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)} · ${ov.memUsedPercent}%（可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}）"
-                            } else "需授予 Root 权限",
+                            } else "请在 LSPosed 启用 Noctis（system）并重启",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -451,7 +451,7 @@ fun HomeGridScreen(
                 .clickable { onNavigate(FeatureRoute.LOGS) },
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(
-                containerColor = if (runtimeActive || xposedOk) {
+                containerColor = if (state.lspEngineActive || runtimeActive || xposedOk) {
                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
@@ -468,14 +468,19 @@ fun HomeGridScreen(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = when {
+                        state.lspEngineActive -> {
+                            val ok = runtimeStatus?.hooks?.values?.count { it.startsWith("OK") } ?: 0
+                            val total = runtimeStatus?.hooks?.size ?: 0
+                            "纯 LSP 内核已接管 ($ok/$total Hook · 零 Root) · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
+                        }
                         runtimeActive -> {
                             val ok = runtimeStatus.hooks.values.count { it.startsWith("OK") }
                             val total = runtimeStatus.hooks.size
                             "system_server 已激活 ($ok/$total Hook) · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
                         }
-                        xposedOk -> "LSPosed 已连接 · 重启后全面接管 · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
-                        state.rootAvailable -> "Root 直通就绪 · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size} · 保护 ${cfg.residentPkgs.size}"
-                        else -> "请授予 KernelSU Root 或激活 LSPosed"
+                        xposedOk -> "LSPosed 已连接 · 重启后进入纯 LSP 零 Root 模式 · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
+                        state.rootAvailable -> "Root 回退模式（待重启激活纯 LSP） · 冻结 ${cfg.smartFreezePkgs.size} · 后台 ${cfg.bgRestrictPkgs.size}"
+                        else -> "请在 LSPosed 启用 Noctis（系统框架 system）并重启"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,

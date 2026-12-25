@@ -31,12 +31,15 @@ class FreezeAllTileService : TileService() {
         scope.launch {
             val repo = ConfigRepository(applicationContext)
             val cfg = repo.load()
-            val targets = PolicyEngine.packagesToFreezeOnScreenOff(
-                config = cfg.copy(smartFreezeScreenOffEnabled = true),
-                foreground = null,
-                audioFocusPkgs = emptySet()
-            )
-            val res = RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+            val res = SystemRpcClient.freezeActiveOnly(applicationContext, null, cfg.freezeMethod)
+                ?: run {
+                    val targets = PolicyEngine.packagesToFreezeOnScreenOff(
+                        config = cfg.copy(smartFreezeScreenOffEnabled = true),
+                        foreground = null,
+                        audioFocusPkgs = emptySet()
+                    )
+                    RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+                }
             val msg = if (res.frozenCount > 0) {
                 "Noctis 已冻结 ${res.frozenCount} 个已激活应用"
             } else {

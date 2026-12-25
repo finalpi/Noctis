@@ -2,17 +2,22 @@ package io.github.noctis.xposed
 
 import android.app.ActivityManager
 import android.app.AppOpsManager
+import android.app.usage.UsageStats
+import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Binder
+import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.UserHandle
 import android.widget.Toast
 import io.github.noctis.model.UserPkg
 import java.lang.reflect.Field
@@ -28,6 +33,15 @@ class SystemBridge(
 
     @Volatile
     private var cachedIUsageStats: Any? = null
+
+    @Volatile
+    private var cachedIUserManager: Any? = null
+
+    @Volatile
+    private var cachedIAppOpsService: Any? = null
+
+    @Volatile
+    private var cachedIDeviceIdle: Any? = null
 
     @Volatile
     private var getEnabledMethod: Method? = null
@@ -108,6 +122,27 @@ class SystemBridge(
         cachedIUsageStats?.let { return it }
         return resolveBinderService("usagestats", "android.app.usage.IUsageStatsManager\$Stub")?.also {
             cachedIUsageStats = it
+        }
+    }
+
+    fun getIUserManager(): Any? {
+        cachedIUserManager?.let { return it }
+        return resolveBinderService("user", "android.os.IUserManager\$Stub")?.also {
+            cachedIUserManager = it
+        }
+    }
+
+    fun getIAppOpsService(): Any? {
+        cachedIAppOpsService?.let { return it }
+        return resolveBinderService("appops", "com.android.internal.app.IAppOpsService\$Stub")?.also {
+            cachedIAppOpsService = it
+        }
+    }
+
+    fun getIDeviceIdleController(): Any? {
+        cachedIDeviceIdle?.let { return it }
+        return resolveBinderService("deviceidle", "android.os.IDeviceIdleController\$Stub")?.also {
+            cachedIDeviceIdle = it
         }
     }
 
@@ -243,22 +278,489 @@ class SystemBridge(
         if (ams == null || context == null) return 0
         return withClearedIdentity {
             runCatching {
-                val m = ams.javaClass.getMethod("getServices", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-                @Suppress("UNCHECKED_CAST")
-                val services = m.invoke(ams, 200, 0) as? List<ActivityManager.RunningServiceInfo> ?: return@runCatching 0
+                val services = getRunningServices(ams, 200)
                 var count = 0
                 for (svc in services) {
                     val comp = svc.service ?: continue
                     val svcUserId = svc.uid / 100000
                     if (comp.packageName == target.packageName && svcUserId == target.userId && !svc.foreground) {
-                        runCatching {
-                            val stopIntent = Intent().setComponent(comp)
-                            if (context.stopService(stopIntent)) count++
-                        }
+                        if (stopServiceComponent(context, comp, target.userId)) count++
                     }
                 }
                 count
             }.getOrDefault(0)
+        }
+    }
+
+    fun stopServiceComponent(context: Context?, comp: ComponentName, userId: Int): Boolean {
+        val ctx = context ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val stopIntent = Intent().setComponent(comp)
+                if (userId != 0) {
+                    val uh = userHandleOf(userId)
+                    val m = ctx.javaClass.methods.firstOrNull {
+                        it.name == "stopServiceAsUser" && it.parameterTypes.size == 2
+                    }
+                    if (m != null && uh != null) {
+                        return@runCatching (m.invoke(ctx, stopIntent, uh) as? Boolean) ?: true
+                    }
+                }
+                ctx.stopService(stopIntent)
+            }.getOrDefault(false)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getRunningAppProcesses(ams: Any?): List<ActivityManager.RunningAppProcessInfo> {
+        if (ams == null) return emptyList()
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("getRunningAppProcesses")
+                (m.invoke(ams) as? List<ActivityManager.RunningAppProcessInfo>) ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getRunningServices(ams: Any?, maxNum: Int = 250): List<ActivityManager.RunningServiceInfo> {
+        if (ams == null) return emptyList()
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("getServices", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                (m.invoke(ams, maxNum, 0) as? List<ActivityManager.RunningServiceInfo>) ?: emptyList()
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getProcessMemoryInfo(ams: Any?, pids: IntArray): Array<Debug.MemoryInfo> {
+        if (ams == null || pids.isEmpty()) return emptyArray()
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("getProcessMemoryInfo", IntArray::class.java)
+                (m.invoke(ams, pids) as? Array<Debug.MemoryInfo>) ?: emptyArray()
+            }.getOrDefault(emptyArray())
+        }
+    }
+
+    fun killApplicationProcess(ams: Any?, processName: String, uid: Int): Boolean {
+        if (ams == null) return false
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("killApplicationProcess", String::class.java, Int::class.javaPrimitiveType)
+                m.invoke(ams, processName, uid)
+                true
+            }.onFailure {
+                logWarn("killApplicationProcess failed for $processName/$uid", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun killAllBackgroundProcesses(ams: Any?): Boolean {
+        if (ams == null) return false
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("killAllBackgroundProcesses")
+                m.invoke(ams)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    fun isUserRunning(ams: Any?, userId: Int): Boolean {
+        if (userId == 0) return true
+        if (ams == null) return false
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("isUserRunning", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                (m.invoke(ams, userId, 0) as? Boolean) ?: false
+            }.getOrDefault(false)
+        }
+    }
+
+    fun startUserInBackground(ams: Any?, userId: Int): Boolean {
+        if (ams == null) return false
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod("startUserInBackground", Int::class.javaPrimitiveType)
+                (m.invoke(ams, userId) as? Boolean) ?: false
+            }.getOrDefault(false)
+        }
+    }
+
+    data class RawUserInfo(val id: Int, val name: String, val running: Boolean)
+
+    fun listUsers(ams: Any?): List<RawUserInfo> {
+        val um = getIUserManager() ?: return listOf(RawUserInfo(0, "主空间", true))
+        return withClearedIdentity {
+            runCatching {
+                val m3 = um.javaClass.methods.firstOrNull {
+                    it.name == "getUsers" && it.parameterTypes.size == 3 &&
+                        it.parameterTypes.all { t -> t == Boolean::class.javaPrimitiveType }
+                }
+                val list = if (m3 != null) {
+                    m3.invoke(um, true, true, true) as? List<*>
+                } else {
+                    val m1 = um.javaClass.methods.firstOrNull {
+                        it.name == "getUsers" && it.parameterTypes.size == 1 &&
+                            it.parameterTypes[0] == Boolean::class.javaPrimitiveType
+                    }
+                    m1?.invoke(um, true) as? List<*>
+                } ?: return@runCatching listOf(RawUserInfo(0, "主空间", true))
+
+                val out = mutableListOf<RawUserInfo>()
+                for (u in list) {
+                    if (u == null) continue
+                    val id = (readField(u, "id") as? Int) ?: continue
+                    val name = (readField(u, "name") as? String)?.ifBlank { if (id == 0) "主空间" else "User $id" }
+                        ?: if (id == 0) "主空间" else "User $id"
+                    out += RawUserInfo(id, name, isUserRunning(ams, id))
+                }
+                if (out.isEmpty()) listOf(RawUserInfo(0, "主空间", true)) else out.sortedBy { it.id }
+            }.getOrDefault(listOf(RawUserInfo(0, "主空间", true)))
+        }
+    }
+
+    fun createCloneUser(name: String): Pair<Boolean, String> {
+        val um = getIUserManager() ?: return false to "IUserManager unavailable"
+        return withClearedIdentity {
+            runCatching {
+                val m = um.javaClass.methods.firstOrNull {
+                    it.name == "createProfileForUserWithThrow" && it.parameterTypes.size >= 4
+                }
+                val res = if (m != null) {
+                    val params = m.parameterTypes
+                    val args = arrayOfNulls<Any>(params.size)
+                    args[0] = name
+                    args[1] = "android.os.usertype.profile.CLONE"
+                    for (i in 2 until params.size) {
+                        args[i] = when (params[i]) {
+                            Int::class.javaPrimitiveType -> 0
+                            Boolean::class.javaPrimitiveType -> false
+                            else -> null
+                        }
+                    }
+                    m.invoke(um, *args)
+                } else {
+                    val m2 = um.javaClass.methods.firstOrNull { it.name == "createUserWithThrow" }
+                        ?: return@runCatching false to "createProfileForUserWithThrow not found"
+                    val params = m2.parameterTypes
+                    val args = arrayOfNulls<Any>(params.size)
+                    args[0] = name
+                    if (params.size > 1 && params[1] == String::class.java) args[1] = "android.os.usertype.full.SECONDARY"
+                    for (i in 1 until params.size) {
+                        if (args[i] == null) {
+                            args[i] = when (params[i]) {
+                                Int::class.javaPrimitiveType -> 0
+                                Boolean::class.javaPrimitiveType -> false
+                                else -> null
+                            }
+                        }
+                    }
+                    m2.invoke(um, *args)
+                }
+                val newId = res?.let { readField(it, "id") as? Int }
+                if (newId != null) true to "created user $newId" else false to "null user returned"
+            }.onFailure {
+                logWarn("createCloneUser failed", it)
+            }.getOrElse { false to (it.cause?.message ?: it.message ?: it.javaClass.simpleName) }
+        }
+    }
+
+    fun installExistingPackageAsUser(pkg: String, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = pm.javaClass.methods.firstOrNull { it.name == "installExistingPackageAsUser" }
+                    ?: return@runCatching false
+                val params = m.parameterTypes
+                val args = arrayOfNulls<Any>(params.size)
+                var intCount = 0
+                for (i in params.indices) {
+                    args[i] = when {
+                        params[i] == String::class.java && i == 0 -> pkg
+                        params[i] == Int::class.javaPrimitiveType -> {
+                            intCount++
+                            if (intCount == 1) userId else 0
+                        }
+                        params[i] == Boolean::class.javaPrimitiveType -> false
+                        else -> null
+                    }
+                }
+                val ret = m.invoke(pm, *args) as? Int
+                ret == null || ret >= 0
+            }.onFailure {
+                logWarn("installExistingPackageAsUser failed for $pkg u$userId", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun deletePackageAsUser(pkg: String, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = pm.javaClass.methods.firstOrNull { it.name == "deletePackageAsUser" }
+                    ?: return@runCatching false
+                val params = m.parameterTypes
+                val args = arrayOfNulls<Any>(params.size)
+                val intIndices = mutableListOf<Int>()
+                for (i in params.indices) {
+                    when {
+                        params[i] == String::class.java && i == 0 -> args[i] = pkg
+                        params[i] == Int::class.javaPrimitiveType -> intIndices += i
+                        else -> args[i] = null
+                    }
+                }
+                when (intIndices.size) {
+                    1 -> args[intIndices[0]] = userId
+                    2 -> {
+                        args[intIndices[0]] = userId
+                        args[intIndices[1]] = 0
+                    }
+                    else -> {
+                        if (intIndices.isNotEmpty()) args[intIndices[0]] = -1
+                        if (intIndices.size >= 2) args[intIndices[1]] = userId
+                        for (k in 2 until intIndices.size) args[intIndices[k]] = 0
+                    }
+                }
+                m.invoke(pm, *args)
+                true
+            }.onFailure {
+                logWarn("deletePackageAsUser failed for $pkg u$userId", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun getInstalledPackages(flags: Int, userId: Int): List<PackageInfo> {
+        val pm = getIPackageManager() ?: return emptyList()
+        return withClearedIdentity {
+            runCatching {
+                val m = pm.javaClass.methods.firstOrNull {
+                    it.name == "getInstalledPackages" && it.parameterTypes.size == 2
+                } ?: return@runCatching emptyList()
+                val fArg: Any = if (m.parameterTypes[0] == Long::class.javaPrimitiveType) flags.toLong() else flags
+                val slice = m.invoke(pm, fArg, userId) ?: return@runCatching emptyList()
+                val list = when (slice) {
+                    is List<*> -> slice
+                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
+                } ?: return@runCatching emptyList()
+                list.filterIsInstance<PackageInfo>()
+            }.onFailure {
+                logWarn("getInstalledPackages failed for u$userId", it)
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    fun getPackageInfo(pkg: String, flags: Int, userId: Int): PackageInfo? {
+        val pm = getIPackageManager() ?: return null
+        return withClearedIdentity {
+            runCatching {
+                val m = pm.javaClass.methods.firstOrNull {
+                    it.name == "getPackageInfo" && it.parameterTypes.size == 3 &&
+                        it.parameterTypes[0] == String::class.java
+                } ?: return@runCatching null
+                val fArg: Any = if (m.parameterTypes[1] == Long::class.javaPrimitiveType) flags.toLong() else flags
+                m.invoke(pm, pkg, fArg, userId) as? PackageInfo
+            }.getOrNull()
+        }
+    }
+
+    fun getComponentEnabledSetting(comp: ComponentName, userId: Int): Int {
+        val pm = getIPackageManager() ?: return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        return withClearedIdentity {
+            runCatching {
+                val m = pm.javaClass.getMethod(
+                    "getComponentEnabledSetting",
+                    ComponentName::class.java,
+                    Int::class.javaPrimitiveType
+                )
+                (m.invoke(pm, comp, userId) as? Int) ?: PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            }.getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        }
+    }
+
+    fun setComponentEnabledSetting(comp: ComponentName, newState: Int, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m5 = pm.javaClass.methods.firstOrNull {
+                    it.name == "setComponentEnabledSetting" && it.parameterTypes.size == 5
+                }
+                if (m5 != null) {
+                    m5.invoke(pm, comp, newState, PackageManager.DONT_KILL_APP, userId, "android")
+                    return@runCatching true
+                }
+                val m4 = pm.javaClass.methods.firstOrNull {
+                    it.name == "setComponentEnabledSetting" && it.parameterTypes.size == 4
+                } ?: return@runCatching false
+                m4.invoke(pm, comp, newState, PackageManager.DONT_KILL_APP, userId)
+                true
+            }.onFailure {
+                logWarn("setComponentEnabledSetting failed for $comp", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun deleteApplicationCacheFiles(pkg: String, userId: Int): Boolean {
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m3 = pm.javaClass.methods.firstOrNull {
+                    it.name == "deleteApplicationCacheFilesAsUser" && it.parameterTypes.size == 3
+                }
+                if (m3 != null) {
+                    m3.invoke(pm, pkg, userId, null)
+                    return@runCatching true
+                }
+                val m2 = pm.javaClass.methods.firstOrNull {
+                    it.name == "deleteApplicationCacheFiles" && it.parameterTypes.size == 2
+                } ?: return@runCatching false
+                m2.invoke(pm, pkg, null)
+                true
+            }.onFailure {
+                logWarn("deleteApplicationCacheFiles failed for $pkg u$userId", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun addPowerSaveWhitelistApp(pkg: String): Boolean {
+        val idle = getIDeviceIdleController() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val m = idle.javaClass.getMethod("addPowerSaveWhitelistApp", String::class.java)
+                m.invoke(idle, pkg)
+                true
+            }.onFailure {
+                logWarn("addPowerSaveWhitelistApp failed for $pkg", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun launchAppAsUser(context: Context?, pkg: String, userId: Int): Boolean {
+        val ctx = context ?: return false
+        val pm = getIPackageManager() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg)
+                val m = queryIntentActivitiesMethod ?: pm.javaClass.methods
+                    .firstOrNull {
+                        it.name == "queryIntentActivities" &&
+                            it.parameterTypes.size == 4 &&
+                            it.parameterTypes[0] == Intent::class.java
+                    }?.also { queryIntentActivitiesMethod = it }
+                    ?: return@runCatching false
+                val flagsVal: Any = if (m.parameterTypes[2] == Long::class.javaPrimitiveType) {
+                    PackageManager.MATCH_DISABLED_COMPONENTS.toLong()
+                } else {
+                    PackageManager.MATCH_DISABLED_COMPONENTS
+                }
+                val slice = m.invoke(pm, query, null, flagsVal, userId) ?: return@runCatching false
+                val list = when (slice) {
+                    is List<*> -> slice
+                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
+                } ?: return@runCatching false
+                val first = list.filterIsInstance<ResolveInfo>().firstOrNull()?.activityInfo ?: return@runCatching false
+                val launch = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    component = ComponentName(first.packageName, first.name)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+                }
+                val uh = userHandleOf(userId)
+                val startAsUser = ctx.javaClass.methods.firstOrNull {
+                    it.name == "startActivityAsUser" && it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == Intent::class.java
+                }
+                if (startAsUser != null && uh != null) {
+                    startAsUser.invoke(ctx, launch, uh)
+                    true
+                } else if (userId == 0) {
+                    ctx.startActivity(launch)
+                    true
+                } else {
+                    false
+                }
+            }.onFailure {
+                logWarn("launchAppAsUser failed for $pkg u$userId", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    fun strOpToOpCode(opName: String): Int {
+        return runCatching {
+            val m = AppOpsManager::class.java.methods.firstOrNull {
+                it.name == "strOpToOp" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
+            }
+            if (m != null) {
+                (m.invoke(null, "android:${opName.lowercase()}") as? Int)
+                    ?: (m.invoke(null, opName) as? Int)
+                    ?: -1
+            } else -1
+        }.recoverCatching {
+            val m = AppOpsManager::class.java.methods.firstOrNull {
+                it.name == "strDebugOpToOp" && it.parameterTypes.size == 1
+            }
+            (m?.invoke(null, opName) as? Int) ?: -1
+        }.getOrDefault(-1)
+    }
+
+    fun getAppOpMode(opCode: Int, uid: Int, pkg: String): Int {
+        val svc = getIAppOpsService() ?: return AppOpsManager.MODE_DEFAULT
+        return withClearedIdentity {
+            runCatching {
+                val m = svc.javaClass.methods.firstOrNull {
+                    it.name == "checkOperation" && it.parameterTypes.size == 3
+                } ?: return@runCatching AppOpsManager.MODE_DEFAULT
+                (m.invoke(svc, opCode, uid, pkg) as? Int) ?: AppOpsManager.MODE_DEFAULT
+            }.getOrDefault(AppOpsManager.MODE_DEFAULT)
+        }
+    }
+
+    fun setAppOpMode(opCode: Int, uid: Int, pkg: String, mode: Int): Boolean {
+        val svc = getIAppOpsService() ?: return false
+        return withClearedIdentity {
+            runCatching {
+                var ok = false
+                svc.javaClass.methods.firstOrNull {
+                    it.name == "setMode" && it.parameterTypes.size == 4
+                }?.let { m ->
+                    m.invoke(svc, opCode, uid, pkg, mode)
+                    ok = true
+                }
+                svc.javaClass.methods.firstOrNull {
+                    it.name == "setUidMode" && it.parameterTypes.size == 3
+                }?.let { m ->
+                    runCatching { m.invoke(svc, opCode, uid, mode) }
+                    ok = true
+                }
+                ok
+            }.onFailure {
+                logWarn("setAppOpMode failed op=$opCode uid=$uid pkg=$pkg mode=$mode", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun queryRecentUsageStats(daysBack: Int = 7): List<UsageStats> {
+        val usm = getIUsageStatsManager() ?: return emptyList()
+        return withClearedIdentity {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val begin = now - daysBack * 86_400_000L
+                val m = usm.javaClass.methods.firstOrNull {
+                    it.name == "queryUsageStats" && it.parameterTypes.size == 4
+                } ?: return@runCatching emptyList()
+                val slice = m.invoke(usm, UsageStatsManager.INTERVAL_DAILY, begin, now, "android")
+                    ?: return@runCatching emptyList()
+                val list = when (slice) {
+                    is List<*> -> slice
+                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
+                } ?: return@runCatching emptyList()
+                list.filterIsInstance<UsageStats>()
+            }.onFailure {
+                logWarn("queryRecentUsageStats failed", it)
+            }.getOrDefault(emptyList())
         }
     }
 
@@ -405,6 +907,13 @@ class SystemBridge(
         }.getOrNull() ?: return null
         val userId = (readField(task, "mUserId") as? Int) ?: 0
         return UserPkg(userId, pkg)
+    }
+
+    private fun userHandleOf(userId: Int): UserHandle? {
+        return runCatching {
+            val m = UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType)
+            m.invoke(null, userId) as? UserHandle
+        }.getOrNull()
     }
 
     fun readField(instance: Any, fieldName: String): Any? {

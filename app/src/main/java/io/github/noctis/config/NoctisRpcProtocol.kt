@@ -1,0 +1,102 @@
+package io.github.noctis.config
+
+import io.github.noctis.model.PolicyEngine
+
+/**
+ * Shared Pure-LSP IPC protocol constants and pure helpers used by both
+ * system_server (SystemServerIpc) and app client (SystemRpcClient).
+ */
+object NoctisRpcProtocol {
+
+    const val SETTINGS_URI = "content://settings"
+    const val METHOD_NOCTIS_RPC = "NOCTIS_RPC"
+
+    // Bundle keys
+    const val KEY_OK = "ok"
+    const val KEY_ERROR = "error"
+    const val KEY_JSON = "json"
+    const val KEY_COUNT = "count"
+    const val KEY_ACTIVE = "active"
+    const val KEY_FRAMEWORK_NAME = "fw_name"
+    const val KEY_FRAMEWORK_VERSION = "fw_ver"
+    const val KEY_API_VERSION = "api_ver"
+    const val KEY_SDK_INT = "sdk_int"
+    const val KEY_PID = "pid"
+    const val KEY_SYSTEM_READY = "sys_ready"
+    const val KEY_PKG = "pkg"
+    const val KEY_USER_ID = "uid"
+    const val KEY_METHOD = "method"
+    const val KEY_TARGETS = "targets"
+    const val KEY_USER_IDS = "user_ids"
+    const val KEY_PIDS = "pids"
+    const val KEY_PROCESS_NAME = "proc_name"
+    const val KEY_COMPONENT = "component"
+    const val KEY_ENABLED = "enabled"
+    const val KEY_OP_NAME = "op_name"
+    const val KEY_MODE = "mode"
+    const val KEY_NAME = "name"
+    const val KEY_TOKEN = "token"
+
+    // RPC commands
+    const val CMD_PING = "ping"
+    const val CMD_GET_STATUS = "get_status"
+    const val CMD_GET_CONFIG = "get_config"
+    const val CMD_SAVE_CONFIG = "save_config"
+    const val CMD_LIST_USERS = "list_users"
+    const val CMD_CREATE_CLONE_USER = "create_clone_user"
+    const val CMD_CLONE_APP = "clone_app"
+    const val CMD_REMOVE_CLONED_APP = "remove_cloned_app"
+    const val CMD_LIST_APPS = "list_apps"
+    const val CMD_QUERY_DISABLED = "query_disabled"
+    const val CMD_FREEZE_SINGLE = "freeze_single"
+    const val CMD_UNFREEZE_SINGLE = "unfreeze_single"
+    const val CMD_FREEZE_ACTIVE = "freeze_active"
+    const val CMD_UNFREEZE_ALL = "unfreeze_all"
+    const val CMD_UNFREEZE_AND_LAUNCH = "unfreeze_and_launch"
+    const val CMD_FORCE_STOP = "force_stop"
+    const val CMD_FORCE_STOP_ALL = "force_stop_all"
+    const val CMD_ONE_KEY_BOOST = "one_key_boost"
+    const val CMD_READ_OVERVIEW = "read_overview"
+    const val CMD_PROCESS_SNAPSHOT = "process_snapshot"
+    const val CMD_EXACT_MEM = "exact_mem"
+    const val CMD_KILL_PROCESS = "kill_process"
+    const val CMD_STOP_SERVICE = "stop_service"
+    const val CMD_LIST_COMPONENTS = "list_components"
+    const val CMD_SET_COMPONENT = "set_component"
+    const val CMD_RESTORE_COMPONENTS = "restore_components"
+    const val CMD_GET_APP_OPS = "get_app_ops"
+    const val CMD_SET_APP_OP = "set_app_op"
+    const val CMD_QUERY_OP_MATRIX = "query_op_matrix"
+    const val CMD_RECENT_USAGE = "recent_usage"
+    const val CMD_APPLY_STANDBY = "apply_standby"
+    const val CMD_WHITELIST_BATTERY = "whitelist_battery"
+    const val CMD_CLEAR_CACHE = "clear_cache"
+    const val CMD_UNLOCK_APPLOCK = "unlock_applock"
+    const val CMD_ALLOW_LAUNCH_OTHER = "allow_launch_other"
+    const val CMD_SCAN_LEGACY_CONFIG = "scan_legacy_config"
+
+    data class ExtractedCall(val cmd: String, val extrasIndex: Int)
+
+    /**
+     * Extracts (cmd, extrasIndex) from ContentProvider$Transport.call / ContentProvider.call args
+     * regardless of Android 12-17 parameter-list shifts (zero allocation on hot path).
+     */
+    fun extractRpcCall(args: List<Any?>): ExtractedCall? {
+        for (i in args.indices) {
+            if (args[i] == METHOD_NOCTIS_RPC) {
+                val cmd = args.getOrNull(i + 1) as? String ?: return null
+                return ExtractedCall(cmd = cmd, extrasIndex = i + 2)
+            }
+        }
+        return null
+    }
+
+    /**
+     * Strict caller gate: ONLY allows io.github.noctis (or system/root internal calls).
+     */
+    fun isAuthorizedCaller(callingUid: Int, packagesForUid: Array<String>): Boolean {
+        if (callingUid == 0 || callingUid == 1000) return true
+        if (callingUid < 10000) return false
+        return PolicyEngine.SELF_PACKAGE in packagesForUid
+    }
+}

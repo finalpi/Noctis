@@ -74,7 +74,7 @@ fun RecentAppsScreen(
         if (state.recentUsage.isEmpty()) {
             item {
                 Text(
-                    "暂无最近使用记录（请确保已授予 Root 权限，点击右上角刷新）。",
+                    "暂无最近使用记录（请确认已在 LSPosed 启用 Noctis 并重启手机，或点击右上角刷新）。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

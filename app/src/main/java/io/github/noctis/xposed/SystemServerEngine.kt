@@ -114,6 +114,30 @@ class SystemServerEngine(
         registerHook = ::registerHook
     )
 
+    private val systemIpc = SystemServerIpc(
+        xposed = xposed,
+        classLoader = classLoader,
+        bridge = bridge,
+        statusWriter = statusWriter,
+        configProvider = { config },
+        configUpdater = { newCfg, source ->
+            config = newCfg
+            statusWriter.setConfigSource(source)
+            statusWriter.recordEvent(
+                RuntimeStatusWriter.EVENT_SYSTEM,
+                "config",
+                "Updated ($source): freeze=${newCfg.smartFreezePkgs.size}, bg=${newCfg.bgRestrictPkgs.size}"
+            )
+        },
+        amsProvider = { amsInstance },
+        atmsProvider = { atmsInstance },
+        contextProvider = { systemContext },
+        mediaFocusProvider = { mediaFocusControl },
+        onUnlockToken = ::applyUnlockToken,
+        onLaunchAllowToken = ::applyLaunchAllowToken,
+        registerHook = ::registerHook
+    )
+
     private val profileExecutor = ProfileExecutor(
         configProvider = { config },
         handlerProvider = { workerHandler },
@@ -153,6 +177,7 @@ class SystemServerEngine(
             restoredState["ams"]?.let { onSystemReady(it) }
         }
         installCoreHooks()
+        systemIpc.installTransportHook()
         privacyHooks.installAll()
         extensionHooks.installAll()
         // If loaded via hot-reload after boot (AMS.systemReady already finished), bootstrap immediately
@@ -165,6 +190,7 @@ class SystemServerEngine(
     }
 
     fun onSettingsProviderReady(settingsClassLoader: ClassLoader) {
+        systemIpc.installSettingsProviderFallback(settingsClassLoader)
         privacyHooks.installSettingsProviderHooks(settingsClassLoader)
     }
 
@@ -190,16 +216,14 @@ class SystemServerEngine(
     }
 
     private fun loadInitialConfig() {
-        var loaded = false
+        var remoteCfg: NoctisConfig? = null
         runCatching {
             val prefs = xposed.getRemotePreferences(ConfigCodec.PREF_GROUP)
             remotePrefs = prefs
             prefs.registerOnSharedPreferenceChangeListener(prefListener)
             val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
             if (!raw.isNullOrBlank()) {
-                config = ConfigCodec.decodeConfig(raw)
-                statusWriter.setConfigSource("remote_prefs")
-                loaded = true
+                remoteCfg = ConfigCodec.decodeConfig(raw)
             }
             applyUnlockToken(prefs.getString(ConfigCodec.KEY_APPLOCK_UNLOCK, null))
             applyLaunchAllowToken(prefs.getString(ConfigCodec.KEY_LAUNCH_OTHER_ALLOW, null))
@@ -207,17 +231,29 @@ class SystemServerEngine(
             xposed.log(Log.WARN, TAG, "RemotePreferences unavailable at boot, checking fallback file", it)
         }
 
-        if (!loaded) {
-            runCatching {
-                val file = File(ConfigCodec.SYSTEM_CONFIG_PATH)
-                if (file.isFile && file.canRead()) {
-                    config = ConfigCodec.decodeConfig(file.readText(Charsets.UTF_8))
-                    statusWriter.setConfigSource("system_file")
-                    loaded = true
-                }
+        var fileCfg: NoctisConfig? = null
+        runCatching {
+            val file = File(ConfigCodec.SYSTEM_CONFIG_PATH)
+            if (file.isFile && file.canRead()) {
+                fileCfg = ConfigCodec.decodeConfig(file.readText(Charsets.UTF_8))
             }
         }
-        if (!loaded) statusWriter.setConfigSource("defaults")
+
+        val fCfg = fileCfg
+        val rCfg = remoteCfg
+        val chosen = when {
+            fCfg != null && rCfg != null ->
+                if (fCfg.updatedAtMs >= rCfg.updatedAtMs) fCfg to "system_file" else rCfg to "remote_prefs"
+            fCfg != null -> fCfg to "system_file"
+            rCfg != null -> rCfg to "remote_prefs"
+            else -> null
+        }
+        if (chosen != null) {
+            config = chosen.first
+            statusWriter.setConfigSource(chosen.second)
+        } else {
+            statusWriter.setConfigSource("defaults")
+        }
     }
 
     private fun reloadFromRemotePrefs(prefs: SharedPreferences, reason: String) {

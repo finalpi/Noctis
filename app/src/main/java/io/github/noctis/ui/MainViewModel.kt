@@ -24,6 +24,7 @@ import io.github.noctis.root.AndroidUserRecord
 import io.github.noctis.root.AppComponentItem
 import io.github.noctis.root.AppOpEntry
 import io.github.noctis.root.BoostResult
+import io.github.noctis.root.ComponentType
 import io.github.noctis.root.ExactProcessMem
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.root.RecentUsageItem
@@ -35,6 +36,8 @@ import io.github.noctis.root.RunningAppGroup
 import io.github.noctis.root.RunningServiceEntry
 import io.github.noctis.root.SystemOverviewStats
 import io.github.noctis.service.ShortcutHelper
+import io.github.noctis.service.SystemIpcPingInfo
+import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.service.XposedConnectionState
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +52,8 @@ import java.security.SecureRandom
 data class MainUiState(
     val loading: Boolean = true,
     val busy: Boolean = false,
+    val lspEngineActive: Boolean = false,
+    val ipcPing: SystemIpcPingInfo = SystemIpcPingInfo(),
     val rootAvailable: Boolean = false,
     val xposedState: XposedConnectionState = XposedConnectionState(),
     val runtimeStatus: RuntimeStatus? = null,
@@ -75,7 +80,9 @@ data class MainUiState(
     val loadingOpMatrix: Boolean = false,
     val legacyImportPreview: LegacyImportResult? = null,
     val message: String? = null
-)
+) {
+    val hasBackend: Boolean get() = lspEngineActive || rootAvailable
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -112,14 +119,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val root = RootShell.isRootAvailable()
+                    // Pure-LSP first: if system_server IPC is active, never spawn su (zero Root!).
+                    val ping = SystemRpcClient.ping(ctx)
+                    val lsp = ping.active
+                    val root = if (lsp) false else RootShell.isRootAvailable()
                     val cfg = repo.load(rootFallback = root)
-                    val apps = RootAppController.loadManagedApps(ctx, root)
-                    val status = if (root) RootAppController.readSystemRuntimeStatus() else null
-                    val users = if (root) RootAdvancedController.listAndroidUsersDetailed() else listOf(AndroidUserRecord(0, "主空间", true))
-                    val procSnap = if (root) RootProcessController.loadProcessSnapshot(apps) else null
+                    val apps = if (lsp) {
+                        SystemRpcClient.loadManagedApps(ctx) ?: RootAppController.loadManagedApps(ctx, false)
+                    } else {
+                        RootAppController.loadManagedApps(ctx, root)
+                    }
+                    val status = if (lsp) {
+                        SystemRpcClient.getRuntimeStatus(ctx)
+                    } else if (root) {
+                        RootAppController.readSystemRuntimeStatus()
+                    } else null
+                    val users = if (lsp) {
+                        SystemRpcClient.listUsers(ctx) ?: listOf(AndroidUserRecord(0, "主空间", true))
+                    } else if (root) {
+                        RootAdvancedController.listAndroidUsersDetailed()
+                    } else listOf(AndroidUserRecord(0, "主空间", true))
+                    val procSnap = if (lsp) {
+                        SystemRpcClient.loadProcessSnapshot(ctx, apps)
+                    } else if (root) {
+                        RootProcessController.loadProcessSnapshot(apps)
+                    } else null
                     val overview = procSnap?.overview ?: SystemOverviewStats()
                     LoadedBundle(
+                        lsp = lsp,
+                        ping = ping,
                         root = root,
                         cfg = cfg,
                         apps = apps,
@@ -135,6 +163,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         loading = false,
+                        lspEngineActive = loaded.lsp,
+                        ipcPing = loaded.ping,
                         rootAvailable = loaded.root,
                         config = loaded.cfg,
                         apps = loaded.apps,
@@ -159,6 +189,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private data class LoadedBundle(
+        val lsp: Boolean,
+        val ping: SystemIpcPingInfo,
         val root: Boolean,
         val cfg: NoctisConfig,
         val apps: List<ManagedAppInfo>,
@@ -169,12 +201,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cachedApps: List<RunningAppGroup>
     )
 
-    // --- Process Management ---
+    // --- Process Management (Pure-LSP Binder IPC first, Root fallback) ---
     fun refreshHomeOverviewOnly() {
-        if (!_uiState.value.rootAvailable) return
+        val st = _uiState.value
+        if (!st.hasBackend) return
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             val overview = withContext(Dispatchers.IO) {
-                runCatching { RootProcessController.readSystemOverview() }.getOrNull()
+                runCatching {
+                    if (st.lspEngineActive) {
+                        SystemRpcClient.readSystemOverview(ctx)
+                    } else {
+                        RootProcessController.readSystemOverview()
+                    }
+                }.getOrNull()
             } ?: return@launch
             _uiState.update {
                 it.copy(
@@ -187,11 +227,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshProcessSnapshot(showLoading: Boolean = true) {
-        if (!_uiState.value.rootAvailable) return
+        val st = _uiState.value
+        if (!st.hasBackend) return
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             if (showLoading) _uiState.update { it.copy(loadingProcesses = true) }
             val snap = withContext(Dispatchers.IO) {
-                runCatching { RootProcessController.loadProcessSnapshot(_uiState.value.apps) }.getOrNull()
+                runCatching {
+                    if (st.lspEngineActive) {
+                        SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps)
+                    } else {
+                        RootProcessController.loadProcessSnapshot(_uiState.value.apps)
+                    }
+                }.getOrNull()
             }
             if (snap != null) {
                 _uiState.update {
@@ -211,8 +259,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pollLiveProcessCpu() {
-        if (!_uiState.value.rootAvailable) return
         val st = _uiState.value
+        if (!st.hasBackend) return
+        val ctx = getApplication<Application>()
+        if (st.lspEngineActive) {
+            // Binder IPC snapshot takes ~15ms and updates CPU %, RAM, Swap, running/cached processes & services in one shot
+            viewModelScope.launch {
+                val snap = withContext(Dispatchers.IO) {
+                    runCatching { SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps) }.getOrNull()
+                } ?: return@launch
+                _uiState.update { cur ->
+                    cur.copy(
+                        systemOverview = snap.overview,
+                        memAvailMb = snap.overview.memAvailMb,
+                        memTotalMb = snap.overview.memTotalMb,
+                        runningApps = snap.runningApps,
+                        cachedApps = snap.cachedApps
+                    )
+                }
+            }
+            return
+        }
         val pids = (st.runningApps + st.cachedApps).flatMap { g -> g.processes.map { it.pid } }
         if (pids.isEmpty()) return
         viewModelScope.launch {
@@ -243,10 +310,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectRunningApp(group: RunningAppGroup) {
         _uiState.update { it.copy(selectedRunningAppKey = group.userPkg, exactDetailMem = emptyMap()) }
         val pids = group.processes.map { it.pid }
-        if (_uiState.value.rootAvailable && pids.isNotEmpty()) {
+        val st = _uiState.value
+        if (st.hasBackend && pids.isNotEmpty()) {
+            val ctx = getApplication<Application>()
             viewModelScope.launch {
                 val exact = withContext(Dispatchers.IO) {
-                    runCatching { RootProcessController.readExactProcessMemory(pids) }.getOrDefault(emptyMap())
+                    runCatching {
+                        if (st.lspEngineActive) {
+                            SystemRpcClient.readExactMemoryForPids(ctx, pids) ?: emptyMap()
+                        } else {
+                            RootProcessController.readExactProcessMemory(pids)
+                        }
+                    }.getOrDefault(emptyMap())
                 }
                 _uiState.update { it.copy(exactDetailMem = exact) }
             }
@@ -254,59 +329,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun killSingleProcess(pid: Int, procName: String) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) { RootProcessController.killSingleProcess(pid) }
-            if (res.isSuccess) {
+            val (ok, errMsg) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val res = SystemRpcClient.killSingleProcess(ctx, pid, procName) == true
+                    res to if (res) "" else "系统拒绝终止或进程已退出"
+                } else {
+                    val res = RootProcessController.killSingleProcess(pid)
+                    res.isSuccess to res.stderr.ifBlank { res.stdout }
+                }
+            }
+            if (ok) {
                 _uiState.update { it.copy(message = "已终止进程 $procName (PID $pid)") }
                 refreshProcessSnapshot(showLoading = false)
             } else {
-                _uiState.update { it.copy(message = "终止失败: ${res.stderr.ifBlank { res.stdout }}") }
+                _uiState.update { it.copy(message = "终止失败: $errMsg") }
             }
         }
     }
 
     fun stopSingleService(svc: RunningServiceEntry) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) {
-                RootProcessController.stopSingleService(svc.userId, svc.packageName, svc.className)
+            val (ok, errMsg) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val res = SystemRpcClient.stopSingleService(ctx, svc) == true
+                    res to if (res) "" else "服务可能已停止或被系统绑定"
+                } else {
+                    val res = RootProcessController.stopSingleService(svc.userId, svc.packageName, svc.className)
+                    res.isSuccess to res.stderr.ifBlank { res.stdout }
+                }
             }
-            if (res.isSuccess) {
+            if (ok) {
                 _uiState.update { it.copy(message = "已请求停止服务 ${svc.className.substringAfterLast('.')}") }
                 refreshProcessSnapshot(showLoading = false)
             } else {
-                _uiState.update { it.copy(message = "停止服务失败: ${res.stderr.ifBlank { res.stdout }}") }
+                _uiState.update { it.copy(message = "停止服务失败: $errMsg") }
             }
         }
     }
 
     fun forceStopRunningApp(userPkg: UserPkg, label: String, onDone: (() -> Unit)? = null) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
-            val res = withContext(Dispatchers.IO) { RootAppController.forceStop(userPkg) }
-            val snap = withContext(Dispatchers.IO) {
-                runCatching { RootProcessController.loadProcessSnapshot(_uiState.value.apps) }.getOrNull()
+            val (ok, errMsg, snap) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val stopped = SystemRpcClient.forceStop(ctx, userPkg) == true
+                    val nextSnap = runCatching { SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps) }.getOrNull()
+                    Triple(stopped, if (stopped) "" else "系统服务返回失败", nextSnap)
+                } else {
+                    val res = RootAppController.forceStop(userPkg)
+                    val nextSnap = runCatching { RootProcessController.loadProcessSnapshot(_uiState.value.apps) }.getOrNull()
+                    Triple(res.isSuccess, res.stderr, nextSnap)
+                }
             }
-            _uiState.update { st ->
-                st.copy(
+            _uiState.update { cur ->
+                cur.copy(
                     busy = false,
-                    systemOverview = snap?.overview ?: st.systemOverview,
-                    memAvailMb = snap?.overview?.memAvailMb ?: st.memAvailMb,
-                    memTotalMb = snap?.overview?.memTotalMb ?: st.memTotalMb,
-                    runningApps = snap?.runningApps ?: st.runningApps,
-                    cachedApps = snap?.cachedApps ?: st.cachedApps,
-                    message = if (res.isSuccess) "已强行停止 $label" else "强停失败: ${res.stderr}"
+                    systemOverview = snap?.overview ?: cur.systemOverview,
+                    memAvailMb = snap?.overview?.memAvailMb ?: cur.memAvailMb,
+                    memTotalMb = snap?.overview?.memTotalMb ?: cur.memTotalMb,
+                    runningApps = snap?.runningApps ?: cur.runningApps,
+                    cachedApps = snap?.cachedApps ?: cur.cachedApps,
+                    message = if (ok) "已强行停止 $label" else "强停失败: $errMsg"
                 )
             }
             onDone?.invoke()
@@ -314,12 +416,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshRuntimeStatusOnly() {
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             XposedBridgeClient.refresh()
-            val status = withContext(Dispatchers.IO) {
-                if (_uiState.value.rootAvailable) RootAppController.readSystemRuntimeStatus() else null
+            val (ping, status) = withContext(Dispatchers.IO) {
+                val p = SystemRpcClient.ping(ctx)
+                val s = if (p.active) {
+                    SystemRpcClient.getRuntimeStatus(ctx)
+                } else if (_uiState.value.rootAvailable) {
+                    RootAppController.readSystemRuntimeStatus()
+                } else null
+                p to s
             }
-            _uiState.update { it.copy(runtimeStatus = status, message = "内核状态已刷新") }
+            _uiState.update {
+                it.copy(
+                    lspEngineActive = ping.active,
+                    ipcPing = ping,
+                    runtimeStatus = status,
+                    message = if (ping.active) "纯 LSP 内核状态已通过系统 IPC 刷新" else "内核状态已刷新"
+                )
+            }
         }
     }
 
@@ -373,7 +489,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleSmartFreeze(target: UserPkg) = togglePkgRule(PkgSetRuleKind.SMART_FREEZE, target)
 
-    // --- Sensor Off (3-mode + Android 16 sensorservice) ---
+    // --- Sensor Off (3-mode: live LSP AppOps/SensorService hook + optional Root sensorservice) ---
     fun setSensorOffMode(target: UserPkg, mode: SensorOffMode) {
         updateConfig { cfg ->
             val next = cfg.sensorOffModes.toMutableMap()
@@ -407,36 +523,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- One-key Boost ---
     fun runOneKeyBoost() {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限才能执行一键加速") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             val res = withContext(Dispatchers.IO) {
-                RootAdvancedController.performOneKeyBoost(_uiState.value.apps, _uiState.value.config)
+                if (st.lspEngineActive) {
+                    SystemRpcClient.performOneKeyBoost(ctx)
+                } else {
+                    RootAdvancedController.performOneKeyBoost(_uiState.value.apps, _uiState.value.config)
+                }
             }
             refreshAppsQuietly()
             refreshProcessSnapshot(showLoading = false)
-            _uiState.update {
-                it.copy(
-                    busy = false,
-                    boostResult = res,
-                    memAvailMb = res.availAfterMb,
-                    memTotalMb = res.totalMb
-                )
+            _uiState.update { cur ->
+                if (res != null) {
+                    cur.copy(
+                        busy = false,
+                        boostResult = res,
+                        memAvailMb = res.availAfterMb,
+                        memTotalMb = res.totalMb
+                    )
+                } else {
+                    cur.copy(busy = false, message = "一键加速调用失败")
+                }
             }
         }
     }
 
     // --- Recent Usage ---
     fun loadRecentUsage() {
+        val st = _uiState.value
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(loadingRecentUsage = true) }
             val list = withContext(Dispatchers.IO) {
-                if (_uiState.value.rootAvailable) {
-                    RootAdvancedController.loadRecentUsageStats(getApplication())
-                } else emptyList()
+                when {
+                    st.lspEngineActive -> SystemRpcClient.loadRecentUsageStats(ctx) ?: emptyList()
+                    st.rootAvailable -> RootAdvancedController.loadRecentUsageStats(ctx)
+                    else -> emptyList()
+                }
             }
             _uiState.update { it.copy(loadingRecentUsage = false, recentUsage = list) }
         }
@@ -444,56 +574,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- App Detail (Components & AppOps) ---
     fun selectAppForDetail(app: ManagedAppInfo) {
+        val st = _uiState.value
+        val ctx = getApplication<Application>()
         _uiState.update {
             it.copy(selectedApp = app, loadingDetail = true, selectedAppComponents = emptyList(), selectedAppOps = emptyList())
         }
         viewModelScope.launch {
             val (comps, ops) = withContext(Dispatchers.IO) {
-                val c = RootAdvancedController.loadAppComponents(getApplication(), app.userPkg.packageName, app.userPkg.userId)
-                val o = if (_uiState.value.rootAvailable) RootAdvancedController.loadAppOps(app.userPkg) else emptyList()
-                c to o
+                if (st.lspEngineActive) {
+                    val c = SystemRpcClient.loadAppComponents(ctx, app.userPkg)
+                        ?: RootAdvancedController.loadAppComponents(ctx, app.userPkg.packageName, app.userPkg.userId)
+                    val o = SystemRpcClient.loadAppOps(ctx, app.userPkg) ?: emptyList()
+                    c to o
+                } else {
+                    val c = RootAdvancedController.loadAppComponents(ctx, app.userPkg.packageName, app.userPkg.userId)
+                    val o = if (st.rootAvailable) RootAdvancedController.loadAppOps(app.userPkg) else emptyList()
+                    c to o
+                }
             }
             _uiState.update { it.copy(loadingDetail = false, selectedAppComponents = comps, selectedAppOps = ops) }
         }
     }
 
     fun toggleAppComponent(item: AppComponentItem, userId: Int) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限才能修改组件状态") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             val next = !item.enabled
-            val res = withContext(Dispatchers.IO) {
-                RootAdvancedController.setComponentEnabled(userId, item.packageName, item.className, next)
+            val (ok, errMsg) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val r = SystemRpcClient.setComponentEnabled(ctx, UserPkg(userId, item.packageName), item.className, next) == true
+                    r to if (r) "" else "系统服务返回失败"
+                } else {
+                    val res = RootAdvancedController.setComponentEnabled(userId, item.packageName, item.className, next)
+                    res.isSuccess to res.stderr.ifBlank { res.stdout }
+                }
             }
-            if (res.isSuccess) {
-                _uiState.update { st ->
-                    st.copy(
-                        selectedAppComponents = st.selectedAppComponents.map {
+            if (ok) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        selectedAppComponents = cur.selectedAppComponents.map {
                             if (it.className == item.className) it.copy(enabled = next) else it
                         },
                         message = "${if (next) "已启用" else "已禁用"} ${item.className.substringAfterLast('.')}"
                     )
                 }
             } else {
-                _uiState.update { it.copy(message = "修改失败: ${res.stderr.ifBlank { res.stdout }}") }
+                _uiState.update { it.copy(message = "修改失败: $errMsg") }
             }
         }
     }
 
     fun restoreDisabledComponents(app: ManagedAppInfo) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
-            val count = withContext(Dispatchers.IO) {
-                RootAdvancedController.restoreAllDisabledComponents(getApplication(), app.userPkg)
-            }
-            val comps = withContext(Dispatchers.IO) {
-                RootAdvancedController.loadAppComponents(getApplication(), app.userPkg.packageName, app.userPkg.userId)
+            val (count, comps) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val currentComps = _uiState.value.selectedAppComponents.ifEmpty {
+                        SystemRpcClient.loadAppComponents(ctx, app.userPkg).orEmpty()
+                    }
+                    val disabledNames = currentComps.filterNot { it.enabled }.map { it.className }
+                    val c = if (disabledNames.isNotEmpty()) {
+                        SystemRpcClient.restoreDisabledComponents(ctx, app.userPkg, disabledNames) ?: 0
+                    } else 0
+                    val refreshed = SystemRpcClient.loadAppComponents(ctx, app.userPkg) ?: currentComps
+                    c to refreshed
+                } else {
+                    val c = RootAdvancedController.restoreAllDisabledComponents(ctx, app.userPkg)
+                    val refreshed = RootAdvancedController.loadAppComponents(ctx, app.userPkg.packageName, app.userPkg.userId)
+                    c to refreshed
+                }
             }
             _uiState.update {
                 it.copy(
@@ -506,52 +666,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAppOpMode(target: UserPkg, opName: String, mode: String) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限才能修改 AppOps") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
-            val res = withContext(Dispatchers.IO) { RootAdvancedController.setAppOpMode(target, opName, mode) }
-            if (res.isSuccess) {
-                _uiState.update { st ->
-                    st.copy(
-                        selectedAppOps = st.selectedAppOps.map {
+            val (ok, errMsg) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    val r = SystemRpcClient.setAppOpMode(ctx, target, opName, mode) == true
+                    r to if (r) "" else "系统服务返回失败"
+                } else {
+                    val res = RootAdvancedController.setAppOpMode(target, opName, mode)
+                    res.isSuccess to res.stderr
+                }
+            }
+            if (ok) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        selectedAppOps = cur.selectedAppOps.map {
                             if (it.opName == opName) it.copy(mode = mode) else it
                         },
-                        opMatrixModes = if (st.selectedMatrixOp == opName && target.userId == 0) {
-                            st.opMatrixModes + (target.packageName to mode)
-                        } else st.opMatrixModes,
+                        opMatrixModes = if (cur.selectedMatrixOp == opName && target.userId == 0) {
+                            cur.opMatrixModes + (target.packageName to mode)
+                        } else cur.opMatrixModes,
                         message = "$opName -> $mode"
                     )
                 }
             } else {
-                _uiState.update { it.copy(message = "设置失败: ${res.stderr}") }
+                _uiState.update { it.copy(message = "设置失败: $errMsg") }
             }
         }
     }
 
     fun loadAppOpMatrix(opName: String) {
+        val st = _uiState.value
+        val ctx = getApplication<Application>()
         _uiState.update { it.copy(selectedMatrixOp = opName, loadingOpMatrix = true) }
         viewModelScope.launch {
             val map = withContext(Dispatchers.IO) {
-                if (_uiState.value.rootAvailable) RootAdvancedController.loadAppOpAcrossApps(opName, 0) else emptyMap()
+                when {
+                    st.lspEngineActive -> {
+                        val candidatePkgs = _uiState.value.apps
+                            .filter { it.userPkg.userId == 0 }
+                            .map { it.userPkg.packageName }
+                        SystemRpcClient.queryOpMatrix(ctx, opName, candidatePkgs) ?: emptyMap()
+                    }
+                    st.rootAvailable -> RootAdvancedController.loadAppOpAcrossApps(opName, 0)
+                    else -> emptyMap()
+                }
             }
             _uiState.update { it.copy(loadingOpMatrix = false, opMatrixModes = map) }
         }
     }
 
     fun batchSetAppOp(targets: List<UserPkg>, opName: String, mode: String) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
-            val count = withContext(Dispatchers.IO) {
-                RootAdvancedController.batchSetAppOpMode(targets, opName, mode)
-            }
-            val refreshed = withContext(Dispatchers.IO) {
-                RootAdvancedController.loadAppOpAcrossApps(opName, 0)
+            val (count, refreshed) = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    var okCount = 0
+                    for (t in targets) {
+                        if (SystemRpcClient.setAppOpMode(ctx, t, opName, mode) == true) okCount++
+                    }
+                    val candidatePkgs = _uiState.value.apps
+                        .filter { it.userPkg.userId == 0 }
+                        .map { it.userPkg.packageName }
+                    val map = SystemRpcClient.queryOpMatrix(ctx, opName, candidatePkgs) ?: emptyMap()
+                    okCount to map
+                } else {
+                    val c = RootAdvancedController.batchSetAppOpMode(targets, opName, mode)
+                    val map = RootAdvancedController.loadAppOpAcrossApps(opName, 0)
+                    c to map
+                }
             }
             _uiState.update {
                 it.copy(
@@ -564,10 +758,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAppCache(app: ManagedAppInfo) {
-        runRootAction("正在清理 ${app.label} 缓存...") {
-            val res = RootAdvancedController.clearAppCache(app.userPkg)
-            if (res.isSuccess) "已清理 ${app.label} 缓存" else "清理失败: ${res.stderr}"
-        }
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在清理 ${app.label} 缓存...",
+            lspAction = {
+                val ok = SystemRpcClient.clearAppCache(ctx, app.userPkg) == true
+                if (ok) "已清理 ${app.label} 缓存" else "清理 ${app.label} 缓存失败"
+            },
+            rootAction = {
+                val res = RootAdvancedController.clearAppCache(app.userPkg)
+                if (res.isSuccess) "已清理 ${app.label} 缓存" else "清理失败: ${res.stderr}"
+            }
+        )
     }
 
     // --- Privacy Cheat ---
@@ -635,11 +837,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Trampoline ---
     fun loadActivitiesForPicker(packageName: String, userId: Int = 0, onResult: (List<String>) -> Unit) {
+        val st = _uiState.value
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             val acts = withContext(Dispatchers.IO) {
-                RootAdvancedController.loadAppComponents(getApplication(), packageName, userId)
-                    .filter { it.type == io.github.noctis.root.ComponentType.ACTIVITY }
-                    .map { it.className }
+                val comps = if (st.lspEngineActive) {
+                    SystemRpcClient.loadAppComponents(ctx, UserPkg(userId, packageName))
+                        ?: RootAdvancedController.loadAppComponents(ctx, packageName, userId)
+                } else {
+                    RootAdvancedController.loadAppComponents(ctx, packageName, userId)
+                }
+                comps.filter { it.type == ComponentType.ACTIVITY }.map { it.className }
             }
             onResult(acts)
         }
@@ -696,11 +904,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Smart Standby ---
     fun applySmartStandbyNow() {
-        runRootAction("正在应用乖巧模式...") {
-            val cfg = _uiState.value.config
-            val count = RootAdvancedController.applySmartStandbyNow(cfg.smartStandbyPkgs, cfg)
-            "已将 $count 个应用置为乖巧闲置"
-        }
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在应用乖巧模式...",
+            lspAction = {
+                val cfg = _uiState.value.config
+                val count = SystemRpcClient.applySmartStandbyNow(ctx, cfg.smartStandbyPkgs) ?: 0
+                "已将 $count 个应用置为乖巧闲置"
+            },
+            rootAction = {
+                val cfg = _uiState.value.config
+                val count = RootAdvancedController.applySmartStandbyNow(cfg.smartStandbyPkgs, cfg)
+                "已将 $count 个应用置为乖巧闲置"
+            }
+        )
     }
 
     // --- WakeLock Blocker ---
@@ -735,85 +952,199 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Dual Apps ---
     fun createCloneUser() {
-        runRootAction("正在创建双开空间...") {
-            val res = RootAdvancedController.createCloneUser("NoctisDual")
-            if (res.isSuccess) "双开空间已创建：${res.stdout}" else "创建失败：${res.stderr.ifBlank { res.stdout }}"
-        }
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在创建双开空间...",
+            lspAction = {
+                val res = SystemRpcClient.createCloneUser(ctx, "NoctisDual")
+                if (res != null && res.first) "双开空间已创建：${res.second}" else "创建失败：${res?.second ?: "系统未响应"}"
+            },
+            rootAction = {
+                val res = RootAdvancedController.createCloneUser("NoctisDual")
+                if (res.isSuccess) "双开空间已创建：${res.stdout}" else "创建失败：${res.stderr.ifBlank { res.stdout }}"
+            }
+        )
     }
 
     fun cloneAppToUser(packageName: String, cloneUserId: Int) {
-        runRootAction("正在双开 $packageName 到用户 $cloneUserId...") {
-            val res = RootAdvancedController.cloneAppToUser(packageName, cloneUserId)
-            if (res.isSuccess) "已双开 $packageName 到用户 $cloneUserId" else "双开失败：${res.stderr.ifBlank { res.stdout }}"
-        }
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在双开 $packageName 到用户 $cloneUserId...",
+            lspAction = {
+                val ok = SystemRpcClient.cloneAppToUser(ctx, packageName, cloneUserId) == true
+                if (ok) "已双开 $packageName 到用户 $cloneUserId" else "双开失败"
+            },
+            rootAction = {
+                val res = RootAdvancedController.cloneAppToUser(packageName, cloneUserId)
+                if (res.isSuccess) "已双开 $packageName 到用户 $cloneUserId" else "双开失败：${res.stderr.ifBlank { res.stdout }}"
+            }
+        )
     }
 
     fun removeClonedApp(packageName: String, cloneUserId: Int) {
-        runRootAction("正在移除双开应用 $packageName...") {
-            val res = RootAdvancedController.removeClonedApp(packageName, cloneUserId)
-            if (res.isSuccess) "已从用户 $cloneUserId 移除 $packageName" else "移除失败：${res.stderr.ifBlank { res.stdout }}"
-        }
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在移除双开应用 $packageName...",
+            lspAction = {
+                val ok = SystemRpcClient.removeClonedApp(ctx, packageName, cloneUserId) == true
+                if (ok) "已从用户 $cloneUserId 移除 $packageName" else "移除失败"
+            },
+            rootAction = {
+                val res = RootAdvancedController.removeClonedApp(packageName, cloneUserId)
+                if (res.isSuccess) "已从用户 $cloneUserId 移除 $packageName" else "移除失败：${res.stderr.ifBlank { res.stdout }}"
+            }
+        )
     }
 
     // --- Standard Freeze / ForceStop / Shortcuts / Legacy Migration ---
-    fun freezeSingle(app: ManagedAppInfo) = runRootAction("正在冻结 ${app.label}...") {
-        val res = RootAppController.freezePackage(app.userPkg, _uiState.value.config.freezeMethod)
-        if (res.isSuccess) "已冻结 ${app.label}" else "冻结失败: ${res.stderr.ifBlank { res.stdout }}"
+    fun freezeSingle(app: ManagedAppInfo) {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在冻结 ${app.label}...",
+            lspAction = {
+                val ok = SystemRpcClient.freezePackage(ctx, app.userPkg, _uiState.value.config.freezeMethod) == true
+                if (ok) "已冻结 ${app.label}" else "冻结 ${app.label} 失败"
+            },
+            rootAction = {
+                val res = RootAppController.freezePackage(app.userPkg, _uiState.value.config.freezeMethod)
+                if (res.isSuccess) "已冻结 ${app.label}" else "冻结失败: ${res.stderr.ifBlank { res.stdout }}"
+            }
+        )
     }
 
-    fun unfreezeSingle(app: ManagedAppInfo) = runRootAction("正在解冻 ${app.label}...") {
-        val res = RootAppController.unfreezePackage(app.userPkg)
-        if (res.isSuccess) "已解冻 ${app.label}" else "解冻失败: ${res.stderr.ifBlank { res.stdout }}"
+    fun unfreezeSingle(app: ManagedAppInfo) {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在解冻 ${app.label}...",
+            lspAction = {
+                val ok = SystemRpcClient.unfreezePackage(ctx, app.userPkg) == true
+                if (ok) "已解冻 ${app.label}" else "解冻 ${app.label} 失败"
+            },
+            rootAction = {
+                val res = RootAppController.unfreezePackage(app.userPkg)
+                if (res.isSuccess) "已解冻 ${app.label}" else "解冻失败: ${res.stderr.ifBlank { res.stdout }}"
+            }
+        )
     }
 
     fun launchApp(app: ManagedAppInfo) {
+        val st = _uiState.value
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
-            val ok = withContext(Dispatchers.IO) { RootAppController.unfreezeAndLaunch(getApplication(), app.userPkg) }
+            val ok = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.unfreezeAndLaunch(ctx, app.userPkg) == true
+                } else {
+                    RootAppController.unfreezeAndLaunch(ctx, app.userPkg)
+                }
+            }
             refreshAppsQuietly()
             _uiState.update { it.copy(busy = false, message = if (ok) "已启动 ${app.label}" else "启动 ${app.label} 失败") }
         }
     }
 
-    fun forceStopSingle(app: ManagedAppInfo) = runRootAction("正在强停 ${app.label}...") {
-        val res = RootAppController.forceStop(app.userPkg)
-        if (res.isSuccess) "已强停 ${app.label}" else "强停失败: ${res.stderr}"
-    }
-
-    fun whitelistBattery(app: ManagedAppInfo) = runRootAction("设置电池优化白名单...") {
-        val res = RootAppController.whitelistBatteryOptimization(app.userPkg.packageName)
-        if (res.isSuccess) "已将 ${app.label} 加入系统电池白名单" else "操作失败: ${res.stderr}"
-    }
-
-    fun freezeAllSmartFreeze() = runRootAction("正在冻结已激活应用...") {
-        val cfg = _uiState.value.config
-        val audioPkgs = if (cfg.smartFreezeSkipAudio) {
-            RootAdvancedController.collectAudioFocusPackages().map { UserPkg(0, it) }.toSet()
-        } else emptySet()
-        val targets = PolicyEngine.packagesToFreezeOnScreenOff(
-            cfg.copy(smartFreezeScreenOffEnabled = true),
-            foreground = null,
-            audioFocusPkgs = audioPkgs
+    fun forceStopSingle(app: ManagedAppInfo) {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在强停 ${app.label}...",
+            lspAction = {
+                val ok = SystemRpcClient.forceStop(ctx, app.userPkg) == true
+                if (ok) "已强停 ${app.label}" else "强停 ${app.label} 失败"
+            },
+            rootAction = {
+                val res = RootAppController.forceStop(app.userPkg)
+                if (res.isSuccess) "已强停 ${app.label}" else "强停失败: ${res.stderr}"
+            }
         )
-        val res = RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, getApplication())
-        if (res.frozenCount > 0) {
-            "已冻结 ${res.frozenCount} 个已激活应用（跳过 ${res.skippedAlreadyFrozen} 个已冻结）"
-        } else {
-            "当前无已激活应用（${res.totalCandidates} 个均已处于冻结状态）"
-        }
     }
 
-    fun unfreezeAllSmartFreeze() = runRootAction("批量解冻中...") {
-        val targets = _uiState.value.config.smartFreezePkgs
-        val count = RootAppController.unfreezeAll(targets)
-        if (count > 0) "已解冻 $count 个冻结应用" else "当前无处于冻结状态的应用"
+    fun whitelistBattery(app: ManagedAppInfo) {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "设置电池优化白名单...",
+            lspAction = {
+                val ok = SystemRpcClient.whitelistBatteryOptimization(ctx, app.userPkg.packageName) == true
+                if (ok) "已将 ${app.label} 加入系统电池白名单" else "操作失败"
+            },
+            rootAction = {
+                val res = RootAppController.whitelistBatteryOptimization(app.userPkg.packageName)
+                if (res.isSuccess) "已将 ${app.label} 加入系统电池白名单" else "操作失败: ${res.stderr}"
+            }
+        )
     }
 
-    fun forceStopAllRestricted() = runRootAction("清理受限后台中...") {
-        val cfg = _uiState.value.config
-        val targets = PolicyEngine.packagesToForceStopOnScreenOff(cfg.copy(bgRestrictScreenOffEnabled = true), null, null, emptySet())
-        val count = RootAppController.forceStopAll(targets)
-        "已强停 $count 个后台受限应用"
+    fun freezeAllSmartFreeze() {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "正在冻结已激活应用...",
+            lspAction = {
+                val cfg = _uiState.value.config
+                val res = SystemRpcClient.freezeActiveOnly(ctx, targets = null, method = cfg.freezeMethod)
+                if (res != null) {
+                    if (res.frozenCount > 0) {
+                        "已冻结 ${res.frozenCount} 个已激活应用（跳过 ${res.skippedAlreadyFrozen} 个已冻结）"
+                    } else {
+                        "当前无已激活应用（${res.totalCandidates} 个均已处于冻结状态）"
+                    }
+                } else {
+                    "冻结操作失败"
+                }
+            },
+            rootAction = {
+                val cfg = _uiState.value.config
+                val audioPkgs = if (cfg.smartFreezeSkipAudio) {
+                    RootAdvancedController.collectAudioFocusPackages().map { UserPkg(0, it) }.toSet()
+                } else emptySet()
+                val targets = PolicyEngine.packagesToFreezeOnScreenOff(
+                    cfg.copy(smartFreezeScreenOffEnabled = true),
+                    foreground = null,
+                    audioFocusPkgs = audioPkgs
+                )
+                val res = RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, ctx)
+                if (res.frozenCount > 0) {
+                    "已冻结 ${res.frozenCount} 个已激活应用（跳过 ${res.skippedAlreadyFrozen} 个已冻结）"
+                } else {
+                    "当前无已激活应用（${res.totalCandidates} 个均已处于冻结状态）"
+                }
+            }
+        )
+    }
+
+    fun unfreezeAllSmartFreeze() {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "批量解冻中...",
+            lspAction = {
+                val targets = _uiState.value.config.smartFreezePkgs
+                val count = SystemRpcClient.unfreezeAll(ctx, targets) ?: 0
+                if (count > 0) "已解冻 $count 个冻结应用" else "当前无处于冻结状态的应用"
+            },
+            rootAction = {
+                val targets = _uiState.value.config.smartFreezePkgs
+                val count = RootAppController.unfreezeAll(targets)
+                if (count > 0) "已解冻 $count 个冻结应用" else "当前无处于冻结状态的应用"
+            }
+        )
+    }
+
+    fun forceStopAllRestricted() {
+        val ctx = getApplication<Application>()
+        runBackendAction(
+            loadingHint = "清理受限后台中...",
+            lspAction = {
+                val cfg = _uiState.value.config
+                val targets = PolicyEngine.packagesToForceStopOnScreenOff(cfg.copy(bgRestrictScreenOffEnabled = true), null, null, emptySet())
+                val count = SystemRpcClient.forceStopAll(ctx, targets) ?: 0
+                "已强停 $count 个后台受限应用"
+            },
+            rootAction = {
+                val cfg = _uiState.value.config
+                val targets = PolicyEngine.packagesToForceStopOnScreenOff(cfg.copy(bgRestrictScreenOffEnabled = true), null, null, emptySet())
+                val count = RootAppController.forceStopAll(targets)
+                "已强停 $count 个后台受限应用"
+            }
+        )
     }
 
     fun pinAppShortcut(app: ManagedAppInfo) {
@@ -837,13 +1168,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun scanLegacyConfig() {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "需要 Root 权限才能扫描旧配置目录") }
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
-            val result = withContext(Dispatchers.IO) { LegacyConfigImporter.scanFromDevice() }
+            val result = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.scanLegacyConfig(ctx)
+                } else {
+                    LegacyConfigImporter.scanFromDevice()
+                }
+            }
             _uiState.update {
                 if (result != null) it.copy(busy = false, legacyImportPreview = result)
                 else it.copy(busy = false, message = "未检测到可迁移的旧配置目录")
@@ -872,29 +1211,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun toggleIn(set: Set<UserPkg>, target: UserPkg): Set<UserPkg> =
         if (target in set) set - target else set + target
 
-    private fun runRootAction(loadingHint: String, action: () -> String) {
-        if (!_uiState.value.rootAvailable) {
-            _uiState.update { it.copy(message = "未检测到 Root 权限（请在 KernelSU 授权 Noctis）") }
+    private fun runBackendAction(
+        loadingHint: String,
+        lspAction: () -> String,
+        rootAction: () -> String
+    ) {
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, message = loadingHint) }
-            val msg = withContext(Dispatchers.IO) { action() }
+            val msg = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) lspAction() else rootAction()
+            }
             refreshAppsQuietly()
             _uiState.update { it.copy(busy = false, message = msg) }
         }
     }
 
     private suspend fun refreshAppsQuietly() {
-        val root = _uiState.value.rootAvailable
+        val st = _uiState.value
         val ctx = getApplication<Application>()
         val (apps, status, users) = withContext(Dispatchers.IO) {
-            Triple(
-                RootAppController.loadManagedApps(ctx, root),
-                if (root) RootAppController.readSystemRuntimeStatus() else null,
-                if (root) RootAdvancedController.listAndroidUsersDetailed() else _uiState.value.users
-            )
+            if (st.lspEngineActive) {
+                Triple(
+                    SystemRpcClient.loadManagedApps(ctx) ?: _uiState.value.apps,
+                    SystemRpcClient.getRuntimeStatus(ctx),
+                    SystemRpcClient.listUsers(ctx) ?: _uiState.value.users
+                )
+            } else {
+                Triple(
+                    RootAppController.loadManagedApps(ctx, st.rootAvailable),
+                    if (st.rootAvailable) RootAppController.readSystemRuntimeStatus() else null,
+                    if (st.rootAvailable) RootAdvancedController.listAndroidUsersDetailed() else _uiState.value.users
+                )
+            }
         }
         _uiState.update { it.copy(apps = apps, runtimeStatus = status, users = users) }
+    }
+
+    companion object {
+        private const val NO_BACKEND_HINT = "请在 LSPosed 中启用 Noctis（系统框架 system）并重启一次手机"
     }
 }

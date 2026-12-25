@@ -40,6 +40,7 @@ import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
 import io.github.noctis.root.RootShell
+import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.ui.theme.NoctisTheme
 import kotlinx.coroutines.Dispatchers
@@ -133,9 +134,13 @@ class LaunchOtherAppAskActivity : ComponentActivity() {
                             scope.launch {
                                 val expiry = System.currentTimeMillis() + 15_000L
                                 val token = "$callerPkg|$targetPkg|$expiry"
+                                val targetUp = UserPkg(targetUserId, targetPkg)
                                 withContext(Dispatchers.IO) {
+                                    val pushedIpc = SystemRpcClient.pushLaunchOtherAllow(applicationContext, token)
                                     XposedBridgeClient.pushLaunchOtherAllowToken(token)
-                                    RootAdvancedController.writeLaunchOtherAllowToken(token)
+                                    if (!pushedIpc) {
+                                        RootAdvancedController.writeLaunchOtherAllowToken(token)
+                                    }
                                     if (rememberChoice) {
                                         val repo = ConfigRepository(applicationContext)
                                         val cfg = repo.load()
@@ -145,7 +150,7 @@ class LaunchOtherAppAskActivity : ComponentActivity() {
                                         val nextMap = cfg.launchOtherAppRules.toMutableMap().apply {
                                             put(callerKey, updatedRule)
                                         }
-                                        repo.save(cfg.copy(launchOtherAppRules = nextMap), mirrorToSystemViaRoot = RootShell.isRootAvailable())
+                                        repo.save(cfg.copy(launchOtherAppRules = nextMap), mirrorToSystemViaRoot = !pushedIpc && RootShell.isRootAvailable())
                                     }
                                 }
                                 if (originalIntent != null && targetUserId == 0) {
@@ -153,12 +158,14 @@ class LaunchOtherAppAskActivity : ComponentActivity() {
                                     runCatching { startActivity(originalIntent) }
                                         .onFailure {
                                             withContext(Dispatchers.IO) {
-                                                RootAppController.unfreezeAndLaunch(applicationContext, UserPkg(targetUserId, targetPkg))
+                                                SystemRpcClient.unfreezeAndLaunch(applicationContext, targetUp)
+                                                    ?: RootAppController.unfreezeAndLaunch(applicationContext, targetUp)
                                             }
                                         }
                                 } else {
                                     withContext(Dispatchers.IO) {
-                                        RootAppController.unfreezeAndLaunch(applicationContext, UserPkg(targetUserId, targetPkg))
+                                        SystemRpcClient.unfreezeAndLaunch(applicationContext, targetUp)
+                                            ?: RootAppController.unfreezeAndLaunch(applicationContext, targetUp)
                                     }
                                 }
                                 finish()

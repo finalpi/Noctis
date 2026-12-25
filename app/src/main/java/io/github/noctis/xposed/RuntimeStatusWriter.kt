@@ -176,42 +176,44 @@ class RuntimeStatusWriter(
         scheduleFlush()
     }
 
+    fun buildSnapshot(): RuntimeStatus = synchronized(lock) {
+        RuntimeStatus(
+            active = true,
+            frameworkName = frameworkName,
+            frameworkVersion = frameworkVersion,
+            apiVersion = apiVersion,
+            sdkInt = sdkInt,
+            bootTimeMs = bootTimeMs,
+            lastUpdatedMs = System.currentTimeMillis(),
+            configSource = configSource,
+            hooks = LinkedHashMap(hooks),
+            unfreezeCount = unfreezeCount,
+            freezeCount = freezeCount,
+            forceStopCount = forceStopCount,
+            startBlockedCount = startBlockedCount,
+            wakelockBlockedCount = wakelockBlockedCount,
+            launchOtherBlockedCount = launchOtherBlockedCount,
+            appLockInterceptCount = appLockInterceptCount,
+            trampolineCount = trampolineCount,
+            preventProtectCount = preventProtectCount,
+            privacyRemindCount = privacyRemindCount,
+            shortcutFilterCount = shortcutFilterCount,
+            profileTriggerCount = profileTriggerCount,
+            standbyCount = standbyCount,
+            heldWakeLocks = ArrayList(heldWakeLocks),
+            seenWakelocks = ArrayList(seenWakelocks),
+            seenShortcuts = ArrayList(seenShortcuts),
+            startRecords = ArrayList(startRecords),
+            privacyEvents = ArrayList(privacyEvents),
+            cheatRecords = ArrayList(cheatRecords),
+            notifications = ArrayList(notifications),
+            audioFocusHistory = ArrayList(audioHistory),
+            events = ArrayList(events)
+        )
+    }
+
     fun flushNow() {
-        val snapshot = synchronized(lock) {
-            RuntimeStatus(
-                active = true,
-                frameworkName = frameworkName,
-                frameworkVersion = frameworkVersion,
-                apiVersion = apiVersion,
-                sdkInt = sdkInt,
-                bootTimeMs = bootTimeMs,
-                lastUpdatedMs = System.currentTimeMillis(),
-                configSource = configSource,
-                hooks = LinkedHashMap(hooks),
-                unfreezeCount = unfreezeCount,
-                freezeCount = freezeCount,
-                forceStopCount = forceStopCount,
-                startBlockedCount = startBlockedCount,
-                wakelockBlockedCount = wakelockBlockedCount,
-                launchOtherBlockedCount = launchOtherBlockedCount,
-                appLockInterceptCount = appLockInterceptCount,
-                trampolineCount = trampolineCount,
-                preventProtectCount = preventProtectCount,
-                privacyRemindCount = privacyRemindCount,
-                shortcutFilterCount = shortcutFilterCount,
-                profileTriggerCount = profileTriggerCount,
-                standbyCount = standbyCount,
-                heldWakeLocks = ArrayList(heldWakeLocks),
-                seenWakelocks = ArrayList(seenWakelocks),
-                seenShortcuts = ArrayList(seenShortcuts),
-                startRecords = ArrayList(startRecords),
-                privacyEvents = ArrayList(privacyEvents),
-                cheatRecords = ArrayList(cheatRecords),
-                notifications = ArrayList(notifications),
-                audioFocusHistory = ArrayList(audioHistory),
-                events = ArrayList(events)
-            )
-        }
+        val snapshot = buildSnapshot()
         runCatching {
             val dir = File(ConfigCodec.SYSTEM_DIR)
             if (!dir.exists()) dir.mkdirs()

@@ -81,6 +81,7 @@ import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
 import io.github.noctis.root.RootShell
 import io.github.noctis.service.ShortcutHelper
+import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.ui.screens.MiniTag
 import io.github.noctis.ui.theme.NoctisTheme
@@ -175,7 +176,8 @@ class FreezeDrawerActivity : ComponentActivity() {
                 val userIds = cfg.smartFreezePkgs.map { it.userId }.distinct()
                 if (userIds.isNotEmpty()) {
                     val disabledSet = withContext(Dispatchers.IO) {
-                        if (RootShell.isRootAvailable()) RootAppController.queryDisabledPackages(userIds) else null
+                        SystemRpcClient.queryDisabledPackages(applicationContext, userIds)
+                            ?: if (RootShell.isRootAvailable()) RootAppController.queryDisabledPackages(userIds) else null
                     }
                     if (disabledSet != null) {
                         drawerApps = instant
@@ -233,10 +235,12 @@ class FreezeDrawerActivity : ComponentActivity() {
                         )
                     } else {
                         // If removing an app that is currently frozen, unfreeze it so it cleanly returns to launcher
-                        RootAppController.unfreezePackage(target)
+                        if (SystemRpcClient.unfreezePackage(applicationContext, target) == null) {
+                            RootAppController.unfreezePackage(target)
+                        }
                         cur.copy(smartFreezePkgs = cur.smartFreezePkgs - target)
                     }
-                    repo.save(next, mirrorToSystemViaRoot = RootShell.isRootAvailable()).config
+                    repo.save(next, mirrorToSystemViaRoot = !SystemRpcClient.isAvailable && RootShell.isRootAvailable()).config
                 }
                 config = updated
                 val instant = withContext(Dispatchers.IO) {
@@ -252,15 +256,17 @@ class FreezeDrawerActivity : ComponentActivity() {
                 freezing = true
                 val res = withContext(Dispatchers.IO) {
                     val cfg = repo.load()
-                    val audioPkgs = if (cfg.smartFreezeSkipAudio && RootShell.isRootAvailable()) {
-                        RootAdvancedController.collectAudioFocusPackages().map { UserPkg(0, it) }.toSet()
-                    } else emptySet()
-                    val targets = PolicyEngine.packagesToFreezeOnScreenOff(
-                        cfg.copy(smartFreezeScreenOffEnabled = true),
-                        foreground = null,
-                        audioFocusPkgs = audioPkgs
-                    )
-                    RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+                    SystemRpcClient.freezeActiveOnly(applicationContext, null, cfg.freezeMethod) ?: run {
+                        val audioPkgs = if (cfg.smartFreezeSkipAudio && RootShell.isRootAvailable()) {
+                            RootAdvancedController.collectAudioFocusPackages().map { UserPkg(0, it) }.toSet()
+                        } else emptySet()
+                        val targets = PolicyEngine.packagesToFreezeOnScreenOff(
+                            cfg.copy(smartFreezeScreenOffEnabled = true),
+                            foreground = null,
+                            audioFocusPkgs = audioPkgs
+                        )
+                        RootAppController.freezeActiveOnly(targets, cfg.freezeMethod, applicationContext)
+                    }
                 }
                 freezing = false
                 val msg = if (res.frozenCount > 0) {
@@ -285,7 +291,8 @@ class FreezeDrawerActivity : ComponentActivity() {
         fun launchSingle(app: ManagedAppInfo) {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
-                    RootAppController.unfreezeAndLaunch(applicationContext, app.userPkg)
+                    SystemRpcClient.unfreezeAndLaunch(applicationContext, app.userPkg)
+                        ?: RootAppController.unfreezeAndLaunch(applicationContext, app.userPkg)
                 }
                 if (ok) {
                     onLaunchDone()
@@ -567,8 +574,13 @@ class FreezeDrawerActivity : ComponentActivity() {
                                 menuApp = null
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) {
-                                        if (app.isFrozen) RootAppController.unfreezePackage(app.userPkg).isSuccess
-                                        else RootAppController.freezePackage(app.userPkg, config.freezeMethod).isSuccess
+                                        if (app.isFrozen) {
+                                            SystemRpcClient.unfreezePackage(applicationContext, app.userPkg)
+                                                ?: RootAppController.unfreezePackage(app.userPkg).isSuccess
+                                        } else {
+                                            SystemRpcClient.freezePackage(applicationContext, app.userPkg, config.freezeMethod)
+                                                ?: RootAppController.freezePackage(app.userPkg, config.freezeMethod).isSuccess
+                                        }
                                     }
                                     Toast.makeText(
                                         applicationContext,

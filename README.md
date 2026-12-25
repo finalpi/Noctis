@@ -1,6 +1,11 @@
-# Noctis (v3.5.2)
+# Noctis (v4.0.0)
 
-面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / KernelSU / LSPosed v2.2.0 API 102）的开源、轻量级 Android 后台管控、智能冻结、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.6 MB）。
+面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / LSPosed v2.2.0 API 102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.6 MB）。
+
+## 纯 LSP 零 Root 架构（v4.0.0）
+- **零 Root、零 `su` 子进程、极速响应**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，无需给 Noctis 授予 KernelSU/Magisk Root 权限。
+- **`system_server` 系统级 Binder IPC 通道**：`SystemServerIpc` 在 `system_server` 内挂载严格鉴权（`Binder.getCallingUid()` 仅放行 `io.github.noctis` 与系统自身）的零 Root 通道，全部 29 项功能、进程管理、精确内存 `PSS/Swap/RSS`、实时 CPU %、单进程/单服务停止、一键加速、智能冻结抽屉、桌面微件、下拉磁贴、AppOps/组件管理、经典双开与旧配置迁移均走原生内存/Binder IPC（毫秒级耗时，无 shell 启动开销）。
+- **优雅降级**：若刚安装尚未重启，自动回退至可选 Root 通道，重启后无缝切入纯 LSP 零 Root 模式（检测到纯 LSP IPC 激活后不再触发任何 `su` 探测）。
 
 ## 核心功能一览（桌面微件 + 下拉磁贴 + 实时仪表盘 + 4 大分组 29 项功能）
 
@@ -58,7 +63,7 @@
   ./gradlew testDebugUnitTest assembleRelease
   ```
 - **Release 正式签名**：通过环境变量（`NOCTIS_KEYSTORE_PATH`、`NOCTIS_KEYSTORE_PASSWORD`、`NOCTIS_KEY_ALIAS`、`NOCTIS_KEY_PASSWORD`）或在项目根目录放置未入库的 `keystore.properties` 提供正式签名；未提供时自动回退至调试签名以便本地验证。
-- **GitHub Actions 自动发布**：推送 `v*` 标签（如 `git tag v3.5.1 && git push origin v3.5.1`）后自动执行单测、使用仓库 Secrets 签名构建并发布 GitHub Release 及 SHA-256 校验文件。
+- **GitHub Actions 自动发布**：推送 `v*` 标签（如 `git tag v4.0.0 && git push origin v4.0.0`）后自动执行单测、使用仓库 Secrets 签名构建并发布 GitHub Release 及 SHA-256 校验文件。
 
 ## License
 

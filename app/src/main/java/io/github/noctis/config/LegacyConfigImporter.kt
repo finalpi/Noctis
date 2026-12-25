@@ -116,6 +116,48 @@ object LegacyConfigImporter {
 
         if (sourceDir.isEmpty()) return null
 
+        return buildImportResult(sourceDir, users.sorted(), fileContents.mapValues { it.value.toString() })
+    }
+
+    /** Pure JVM-safe scan over local filesystem (works directly inside system_server as UID 1000 without Root). */
+    fun scanDirectFromFilesystem(systemRootDir: java.io.File = java.io.File("/data/system")): LegacyImportResult? {
+        val dirs = systemRootDir.listFiles { f -> f.isDirectory && f.name.startsWith("thanos_") }
+            ?.sortedBy { it.name }
+            ?: return null
+        val source = dirs.firstOrNull() ?: return null
+        val uRoot = java.io.File(source, "data/u")
+        if (!uRoot.isDirectory) return null
+        val targetFiles = listOf(
+            LEGACY_SETTINGS_XML,
+            "smart_freeze_pkgs.xml",
+            "enable_on_launch_pkgs.xml",
+            "bg_restrict_pkgs.xml",
+            "resident_pkgs.xml",
+            "reminding_ops.xml"
+        )
+        val users = linkedSetOf<Int>()
+        val fileContents = linkedMapOf<Pair<Int, String>, String>()
+        uRoot.listFiles()?.forEach { uDir ->
+            val uid = uDir.name.toIntOrNull() ?: return@forEach
+            if (!uDir.isDirectory) return@forEach
+            users += uid
+            for (name in targetFiles) {
+                val f = java.io.File(uDir, name)
+                if (f.isFile && f.canRead()) {
+                    runCatching { f.readText(Charsets.UTF_8) }.getOrNull()?.let { text ->
+                        fileContents[uid to name] = text
+                    }
+                }
+            }
+        }
+        return buildImportResult(source.absolutePath, users.sorted(), fileContents)
+    }
+
+    fun buildImportResult(
+        sourceDir: String,
+        detectedUsers: List<Int>,
+        fileContents: Map<Pair<Int, String>, String>
+    ): LegacyImportResult {
         val smartFreeze = linkedSetOf<UserPkg>()
         val enableOnLaunch = linkedSetOf<UserPkg>()
         val bgRestrict = linkedSetOf<UserPkg>()
@@ -124,9 +166,8 @@ object LegacyConfigImporter {
         var bgEnabled = true
         var sfScreenOff = true
 
-        for ((key, content) in fileContents) {
+        for ((key, text) in fileContents) {
             val (uid, fileName) = key
-            val text = content.toString()
             when (fileName) {
                 LEGACY_SETTINGS_XML -> if (uid == 0) {
                     val settings = parseLegacySettings(text)
@@ -143,7 +184,7 @@ object LegacyConfigImporter {
 
         return LegacyImportResult(
             sourceDir = sourceDir,
-            detectedUsers = users.sorted(),
+            detectedUsers = detectedUsers,
             smartFreezePkgs = smartFreeze,
             enableOnLaunchPkgs = enableOnLaunch,
             bgRestrictPkgs = bgRestrict,

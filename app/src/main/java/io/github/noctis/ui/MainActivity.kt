@@ -156,13 +156,18 @@ private fun NoctisRoot(
                         Text(currentRoute.title, fontWeight = FontWeight.SemiBold)
                         if (currentRoute == FeatureRoute.HOME) {
                             Spacer(Modifier.width(10.dp))
-                            val active = state.runtimeStatus?.active == true || state.xposedState.connected
+                            val (pillText, pillColor) = when {
+                                state.lspEngineActive -> "纯 LSP 零 Root" to Color(0xFF2E7D32)
+                                state.runtimeStatus?.active == true || state.xposedState.connected -> "LSP 待重启" to Color(0xFF00695C)
+                                state.rootAvailable -> "Root 回退" to Color(0xFF00695C)
+                                else -> "待激活" to Color(0xFF546E7A)
+                            }
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = if (active) Color(0xFF2E7D32) else Color(0xFF00695C)
+                                color = pillColor
                             ) {
                                 Text(
-                                    text = if (active) "已激活 · 全开源" else "Root 直通 · 全开源",
+                                    text = pillText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
