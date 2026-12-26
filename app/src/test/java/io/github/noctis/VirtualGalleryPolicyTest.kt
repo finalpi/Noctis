@@ -85,6 +85,33 @@ class VirtualGalleryPolicyTest {
         )
         assertTrue(filesFilter.selection.startsWith("(media_type != 1 AND media_type != 3) OR ("))
 
+        // Strict-safe fallback omits _data and owner_package_name; empty filter uses strict-grammar _id = ?
+        val strictFilter = VirtualGalleryPolicy.buildSqlFilter(
+            cfg,
+            callingPkg = "com.tencent.mm",
+            uriKind = VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+            nowMs = now,
+            strictSafeOnly = true
+        )
+        assertFalse(strictFilter.selection.contains("_data"))
+        assertFalse(strictFilter.selection.contains("owner_package_name"))
+        assertTrue(strictFilter.selection.contains("relative_path LIKE ?"))
+        assertTrue(strictFilter.selectionArgs.contains("4242"))
+
+        val emptyFilter = VirtualGalleryPolicy.buildSqlFilter(
+            NoctisConfig(
+                virtualGalleryEnabled = true,
+                virtualGalleryAllowSelfOwned = false,
+                virtualGalleryAllowedFolders = emptySet(),
+                virtualGalleryTempItems = emptyList()
+            ),
+            callingPkg = "com.tencent.mm",
+            uriKind = VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+            nowMs = now
+        )
+        assertEquals("_id = ?", emptyFilter.selection)
+        assertEquals(listOf("-1"), emptyFilter.selectionArgs)
+
         // Merge with existing query selection
         val (mergedSel, mergedArgs) = VirtualGalleryPolicy.mergeSelection(
             existingSelection = "mime_type = ?",

@@ -133,11 +133,9 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **全局虚拟相册（MediaProvider Hook）**：在 LSPosed 额外勾选「媒体存储」即可对全机第三方 App 生效——默认仅展示勾选的相册目录（如截图文件夹），在系统相册点「分享 → 放行到 Noctis 虚拟相册」或 Noctis 内挑图即可零拷贝临时放行单张/多张照片，到期自动收回。
-          - **自定义优化模板 & 全模板自由选应用**：保留 6 套默认推荐方案的同时，任意方案均可自由增删本机应用与微调规则，并支持新建/编辑/导出自己的规则模板。
-          - **权限管理（AppOps）全面修复**：改用 `getOpsForPackage` / `getUidOps` 读取真实配置模式、修复 `strOpToOpCode` 与隐藏字段解析，适配 Android 12–16 `AppOpsService` 方法签名。
-          - **防摇一摇真传感器拦截（纯 LSP 零 Root）**：通过 `sensorservice` Binder 直接静音加速度计与陀螺仪，「启动时关闭」在开屏广告窗口（5.5 秒）精准拦截摇一摇后自动恢复。
-          - **体验与外观优化**：移除应用图标强制外框、新增第三方图标包选择（ADW / Nova / Lawnchair）、修复首页设置弹窗反复弹出、修复应用锁取消后退回主界面问题、补全隐藏应用列表 `getInstalledApplications` Hook 并清理未实现空壳选项。
+          - **修复「权限管理 (AppOps)」点击允许/忽略/拒绝/前台始终卡在「默认」的 Bug**：修复 `CoreExtraScreens`、`PrivacyScreens` 及 `ImRelayScreen` 中 `indexOfFirst(...).coerceAtLeast(N)` 将所有选项强制钳制到默认项的严重问题；同时已打通 `getOpsForPackage`/`getUidOps` 真实模式读写。
+          - **修复「全局虚拟相册」在微信 / 第三方 TG 不生效的问题**：授权 `MediaProvider` 直接通过 Pure-LSP `content://settings` IPC 拉取最新配置（不再受限于 `RemotePreferences` 绑定状态或 SELinux 限制），修复 SQL 严格语法兼容与自动降级，并在虚拟相册页顶部新增实时 Hook 诊断与过滤计数条。
+          - **其他近期亮点**：自定义优化模板与全模板自由选应用、防摇一摇真传感器静音（`sensorservice`）、去掉图标外框 + 支持第三方图标包、应用锁取消直返桌面、首页设置弹窗修复。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

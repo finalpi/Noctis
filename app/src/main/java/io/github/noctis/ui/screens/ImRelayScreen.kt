@@ -373,9 +373,9 @@ fun ImRelayScreen(
     if (showStrategySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val intervals = listOf(5 to "5分", 10 to "10分", 15 to "15分", 30 to "30分", 60 to "1小时")
-        val intervalIdx = intervals.indexOfFirst { it.first == cfg.imRelayPulseIntervalMinutes }.coerceAtLeast(2)
+        val intervalIdx = intervals.indexOfFirst { it.first == cfg.imRelayPulseIntervalMinutes }.let { if (it < 0) 2 else it }
         val windows = listOf(15 to "15秒", 20 to "20秒", 30 to "30秒", 45 to "45秒")
-        val windowIdx = windows.indexOfFirst { it.first == cfg.imRelayWakeWindowSeconds }.coerceAtLeast(1)
+        val windowIdx = windows.indexOfFirst { it.first == cfg.imRelayWakeWindowSeconds }.let { if (it < 0) 1 else it }
 
         ModalBottomSheet(
             onDismissRequest = { showStrategySheet = false },

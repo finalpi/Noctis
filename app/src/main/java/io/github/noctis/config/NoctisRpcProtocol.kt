@@ -78,6 +78,13 @@ object NoctisRpcProtocol {
     const val CMD_INSTALL_PROXY_APK = "install_proxy_apk"
     const val CMD_UNINSTALL_PROXY_APK = "uninstall_proxy_apk"
     const val CMD_IM_RELAY_PULSE_NOW = "im_relay_pulse_now"
+    const val CMD_REPORT_MEDIA_HOOK = "report_media_hook"
+
+    val MEDIA_PROVIDER_PACKAGES: Set<String> = setOf(
+        "com.android.providers.media.module",
+        "com.google.android.providers.media.module",
+        "com.android.providers.media"
+    )
 
     data class ExtractedCall(val cmd: String, val extrasIndex: Int)
 
@@ -103,4 +110,7 @@ object NoctisRpcProtocol {
         if (callingUid < 10000) return false
         return PolicyEngine.SELF_PACKAGE in packagesForUid
     }
+
+    fun isAuthorizedMediaProvider(packagesForUid: Array<String>): Boolean =
+        packagesForUid.any { it in MEDIA_PROVIDER_PACKAGES }
 }

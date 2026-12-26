@@ -118,12 +118,15 @@ object VirtualGalleryPolicy {
 
     /**
      * Generates a strict-grammar-safe parameterized SQL WHERE predicate for MediaProvider.
+     * When [strictSafeOnly] is true, avoids `_data` and `owner_package_name` columns as an
+     * automatic fallback for strict-column OEM MediaProvider builds.
      */
     fun buildSqlFilter(
         config: NoctisConfig,
         callingPkg: String,
         uriKind: MediaUriKind,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        strictSafeOnly: Boolean = false
     ): SqlFilterClause {
         val clauses = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -134,8 +137,10 @@ object VirtualGalleryPolicy {
             if (folder.isEmpty()) continue
             clauses += "relative_path LIKE ?"
             args += "$folder/%"
-            clauses += "_data LIKE ?"
-            args += "%/$folder/%"
+            if (!strictSafeOnly) {
+                clauses += "_data LIKE ?"
+                args += "%/$folder/%"
+            }
         }
 
         // 2. Active temporary shared single/multi photos (zero-copy by _id or _data)
@@ -147,20 +152,22 @@ object VirtualGalleryPolicy {
                 clauses += "_id = ?"
                 args += item.mediaId.toString()
             }
-            if (item.path.isNotBlank()) {
+            if (!strictSafeOnly && item.path.isNotBlank()) {
                 clauses += "_data = ?"
                 args += item.path
             }
         }
 
         // 3. Optionally allow app to see photos it created/saved itself
-        if (config.virtualGalleryAllowSelfOwned && callingPkg.isNotBlank()) {
+        if (!strictSafeOnly && config.virtualGalleryAllowSelfOwned && callingPkg.isNotBlank()) {
             clauses += "owner_package_name = ?"
             args += callingPkg
         }
 
         val allowedPredicate = if (clauses.isEmpty()) {
-            "1 = 0"
+            // Strict-grammar-safe always-false predicate (column on LHS, bound arg on RHS)
+            args += "-1"
+            "_id = ?"
         } else {
             clauses.joinToString(" OR ")
         }

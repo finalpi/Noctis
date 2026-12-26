@@ -125,7 +125,11 @@ class SystemServerIpc(
                     ?: emptyArray()
             }
         } else emptyArray()
-        if (!NoctisRpcProtocol.isAuthorizedCaller(callingUid, pkgs)) {
+        val isPrimaryAuthorized = NoctisRpcProtocol.isAuthorizedCaller(callingUid, pkgs)
+        val isMediaAuthorized = !isPrimaryAuthorized &&
+            NoctisRpcProtocol.isAuthorizedMediaProvider(pkgs) &&
+            (cmd == NoctisRpcProtocol.CMD_GET_CONFIG || cmd == NoctisRpcProtocol.CMD_REPORT_MEDIA_HOOK)
+        if (!isPrimaryAuthorized && !isMediaAuthorized) {
             xposed.log(Log.WARN, TAG, "IPC unauthorized cmd=$cmd uid=$callingUid pkgs=${pkgs.joinToString()}")
             return errBundle("unauthorized uid=$callingUid pkgs=${pkgs.joinToString()}")
         }
@@ -190,6 +194,11 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK -> handleUninstallProxyApk(args)
             NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW -> okBundle().apply {
                 putInt(NoctisRpcProtocol.KEY_COUNT, onTriggerImRelayPulse())
+            }
+            NoctisRpcProtocol.CMD_REPORT_MEDIA_HOOK -> {
+                val statusText = args.getString(NoctisRpcProtocol.KEY_JSON).orEmpty().ifBlank { "OK" }
+                statusWriter.recordHook("MediaProvider.virtualGallery", statusText)
+                okBundle()
             }
             else -> errBundle("unknown cmd: $cmd")
         }

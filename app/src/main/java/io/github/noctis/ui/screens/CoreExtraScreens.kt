@@ -523,7 +523,7 @@ fun AppOpsEditorList(state: MainUiState, app: ManagedAppInfo, vm: MainViewModel)
             }
         }
         items(shownOps, key = { it.opName }) { op ->
-            val currentIdx = modes.indexOfFirst { it.first.equals(op.mode, ignoreCase = true) }.coerceAtLeast(4)
+            val currentIdx = modes.indexOfFirst { it.first.equals(op.mode, ignoreCase = true) }.let { if (it < 0) 4 else it }
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

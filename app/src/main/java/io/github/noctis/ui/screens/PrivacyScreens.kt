@@ -449,7 +449,7 @@ private fun AppOpsByPermissionTab(state: MainUiState, vm: MainViewModel) {
         } else {
             items(userApps, key = { "opm_${it.userPkg.toKey()}" }) { app ->
                 val mode = state.opMatrixModes[app.userPkg.packageName] ?: "default"
-                val selectedIdx = quickModes.indexOfFirst { it.first.equals(mode, ignoreCase = true) }.coerceAtLeast(3)
+                val selectedIdx = quickModes.indexOfFirst { it.first.equals(mode, ignoreCase = true) }.let { if (it < 0) 3 else it }
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

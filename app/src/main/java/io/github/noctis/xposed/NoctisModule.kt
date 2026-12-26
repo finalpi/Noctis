@@ -29,7 +29,7 @@ class NoctisModule : XposedModule() {
             "com.google.android.providers.media.module",
             "com.android.providers.media" -> {
                 if (mediaHook == null) {
-                    mediaHook = MediaProviderHook(this, param.classLoader).also { it.install() }
+                    mediaHook = MediaProviderHook(this, param.classLoader, param.packageName).also { it.install() }
                 }
             }
         }

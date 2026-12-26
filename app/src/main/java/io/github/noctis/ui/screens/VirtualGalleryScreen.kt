@@ -21,11 +21,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -130,24 +132,64 @@ fun VirtualGalleryScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Scope reminder banner
+                // Live MediaProvider Hook diagnostic card
                 item(key = "vg_scope_hint") {
+                    val mediaHookStatus = state.runtimeStatus?.hooks?.get("MediaProvider.virtualGallery")
+                    val hookActive = !mediaHookStatus.isNullOrBlank() && mediaHookStatus.startsWith("OK")
                     NoctisCard(
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = 16.dp,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                        containerColor = if (hookActive) ext.emerald.copy(alpha = 0.10f)
+                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.Top
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Outlined.Info, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                            Text(
-                                "生效前提：在 LSPosed 作用域中，除「系统框架」外额外勾选「媒体存储」(MediaProvider) 并重启一次。无需勾选几十个第三方 App，全机生效。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        if (hookActive) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
+                                        null,
+                                        tint = if (hookActive) ext.emerald else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        if (hookActive) "媒体存储 Hook 已激活" else "尚未检测到「媒体存储」Hook 注入",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (hookActive) ext.emerald else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { vm.refreshRuntimeStatusOnly() },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Refresh, "刷新诊断状态", Modifier.size(17.dp))
+                                }
+                            }
+                            if (hookActive && mediaHookStatus != null) {
+                                Text(
+                                    text = mediaHookStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                Text(
+                                    "请打开 LSPosed → Noctis → 右上角菜单勾选「显示系统应用」→ 勾选「媒体存储」(com.android.providers.media.module 或 com.google.android.providers.media.module) → 重启手机即可全机生效。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
