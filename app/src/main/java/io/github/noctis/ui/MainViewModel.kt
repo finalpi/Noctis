@@ -10,6 +10,7 @@ import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.BuiltinProfileTemplates
+import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.OptimizationPresets
@@ -641,6 +642,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val modeLabel = if (effective.mode.equals("replace", ignoreCase = true)) "覆盖应用" else "合并应用"
         _uiState.update {
             it.copy(message = "已$modeLabel「${effective.name}」（共 ${effective.totalRuleEntries} 项规则）")
+        }
+    }
+
+    fun saveCustomTemplate(template: CustomOptimizationTemplate) {
+        val stamped = template.copy(updatedAtMs = System.currentTimeMillis())
+        updateConfig { cfg ->
+            val exists = cfg.customTemplates.any { it.id == stamped.id }
+            val nextList = if (exists) {
+                cfg.customTemplates.map { if (it.id == stamped.id) stamped else it }
+            } else {
+                listOf(stamped) + cfg.customTemplates
+            }
+            cfg.copy(customTemplates = nextList)
+        }
+        _uiState.update {
+            it.copy(message = "已保存模板「${stamped.name}」（${stamped.actions.size} 项规则 · ${stamped.packages.size} 个应用）")
+        }
+    }
+
+    fun deleteCustomTemplate(templateId: String) {
+        val targetName = _uiState.value.config.customTemplates.firstOrNull { it.id == templateId }?.name
+        updateConfig { cfg ->
+            cfg.copy(customTemplates = cfg.customTemplates.filterNot { it.id == templateId })
+        }
+        if (targetName != null) {
+            _uiState.update { it.copy(message = "已删除模板「$targetName」") }
         }
     }
 

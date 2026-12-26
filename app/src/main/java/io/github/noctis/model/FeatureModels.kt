@@ -150,6 +150,43 @@ data class FreezeGroup(
     val autoUnfreezeTogether: Boolean = true
 )
 
+/** 优化模板中可自由组合的原子规则 */
+enum class TemplateRuleAction(
+    val label: String,
+    val shortLabel: String,
+    val desc: String
+) {
+    SMART_FREEZE("智能冻结", "挂起冻结", "熄屏自动冻结，点开图标秒醒"),
+    BG_RESTRICT("后台运行限制", "限后台", "熄屏自动强停后台进程"),
+    START_BLOCK("后台自启拦截", "拦自启", "拦截后台自启与链式唤醒"),
+    TASK_CLEAN("划卡任务清理", "划卡清理", "划掉最近任务卡片后立即强停"),
+    SMART_STANDBY("乖巧模式", "乖巧休眠", "切后台后优雅休眠并阻断后台服务"),
+    SENSOR_OFF_ON_START("防摇一摇广告", "防摇一摇", "启动阶段关闭传感器，屏蔽摇一摇开屏广告"),
+    SENSOR_OFF_ALWAYS("始终关闭传感器", "全关传感器", "全程禁用该应用的传感器访问"),
+    LAUNCH_OTHER_ASK("跳转其他应用询问", "防互跳(问)", "尝试拉起其他 App 时弹窗确认"),
+    LAUNCH_OTHER_BLOCK("静默禁止跳其他应用", "禁互跳", "静默拦截所有跳转其他 App 的请求"),
+    TASK_BLUR("多任务卡片防窥", "卡片防窥", "后台最近任务卡片遮罩隐藏内容"),
+    APP_LOCK("应用锁保护", "应用锁", "打开前需验证密码或生物识别"),
+    IM_RELAY("灭霸式推送代收", "推送代收", "免唤醒拦截 FCM/厂商推送并代发通知"),
+    RESIDENT("后台保护白名单", "常驻白名单", "保护常驻，免受冻结、后台强停与自启拦截");
+
+    companion object {
+        fun fromName(name: String?): TemplateRuleAction? =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) }
+    }
+}
+
+/** 用户自定义优化模板：可自由组合优化规则并绑定自选应用 */
+data class CustomOptimizationTemplate(
+    val id: String,
+    val name: String,
+    val note: String = "",
+    val actions: Set<TemplateRuleAction> = emptySet(),
+    val packages: Set<UserPkg> = emptySet(),
+    val freezeMethod: FreezeMethod? = null,
+    val updatedAtMs: Long = 0L
+)
+
 /** 国内常用 IM 及依赖套件预设 */
 object DomesticImPresets {
     val IM_PACKAGES: Map<String, String> = linkedMapOf(

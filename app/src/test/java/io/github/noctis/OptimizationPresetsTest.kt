@@ -1,11 +1,14 @@
 package io.github.noctis
 
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.OptimizationPresets
 import io.github.noctis.model.ParsedImportPlan
 import io.github.noctis.model.SensorOffMode
+import io.github.noctis.model.TemplateRuleAction
 import io.github.noctis.model.UserPkg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,5 +112,60 @@ class OptimizationPresetsTest {
         assertTrue(prompt.contains("noctis_template_v1"))
         assertTrue(prompt.contains("淘宝 (com.taobao.taobao)"))
         assertTrue(prompt.contains("微信 (999:com.tencent.mm)"))
+    }
+
+    @Test
+    fun customTemplatesAndBuiltinCustomAppSelectionWorkAndPersist() {
+        val customApp = UserPkg(0, "com.example.nicheapp")
+        val dualApp = UserPkg(999, "com.example.game")
+        val taobao = UserPkg(0, "com.taobao.taobao")
+
+        // 1. User creates a custom template and applies it to their own apps
+        val myTpl = CustomOptimizationTemplate(
+            id = "ctpl_1",
+            name = "小众应用防打扰",
+            note = "防摇一摇+拦自启+挂起",
+            actions = setOf(
+                TemplateRuleAction.SMART_FREEZE,
+                TemplateRuleAction.START_BLOCK,
+                TemplateRuleAction.SENSOR_OFF_ON_START
+            ),
+            packages = setOf(customApp, dualApp),
+            freezeMethod = FreezeMethod.SUSPEND
+        )
+        val appliedCustom = OptimizationPresets.applyTemplate(
+            NoctisConfig(),
+            OptimizationPresets.fromCustomTemplate(myTpl)
+        )
+        assertTrue(customApp in appliedCustom.smartFreezePkgs)
+        assertTrue(dualApp in appliedCustom.startBlockPkgs)
+        assertEquals(SensorOffMode.ON_START, appliedCustom.sensorOffModes[customApp])
+
+        // 2. Built-in preset allows selecting arbitrary non-recommended apps
+        val antiShake = OptimizationPresets.allPresets().first { it.id == "anti_shake_ads" }
+        val customBuilt = OptimizationPresets.buildPresetWithCustomSelection(
+            preset = antiShake,
+            selectedPackages = setOf(customApp, taobao),
+            selectedActions = setOf(TemplateRuleAction.SENSOR_OFF_ON_START, TemplateRuleAction.BG_RESTRICT),
+            installed = listOf(customApp, taobao)
+        )
+        val appliedBuiltinCustom = OptimizationPresets.applyTemplate(NoctisConfig(), customBuilt)
+        assertEquals(SensorOffMode.ON_START, appliedBuiltinCustom.sensorOffModes[customApp])
+        assertTrue(customApp in appliedBuiltinCustom.bgRestrictPkgs)
+        assertTrue(taobao in appliedBuiltinCustom.bgRestrictPkgs)
+
+        // 3. ConfigCodec round-trips customTemplates cleanly
+        val cfgWithTemplates = NoctisConfig(customTemplates = listOf(myTpl))
+        val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(cfgWithTemplates))
+        assertEquals(1, decoded.customTemplates.size)
+        assertEquals("小众应用防打扰", decoded.customTemplates[0].name)
+        assertEquals(myTpl.actions, decoded.customTemplates[0].actions)
+        assertEquals(myTpl.packages, decoded.customTemplates[0].packages)
+
+        // 4. Single custom template exports as noctis_template_v1 JSON and re-imports
+        val exportedJson = OptimizationPresets.exportCustomTemplateAsJson(myTpl)
+        val reParsed = OptimizationPresets.parseImportJson(exportedJson).getOrThrow() as ParsedImportPlan.FromTemplate
+        assertEquals("小众应用防打扰", reParsed.template.name)
+        assertEquals(setOf(customApp, dualApp), reParsed.template.smartFreeze)
     }
 }

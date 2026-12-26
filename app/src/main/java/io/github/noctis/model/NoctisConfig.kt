@@ -143,6 +143,9 @@ data class NoctisConfig(
     val imRelayPulseOnScreenOff: Boolean = true,
     val imRelayKeepNotification: Boolean = true,
 
+    // 21. User Custom Optimization Templates (自定义优化模板)
+    val customTemplates: List<CustomOptimizationTemplate> = emptyList(),
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

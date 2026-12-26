@@ -16,6 +16,8 @@ data class OptimizationPreset(
     val title: String,
     val subtitle: String,
     val tags: List<String>,
+    val defaultActions: Set<TemplateRuleAction>,
+    val defaultFreezeMethod: FreezeMethod? = null,
     val buildTemplate: (installed: Collection<UserPkg>) -> OptimizationTemplate
 )
 
@@ -190,6 +192,12 @@ object OptimizationPresets {
             title = "国产全家桶综合治理（推荐）",
             subtitle = "批量屏蔽摇一摇开屏广告、拦截后台自启链式唤醒、熄屏清理后台并拦截互跳广告",
             tags = listOf("防摇一摇", "拦自启", "限后台", "防互跳"),
+            defaultActions = linkedSetOf(
+                TemplateRuleAction.SENSOR_OFF_ON_START,
+                TemplateRuleAction.START_BLOCK,
+                TemplateRuleAction.BG_RESTRICT,
+                TemplateRuleAction.LAUNCH_OTHER_ASK
+            ),
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in BLOAT_TAME_CANDIDATES }.toSet()
                 val shoppingOnly = installed.filter { it.packageName in CN_SHOPPING_LIFESTYLE }.toSet()
@@ -212,6 +220,7 @@ object OptimizationPresets {
             title = "摇一摇开屏广告一键屏蔽",
             subtitle = "为已装常见开屏广告应用开启「启动时关闭传感器」，不影响应用内正常功能",
             tags = listOf("传感器", "零副作用"),
+            defaultActions = linkedSetOf(TemplateRuleAction.SENSOR_OFF_ON_START),
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in SHAKE_AD_OFFENDERS }.toSet()
                 OptimizationTemplate(
@@ -227,6 +236,11 @@ object OptimizationPresets {
             title = "低频重度 App 挂起冻结",
             subtitle = "将购物、出行、视频、网盘等低频毒瘤设为挂起（暗色图标），熄屏自动挂起、点开秒醒",
             tags = listOf("挂起暗色图标", "熄屏即冻"),
+            defaultActions = linkedSetOf(
+                TemplateRuleAction.SMART_FREEZE,
+                TemplateRuleAction.BG_RESTRICT
+            ),
+            defaultFreezeMethod = FreezeMethod.SUSPEND,
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in HEAVY_SUSPEND_CANDIDATES }.toSet()
                 OptimizationTemplate(
@@ -244,6 +258,11 @@ object OptimizationPresets {
             title = "国内 IM 极客省电 + 推送代收",
             subtitle = "为微信/QQ/钉钉/飞书等开启灭霸式免唤醒推送代收，熄屏挂起省电、来电自动唤醒",
             tags = listOf("灭霸代收", "免唤醒", "来电唤醒"),
+            defaultActions = linkedSetOf(
+                TemplateRuleAction.SMART_FREEZE,
+                TemplateRuleAction.IM_RELAY
+            ),
+            defaultFreezeMethod = FreezeMethod.SUSPEND,
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in DomesticImPresets.IM_PACKAGES }.toSet()
                 OptimizationTemplate(
@@ -266,6 +285,8 @@ object OptimizationPresets {
             title = "ReVanced / Vanced 套件依赖联动",
             subtitle = "自动识别 ReVanced 与 microG / GmsCore，建立依赖与分组，打开主应用自动解冻框架",
             tags = listOf("自动依赖", "分组联动"),
+            defaultActions = linkedSetOf(TemplateRuleAction.SMART_FREEZE),
+            defaultFreezeMethod = FreezeMethod.SUSPEND,
             buildTemplate = { installed ->
                 val deps = PolicyEngine.autoDetectFreezeDependencies(installed)
                 val allPkgs = linkedSetOf<UserPkg>().apply {
@@ -290,6 +311,7 @@ object OptimizationPresets {
             title = "金融与隐私加固方案",
             subtitle = "为银行/支付/密码/聊天应用开启多任务卡片遮罩防窥，并开启相机/剪贴板敏感调用提醒",
             tags = listOf("卡片防窥", "隐私提醒"),
+            defaultActions = linkedSetOf(TemplateRuleAction.TASK_BLUR),
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in CN_FINANCE_PRIVACY }.toSet()
                 OptimizationTemplate(
@@ -302,6 +324,167 @@ object OptimizationPresets {
             }
         )
     )
+
+    /**
+     * Converts a user-defined (or customized) set of [TemplateRuleAction]s and [packages]
+     * into an executable [OptimizationTemplate].
+     */
+    fun buildFromActions(
+        name: String,
+        actions: Set<TemplateRuleAction>,
+        packages: Set<UserPkg>,
+        freezeMethod: FreezeMethod? = null,
+        mode: String = "merge",
+        opsReminderEnabled: Boolean? = null,
+        dependencies: Map<UserPkg, Set<UserPkg>> = emptyMap(),
+        freezeGroups: List<FreezeGroup> = emptyList()
+    ): OptimizationTemplate {
+        val hasFreeze = TemplateRuleAction.SMART_FREEZE in actions
+        val hasBg = TemplateRuleAction.BG_RESTRICT in actions
+        val hasStart = TemplateRuleAction.START_BLOCK in actions
+        val hasTaskClean = TemplateRuleAction.TASK_CLEAN in actions
+        val hasStandby = TemplateRuleAction.SMART_STANDBY in actions
+        val hasSensorStart = TemplateRuleAction.SENSOR_OFF_ON_START in actions
+        val hasSensorAlways = TemplateRuleAction.SENSOR_OFF_ALWAYS in actions
+        val hasLaunchAsk = TemplateRuleAction.LAUNCH_OTHER_ASK in actions
+        val hasLaunchBlock = TemplateRuleAction.LAUNCH_OTHER_BLOCK in actions
+        val hasTaskBlur = TemplateRuleAction.TASK_BLUR in actions
+        val hasAppLock = TemplateRuleAction.APP_LOCK in actions
+        val hasImRelay = TemplateRuleAction.IM_RELAY in actions
+        val hasResident = TemplateRuleAction.RESIDENT in actions
+
+        return OptimizationTemplate(
+            name = name.ifBlank { "自定义优化模板" },
+            mode = mode,
+            freezeMethod = freezeMethod ?: if (hasFreeze) FreezeMethod.SUSPEND else null,
+            smartFreezeScreenOffEnabled = if (hasFreeze) true else null,
+            bgRestrictScreenOffEnabled = if (hasBg) true else null,
+            startBlockerEnabled = if (hasStart) true else null,
+            cleanOnTaskRemovedEnabled = if (hasTaskClean) true else null,
+            smartStandbyEnabled = if (hasStandby) true else null,
+            sensorOffEnabled = if (hasSensorStart || hasSensorAlways) true else null,
+            launchOtherAppEnabled = if (hasLaunchAsk || hasLaunchBlock) true else null,
+            taskBlurEnabled = if (hasTaskBlur) true else null,
+            opsReminderEnabled = opsReminderEnabled,
+            imRelayEnabled = if (hasImRelay) true else null,
+            imRelayWakeAppOnPush = if (hasImRelay) false else null,
+            imRelayShowContent = if (hasImRelay) true else null,
+            imRelaySkipIfRunning = if (hasImRelay) true else null,
+            imRelayWakeOnCall = if (hasImRelay) true else null,
+            smartFreeze = if (hasFreeze) packages else emptySet(),
+            bgRestrict = if (hasBg) packages else emptySet(),
+            startBlock = if (hasStart) packages else emptySet(),
+            taskClean = if (hasTaskClean) packages else emptySet(),
+            smartStandby = if (hasStandby) packages else emptySet(),
+            resident = if (hasResident) packages else emptySet(),
+            sensorOffOnStart = if (hasSensorStart) packages else emptySet(),
+            sensorOffAlways = if (hasSensorAlways) packages else emptySet(),
+            launchOtherAsk = if (hasLaunchAsk) packages else emptySet(),
+            launchOtherBlock = if (hasLaunchBlock) packages else emptySet(),
+            taskBlur = if (hasTaskBlur) packages else emptySet(),
+            appLock = if (hasAppLock) packages else emptySet(),
+            imRelay = if (hasImRelay) packages else emptySet(),
+            dependencies = dependencies,
+            freezeGroups = freezeGroups
+        )
+    }
+
+    fun fromCustomTemplate(
+        custom: CustomOptimizationTemplate,
+        overridePackages: Set<UserPkg>? = null,
+        overrideActions: Set<TemplateRuleAction>? = null,
+        mode: String = "merge"
+    ): OptimizationTemplate = buildFromActions(
+        name = custom.name,
+        actions = overrideActions ?: custom.actions,
+        packages = overridePackages ?: custom.packages,
+        freezeMethod = custom.freezeMethod,
+        mode = mode
+    )
+
+    /**
+     * Builds an [OptimizationTemplate] from a built-in [preset] using the user's chosen
+     * [selectedPackages] and [selectedActions], while preserving special preset features
+     * (like ReVanced auto-detected dependencies/groups or privacy ops reminder).
+     */
+    fun buildPresetWithCustomSelection(
+        preset: OptimizationPreset,
+        selectedPackages: Set<UserPkg>,
+        selectedActions: Set<TemplateRuleAction>,
+        installed: Collection<UserPkg>,
+        mode: String = "merge"
+    ): OptimizationTemplate {
+        val defaultTpl = preset.buildTemplate(installed)
+        val defaultPkgs = defaultTpl.allReferencedPackages()
+        // If the user kept defaults untouched, preserve the exact curated template (including per-category subsets)
+        if (selectedPackages == defaultPkgs && selectedActions == preset.defaultActions) {
+            return defaultTpl.copy(mode = mode)
+        }
+        val extraDeps = if (preset.id == "revanced_suite") {
+            PolicyEngine.autoDetectFreezeDependencies(selectedPackages)
+        } else emptyMap()
+        val extraGroups = if (preset.id == "revanced_suite" && selectedPackages.size >= 2) {
+            listOf(FreezeGroup("fg_revanced_auto", "ReVanced 套件", selectedPackages, autoUnfreezeTogether = true))
+        } else emptyList()
+        val opsReminder = if (preset.id == "privacy_hardening") true else null
+
+        return buildFromActions(
+            name = preset.title,
+            actions = selectedActions,
+            packages = selectedPackages,
+            freezeMethod = preset.defaultFreezeMethod,
+            mode = mode,
+            opsReminderEnabled = opsReminder,
+            dependencies = extraDeps,
+            freezeGroups = extraGroups
+        )
+    }
+
+    /**
+     * Exports a single [CustomOptimizationTemplate] as a standalone `noctis_template_v1` JSON
+     * that can be shared or edited by AI and re-imported directly.
+     */
+    fun exportCustomTemplateAsJson(custom: CustomOptimizationTemplate): String {
+        val tpl = fromCustomTemplate(custom)
+        val root = JSONObject()
+        root.put("format", "noctis_template_v1")
+        root.put("name", custom.name)
+        root.put("mode", "merge")
+        val settings = JSONObject()
+        tpl.freezeMethod?.let { settings.put("freezeMethod", it.name) }
+        tpl.smartFreezeScreenOffEnabled?.let { settings.put("smartFreezeScreenOffEnabled", it) }
+        tpl.bgRestrictScreenOffEnabled?.let { settings.put("bgRestrictScreenOffEnabled", it) }
+        tpl.startBlockerEnabled?.let { settings.put("startBlockerEnabled", it) }
+        tpl.cleanOnTaskRemovedEnabled?.let { settings.put("cleanOnTaskRemovedEnabled", it) }
+        tpl.smartStandbyEnabled?.let { settings.put("smartStandbyEnabled", it) }
+        tpl.sensorOffEnabled?.let { settings.put("sensorOffEnabled", it) }
+        tpl.launchOtherAppEnabled?.let { settings.put("launchOtherAppEnabled", it) }
+        tpl.taskBlurEnabled?.let { settings.put("taskBlurEnabled", it) }
+        tpl.imRelayEnabled?.let { settings.put("imRelayEnabled", it) }
+        tpl.imRelayWakeAppOnPush?.let { settings.put("imRelayWakeAppOnPush", it) }
+        if (settings.length() > 0) root.put("settings", settings)
+
+        fun putNonEmpty(key: String, set: Set<UserPkg>) {
+            if (set.isEmpty()) return
+            val arr = JSONArray()
+            set.sorted().forEach { up -> arr.put(if (up.userId == 0) up.packageName else up.toKey()) }
+            root.put(key, arr)
+        }
+        putNonEmpty("smartFreeze", tpl.smartFreeze)
+        putNonEmpty("bgRestrict", tpl.bgRestrict)
+        putNonEmpty("startBlock", tpl.startBlock)
+        putNonEmpty("taskClean", tpl.taskClean)
+        putNonEmpty("smartStandby", tpl.smartStandby)
+        putNonEmpty("resident", tpl.resident)
+        putNonEmpty("sensorOffOnStart", tpl.sensorOffOnStart)
+        putNonEmpty("sensorOffAlways", tpl.sensorOffAlways)
+        putNonEmpty("launchOtherAsk", tpl.launchOtherAsk)
+        putNonEmpty("launchOtherBlock", tpl.launchOtherBlock)
+        putNonEmpty("taskBlur", tpl.taskBlur)
+        putNonEmpty("appLock", tpl.appLock)
+        putNonEmpty("imRelay", tpl.imRelay)
+        return root.toString(2)
+    }
 
     /**
      * Applies an [OptimizationTemplate] onto [current], safely skipping core packages & resident whitelist.

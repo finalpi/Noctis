@@ -3,6 +3,7 @@ package io.github.noctis.config
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
+import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.NoctisConfig
@@ -20,6 +21,7 @@ import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensitiveOps
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.StartBlockRecord
+import io.github.noctis.model.TemplateRuleAction
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import org.json.JSONArray
@@ -233,6 +235,21 @@ object ConfigCodec {
         obj.put("imRelayPulseOnScreenOff", config.imRelayPulseOnScreenOff)
         obj.put("imRelayKeepNotification", config.imRelayKeepNotification)
 
+        val customTplArr = JSONArray()
+        config.customTemplates.forEach { t ->
+            customTplArr.put(
+                JSONObject()
+                    .put("id", t.id)
+                    .put("name", t.name)
+                    .put("note", t.note)
+                    .put("actions", JSONArray(t.actions.map { it.name }.sorted()))
+                    .put("pkgs", encodePkgSet(t.packages))
+                    .apply { t.freezeMethod?.let { put("freezeMethod", it.name) } }
+                    .put("updatedAtMs", t.updatedAtMs)
+            )
+        }
+        obj.put("customTemplates", customTplArr)
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -370,6 +387,28 @@ object ConfigCodec {
                 }
             }
 
+            val customTemplates = mutableListOf<CustomOptimizationTemplate>()
+            obj.optJSONArray("customTemplates")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    val actions = linkedSetOf<TemplateRuleAction>()
+                    it.optJSONArray("actions")?.let { aArr ->
+                        for (j in 0 until aArr.length()) {
+                            TemplateRuleAction.fromName(aArr.optString(j))?.let { act -> actions += act }
+                        }
+                    }
+                    customTemplates += CustomOptimizationTemplate(
+                        id = it.optString("id", "ctpl_$i"),
+                        name = it.optString("name", "自定义模板 ${i + 1}").ifBlank { "自定义模板 ${i + 1}" },
+                        note = it.optString("note", ""),
+                        actions = actions,
+                        packages = decodePkgSet(it.optJSONArray("pkgs")),
+                        freezeMethod = if (it.has("freezeMethod")) FreezeMethod.fromName(it.optString("freezeMethod")) else null,
+                        updatedAtMs = it.optLong("updatedAtMs", 0L)
+                    )
+                }
+            }
+
             NoctisConfig(
                 oneKeyBoostFreezeAppEnabled = obj.optBoolean("oneKeyBoostFreezeAppEnabled", false),
                 smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
@@ -466,6 +505,7 @@ object ConfigCodec {
                 imRelayWakeWindowSeconds = obj.optInt("imRelayWakeWindowSeconds", 20).coerceIn(10, 120),
                 imRelayPulseOnScreenOff = obj.optBoolean("imRelayPulseOnScreenOff", true),
                 imRelayKeepNotification = obj.optBoolean("imRelayKeepNotification", true),
+                customTemplates = customTemplates,
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {
