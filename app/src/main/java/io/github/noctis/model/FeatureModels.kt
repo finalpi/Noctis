@@ -187,6 +187,19 @@ data class CustomOptimizationTemplate(
     val updatedAtMs: Long = 0L
 )
 
+/** 虚拟相册临时放行的单张照片/视频条目（零拷贝，按 MediaStore ID / 路径放行） */
+data class VirtualGalleryTempItem(
+    val mediaId: Long = -1L,
+    val path: String = "",
+    val displayName: String = "",
+    val addedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L, // 0L = 手动撤销（永不自动过期）
+    val targetPackage: String = "" // 空字符串 = 全局临时放行；否则仅指定包名可见
+) {
+    fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMs <= 0L || nowMs < expiresAtMs
+}
+
 /** 国内常用 IM 及依赖套件预设 */
 object DomesticImPresets {
     val IM_PACKAGES: Map<String, String> = linkedMapOf(

@@ -121,41 +121,53 @@ class PrivacyHooks(
             val clazz = Class.forName("com.android.server.appop.AppOpsService", false, classLoader)
             var hooked = 0
 
-            clazz.declaredMethods.firstOrNull { it.name == "checkOperationImpl" }?.let { m ->
-                registerHook(m) { chain ->
-                    val cfg = configProvider()
-                    if (!cfg.globalSensorOff && cfg.sensorOffModes.isEmpty() && cfg.customAppOps.isEmpty()) {
-                        return@registerHook chain.proceed()
-                    }
-                    val args = chain.args
-                    val code = (args.getOrNull(0) as? Int) ?: return@registerHook chain.proceed()
-                    val uid = (args.getOrNull(1) as? Int) ?: return@registerHook chain.proceed()
-                    val pkg = (args.getOrNull(2) as? String) ?: return@registerHook chain.proceed()
-                    if (uid >= 10000) {
-                        val target = UserPkg(uid / 100000, pkg)
-                        if (PolicyEngine.shouldBlockSensorOp(cfg, target, code, foregroundProvider())) {
-                            return@registerHook SystemBridge.MODE_IGNORED
+            // Android 12-16 compatible checkOperationImpl / checkOperationRaw
+            clazz.declaredMethods
+                .filter { it.name == "checkOperationImpl" || it.name == "checkOperationRaw" }
+                .forEach { m ->
+                    val params = m.parameterTypes
+                    val strIdx = params.indexOfFirst { it == String::class.java }
+                    if (params.size >= 3 && params[0] == Int::class.javaPrimitiveType && params[1] == Int::class.javaPrimitiveType && strIdx >= 2) {
+                        registerHook(m) { chain ->
+                            val cfg = configProvider()
+                            if (!cfg.globalSensorOff && cfg.sensorOffModes.isEmpty() && cfg.customAppOps.isEmpty()) {
+                                return@registerHook chain.proceed()
+                            }
+                            val args = chain.args
+                            val code = (args.getOrNull(0) as? Int) ?: return@registerHook chain.proceed()
+                            val uid = (args.getOrNull(1) as? Int) ?: return@registerHook chain.proceed()
+                            val pkg = (args.getOrNull(strIdx) as? String) ?: return@registerHook chain.proceed()
+                            if (uid >= 10000) {
+                                val target = UserPkg(uid / 100000, pkg)
+                                if (PolicyEngine.shouldBlockSensorOp(cfg, target, code, foregroundProvider())) {
+                                    return@registerHook SystemBridge.MODE_IGNORED
+                                }
+                                cfg.customAppOps["${target.toKey()}|$code"]?.let { return@registerHook it }
+                            }
+                            chain.proceed()
                         }
-                        cfg.customAppOps["${target.toKey()}|$code"]?.let { return@registerHook it }
+                        hooked++
                     }
-                    chain.proceed()
                 }
-                hooked++
-            }
 
-            clazz.declaredMethods.firstOrNull { it.name == "noteOperationImpl" }?.let { m ->
-                registerHook(m) { chain ->
-                    handleNotedOrStartedOp(chain, codeIdx = 0, uidIdx = 1, pkgIdx = 2, attrIdx = 3)
+            // Android 12-16 compatible noteOperationImpl / noteOperationUnchecked / startOperationImpl
+            clazz.declaredMethods
+                .filter { it.name == "noteOperationImpl" || it.name == "noteOperationUnchecked" || it.name == "startOperationImpl" }
+                .forEach { m ->
+                    val params = m.parameterTypes
+                    val intIndices = params.indices.filter { params[it] == Int::class.javaPrimitiveType }
+                    val strIndices = params.indices.filter { params[it] == String::class.java }
+                    if (intIndices.size >= 2 && strIndices.isNotEmpty()) {
+                        val codeIdx = intIndices[0]
+                        val uidIdx = intIndices[1]
+                        val pkgIdx = strIndices[0]
+                        val attrIdx = strIndices.getOrNull(1) ?: -1
+                        registerHook(m) { chain ->
+                            handleNotedOrStartedOp(chain, codeIdx = codeIdx, uidIdx = uidIdx, pkgIdx = pkgIdx, attrIdx = attrIdx)
+                        }
+                        hooked++
+                    }
                 }
-                hooked++
-            }
-
-            clazz.declaredMethods.firstOrNull { it.name == "startOperationImpl" }?.let { m ->
-                registerHook(m) { chain ->
-                    handleNotedOrStartedOp(chain, codeIdx = 1, uidIdx = 2, pkgIdx = 3, attrIdx = 4)
-                }
-                hooked++
-            }
 
             statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
@@ -181,7 +193,7 @@ class PrivacyHooks(
         val pkg = (args.getOrNull(pkgIdx) as? String) ?: return chain.proceed()
         if (uid < 10000 || PolicyEngine.isProtectedCorePackage(pkg)) return chain.proceed()
 
-        val attr = args.getOrNull(attrIdx) as? String
+        val attr = if (attrIdx >= 0) args.getOrNull(attrIdx) as? String else null
         val userId = uid / 100000
         val target = UserPkg(userId, pkg)
 
@@ -371,22 +383,31 @@ class PrivacyHooks(
     private fun hookTaskBlur() {
         val hookName = "TaskSnapshotBlur"
         runCatching {
-            val clazz = Class.forName("com.android.server.wm.TaskSnapshotController", false, classLoader)
-            val methods = clazz.declaredMethods.filter { it.name == "recordSnapshot" }
-            methods.forEach { m ->
-                registerHook(m) { chain ->
-                    val cfg = configProvider()
-                    if (!cfg.taskBlurEnabled || cfg.taskBlurPkgs.isEmpty()) return@registerHook chain.proceed()
-                    val task = chain.args.getOrNull(0) ?: return@registerHook chain.proceed()
-                    val up = bridge.extractTaskUserPkg(task)
-                    if (up != null && up in cfg.taskBlurPkgs) {
-                        // In both MASK and BLUR modes, preventing unredacted snapshot storage guarantees zero leak in Recents
-                        return@registerHook null
+            var hooked = 0
+            val candidateClasses = listOf(
+                "com.android.server.wm.TaskSnapshotController",
+                "com.android.server.wm.AbsAppSnapshotController"
+            )
+            for (clsName in candidateClasses) {
+                val clazz = runCatching { Class.forName(clsName, false, classLoader) }.getOrNull() ?: continue
+                val methods = clazz.declaredMethods.filter {
+                    it.name == "recordSnapshot" || it.name == "recordSnapshotInner" || it.name == "captureSnapshot"
+                }
+                methods.forEach { m ->
+                    registerHook(m) { chain ->
+                        val cfg = configProvider()
+                        if (!cfg.taskBlurEnabled || cfg.taskBlurPkgs.isEmpty()) return@registerHook chain.proceed()
+                        val task = chain.args.getOrNull(0) ?: return@registerHook chain.proceed()
+                        val up = bridge.extractTaskUserPkg(task)
+                        if (up != null && up in cfg.taskBlurPkgs) {
+                            return@registerHook null
+                        }
+                        chain.proceed()
                     }
-                    chain.proceed()
+                    hooked++
                 }
             }
-            statusWriter.recordHook(hookName, if (methods.isNotEmpty()) "OK(${methods.size})" else "NOT_FOUND")
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
@@ -424,22 +445,26 @@ class PrivacyHooks(
         val hookName = "ComputerEngine.hideApps"
         runCatching {
             val clazz = Class.forName("com.android.server.pm.ComputerEngine", false, classLoader)
-            val methods = clazz.declaredMethods.filter { it.name == "getInstalledPackagesBody" }
-            methods.forEach { m ->
+            var hooked = 0
+
+            fun resolveHideCallerSet(args: List<Any?>, cfg: NoctisConfig): Pair<String, Set<String>>? {
+                if (!cfg.privacyCheatEnabled || cfg.privacyCheats.isEmpty()) return null
+                val callingUid = (args.getOrNull(2) as? Int)?.takeIf { it >= 10000 } ?: Binder.getCallingUid()
+                if (callingUid < 10000) return null
+                val userId = callingUid / 100000
+                val callerPkgs = bridge.getPackagesForUid(callingUid)
+                val shouldHide = callerPkgs.any { p -> cfg.privacyCheats[UserPkg(userId, p)]?.hideInstalledApps == true }
+                if (!shouldHide) return null
+                return callerPkgs.firstOrNull().orEmpty() to callerPkgs.toSet()
+            }
+
+            // 1. getInstalledPackagesBody -> ParceledListSlice<PackageInfo>
+            clazz.declaredMethods.filter { it.name == "getInstalledPackagesBody" }.forEach { m ->
                 registerHook(m) { chain ->
                     val res = chain.proceed() ?: return@registerHook null
-                    val cfg = configProvider()
-                    if (!cfg.privacyCheatEnabled || cfg.privacyCheats.isEmpty()) return@registerHook res
-                    val callingUid = (chain.args.getOrNull(2) as? Int) ?: Binder.getCallingUid()
-                    if (callingUid < 10000) return@registerHook res
-                    val userId = callingUid / 100000
-                    val callerPkgs = bridge.getPackagesForUid(callingUid)
-                    val shouldHide = callerPkgs.any { p -> cfg.privacyCheats[UserPkg(userId, p)]?.hideInstalledApps == true }
-                    if (!shouldHide) return@registerHook res
-
+                    val (callerPkg, callerSet) = resolveHideCallerSet(chain.args, configProvider()) ?: return@registerHook res
                     val list = runCatching { res.javaClass.getMethod("getList").invoke(res) as? MutableList<*> }.getOrNull()
                         ?: return@registerHook res
-                    val callerSet = callerPkgs.toSet()
                     val iter = list.iterator()
                     while (iter.hasNext()) {
                         val pi = iter.next() as? PackageInfo ?: continue
@@ -447,11 +472,38 @@ class PrivacyHooks(
                         val isSys = (appFlags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
                         if (!isSys && pi.packageName !in callerSet) iter.remove()
                     }
-                    statusWriter.recordPrivacyCheat(callerPkgs.firstOrNull().orEmpty(), "installed_packages", "hidden")
+                    statusWriter.recordPrivacyCheat(callerPkg, "installed_packages", "hidden")
                     res
                 }
+                hooked++
             }
-            statusWriter.recordHook(hookName, if (methods.isNotEmpty()) "OK(${methods.size})" else "NOT_FOUND")
+
+            // 2. getInstalledApplications / getInstalledApplicationsInternal -> List<ApplicationInfo> or ParceledListSlice
+            clazz.declaredMethods.filter {
+                it.name == "getInstalledApplications" || it.name == "getInstalledApplicationsInternal"
+            }.forEach { m ->
+                registerHook(m) { chain ->
+                    val res = chain.proceed() ?: return@registerHook null
+                    val (callerPkg, callerSet) = resolveHideCallerSet(chain.args, configProvider()) ?: return@registerHook res
+                    val list: MutableList<*>? = when (res) {
+                        is MutableList<*> -> res
+                        else -> runCatching { res.javaClass.getMethod("getList").invoke(res) as? MutableList<*> }.getOrNull()
+                    }
+                    if (list != null) {
+                        val iter = list.iterator()
+                        while (iter.hasNext()) {
+                            val ai = iter.next() as? android.content.pm.ApplicationInfo ?: continue
+                            val isSys = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                            if (!isSys && ai.packageName !in callerSet) iter.remove()
+                        }
+                        statusWriter.recordPrivacyCheat(callerPkg, "installed_apps", "hidden")
+                    }
+                    res
+                }
+                hooked++
+            }
+
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)

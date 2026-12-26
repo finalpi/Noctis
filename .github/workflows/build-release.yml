@@ -133,12 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **全量统一 Material 3 克制界面重构**：贴边底栏（不再遮挡列表/FAB）、统一全部 20+ 子页面卡片与分组设置行、高频复杂策略收进底部弹窗、修复冻结/策略列表勾选跳动与并发回退问题。
-          - **默认挂起模式（SUSPEND 暗色图标）+ 点开秒醒**：保留桌面图标并变暗、挂起时同步强停后台进程；拦截 `LauncherApps.startMainActivity/startActivityAsUser` 与系统 `SuspendedAppActivity` 暂停框，点击桌面暗色图标无缝解挂启动。
-          - **冻结分组与依赖自动解冻**：支持自定义冻结分组（一键冻结/解冻整组、组内联动唤醒）与应用依赖绑定，内置一键「自动识别 ReVanced / Vanced → microG / GmsCore」，启动主应用自动先解冻依赖且主应用活跃时不误冻依赖。
-          - **灭霸式国内 IM 推送代收（Push Delegate）**：在 `AMS.broadcastIntentLocked` 提前截获 FCM / MiPush / HMS / OPPO / vivo / Flyme 推送广播，支持「免唤醒代发原生通知（不启动原 App）」与「FCMFix 强推唤醒」双模式、来电自动唤醒、点击秒醒与打开自动清通知。
-          - **一键优化模板 & AI 可编辑配置**：内置 6 套动态匹配本机应用的优化方案（国产全家桶治理、防摇一摇、低频挂起、国内 IM 代收、ReVanced 套件、隐私加固），支持一键导出「已装应用清单 + JSON 规范」给 AI 定制，并支持粘贴（自动剥离 Markdown 代码块）与 `.json` 文件导入导出。
-          - **Pure-LSP IPC 与配置持久化加固**：双切点 Hook `ContentProvider$Transport` + `SettingsProvider`，内核日志页展示完整连接诊断；本地配置实时落盘并在跨版本重启前防旧内核剥离新字段。
+          - **全局虚拟相册（MediaProvider Hook）**：在 LSPosed 额外勾选「媒体存储」即可对全机第三方 App 生效——默认仅展示勾选的相册目录（如截图文件夹），在系统相册点「分享 → 放行到 Noctis 虚拟相册」或 Noctis 内挑图即可零拷贝临时放行单张/多张照片，到期自动收回。
+          - **自定义优化模板 & 全模板自由选应用**：保留 6 套默认推荐方案的同时，任意方案均可自由增删本机应用与微调规则，并支持新建/编辑/导出自己的规则模板。
+          - **权限管理（AppOps）全面修复**：改用 `getOpsForPackage` / `getUidOps` 读取真实配置模式、修复 `strOpToOpCode` 与隐藏字段解析，适配 Android 12–16 `AppOpsService` 方法签名。
+          - **防摇一摇真传感器拦截（纯 LSP 零 Root）**：通过 `sensorservice` Binder 直接静音加速度计与陀螺仪，「启动时关闭」在开屏广告窗口（5.5 秒）精准拦截摇一摇后自动恢复。
+          - **体验与外观优化**：移除应用图标强制外框、新增第三方图标包选择（ADW / Nova / Lawnchair）、修复首页设置弹窗反复弹出、修复应用锁取消后退回主界面问题、补全隐藏应用列表 `getInstalledApplications` Hook 并清理未实现空壳选项。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
@@ -147,7 +146,7 @@ jobs:
           - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
 
           ### 使用说明
-          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域已静态锁定系统框架 \`system\`）并重启一次即可零 Root 生效（支持 LSPosed 2.2+ 热更新）。
+          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：`系统框架 system`，如需「虚拟相册」额外勾选 `媒体存储 MediaProvider`）并重启一次即可零 Root 生效。
           2. 无需授予 Root 权限；重启前自动回退可选 Root 通道，重启后自动切换纯 LSP 零 Root 通道。
           3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
           EOF

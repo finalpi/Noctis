@@ -15,7 +15,8 @@ enum class FeatureRoute(val title: String) {
     ALL_APPS("查看全部应用"),
     APP_DETAIL("应用详情与组件管理"),
 
-    // 隐私 (9)
+    // 隐私 (10)
+    VIRTUAL_GALLERY("虚拟相册"),
     PRIVACY_CHEAT("隐匿"),
     APP_OPS("权限管理"),
     APP_LOCK("应用锁"),

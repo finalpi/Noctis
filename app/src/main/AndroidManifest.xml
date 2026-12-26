@@ -67,7 +67,9 @@
             android:name=".ui.AppLockActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity="io.github.noctis.applock"
             android:theme="@style/Theme.Noctis" />
 
         <activity
@@ -76,6 +78,27 @@
             android:exported="true"
             android:launchMode="singleTop"
             android:theme="@style/Theme.Noctis.Transparent" />
+
+        <activity
+            android:name=".ui.VirtualGalleryShareActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="放行到 Noctis 虚拟相册"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.Noctis.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+            </intent-filter>
+        </activity>
 
         <service
             android:name=".service.FreezeAllTileService"

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PhonelinkLock
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SensorsOff
 import androidx.compose.material.icons.outlined.Shield
@@ -158,6 +159,12 @@ fun ToolboxScreen(
             title = "隐私与权限保护",
             tint = ext.emerald,
             tiles = listOf(
+                ToolTile(
+                    title = "虚拟相册",
+                    subtitle = if (cfg.virtualGalleryEnabled) "${cfg.virtualGalleryAllowedFolders.size} 目录 · ${cfg.virtualGalleryTempItems.count { it.isActive() }} 临时" else "隔离相册与临时放行",
+                    keywords = "虚拟相册 截图 照片 隐私 相册隔离 gallery photo",
+                    icon = Icons.Outlined.PhotoLibrary
+                ) { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
                 ToolTile(
                     title = "应用锁",
                     subtitle = if (cfg.appLockPkgs.isNotEmpty()) "${cfg.appLockPkgs.size} 个已加锁" else "指纹 / PIN 验证",

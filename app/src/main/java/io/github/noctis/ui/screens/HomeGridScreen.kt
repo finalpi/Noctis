@@ -30,10 +30,12 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -42,11 +44,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +69,8 @@ import androidx.compose.ui.unit.dp
 import io.github.noctis.root.RootProcessController
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.FreezeDrawerActivity
+import io.github.noctis.ui.IconPackManager
+import io.github.noctis.ui.InstalledIconPack
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.theme.AnimatedArcGauge
@@ -90,7 +97,8 @@ fun HomeGridScreen(
     state: MainUiState,
     vm: MainViewModel,
     onNavigate: (FeatureRoute) -> Unit,
-    openSettingsTrigger: Int = 0
+    showSettingsSheet: Boolean = false,
+    onSetShowSettingsSheet: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalNoctisColors.current
@@ -99,12 +107,10 @@ fun HomeGridScreen(
     val runtimeActive = runtimeStatus?.active == true
     val xposedOk = state.xposedState.connected && state.xposedState.hasSystemScope
 
-    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showIconPackDialog by remember { mutableStateOf(false) }
+    var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
+    val selectedIconPackPkg by IconPackManager.selectedPack.collectAsState()
     var isPullRefreshing by remember { mutableStateOf(false) }
-
-    LaunchedEffect(openSettingsTrigger) {
-        if (openSettingsTrigger > 0) showSettingsSheet = true
-    }
 
     LaunchedEffect(state.loading, state.busy) {
         if (!state.loading && !state.busy && isPullRefreshing) {
@@ -413,8 +419,15 @@ fun HomeGridScreen(
     // Home Quick Settings & Migration BottomSheet
     if (showSettingsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val currentPackLabel = remember(selectedIconPackPkg, context) {
+            if (selectedIconPackPkg.isBlank()) "系统默认"
+            else runCatching {
+                val ai = context.packageManager.getApplicationInfo(selectedIconPackPkg, 0)
+                context.packageManager.getApplicationLabel(ai).toString()
+            }.getOrDefault(selectedIconPackPkg)
+        }
         ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
+            onDismissRequest = { onSetShowSettingsSheet(false) },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -439,13 +452,26 @@ fun HomeGridScreen(
                         checked = cfg.oneKeyBoostFreezeAppEnabled,
                         onCheckedChange = { v -> vm.updateConfig { it.copy(oneKeyBoostFreezeAppEnabled = v) } }
                     )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisActionRow(
+                        title = "应用图标包",
+                        subtitle = "支持 ADW / Nova / Lawnchair 第三方图标包",
+                        trailingText = currentPackLabel,
+                        icon = Icons.Outlined.Palette,
+                        iconTint = ext.violet,
+                        onClick = {
+                            installedIconPacks = IconPackManager.listInstalledIconPacks(context)
+                            onSetShowSettingsSheet(false)
+                            showIconPackDialog = true
+                        }
+                    )
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
                         onClick = {
                             vm.pinOneKeyBoostShortcut()
-                            showSettingsSheet = false
+                            onSetShowSettingsSheet(false)
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
@@ -456,7 +482,7 @@ fun HomeGridScreen(
                     }
                     OutlinedButton(
                         onClick = {
-                            showSettingsSheet = false
+                            onSetShowSettingsSheet(false)
                             vm.scanLegacyConfig()
                         },
                         shape = RoundedCornerShape(14.dp),
@@ -471,6 +497,70 @@ fun HomeGridScreen(
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showIconPackDialog) {
+        AlertDialog(
+            onDismissRequest = { showIconPackDialog = false },
+            title = { Text("选择应用图标包") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                IconPackManager.selectIconPack(context, "")
+                                showIconPackDialog = false
+                            }
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = selectedIconPackPkg.isBlank(), onClick = null)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text("系统默认图标", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("原生应用图标，无额外外框", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (installedIconPacks.isEmpty()) {
+                        Text(
+                            "未检测到已安装的第三方图标包（支持 Nova / ADW / Lawnchair 图标包）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    } else {
+                        installedIconPacks.forEach { pack ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        IconPackManager.selectIconPack(context, pack.packageName)
+                                        showIconPackDialog = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = selectedIconPackPkg == pack.packageName, onClick = null)
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(pack.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(pack.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIconPackDialog = false }) { Text("关闭") }
+            }
+        )
     }
 
     // One-Key Boost Result BottomSheet
@@ -539,7 +629,7 @@ fun HomeGridScreen(
                     OutlinedButton(
                         onClick = {
                             vm.dismissBoostResult()
-                            showSettingsSheet = true
+                            onSetShowSettingsSheet(true)
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)

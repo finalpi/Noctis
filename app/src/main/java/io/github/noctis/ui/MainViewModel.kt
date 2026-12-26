@@ -25,6 +25,8 @@ import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
+import io.github.noctis.model.VirtualGalleryPolicy
+import io.github.noctis.model.VirtualGalleryTempItem
 import io.github.noctis.proxy.InstalledProxyApp
 import io.github.noctis.proxy.ProxyAppManager
 import io.github.noctis.root.AndroidUserRecord
@@ -669,6 +671,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (targetName != null) {
             _uiState.update { it.copy(message = "已删除模板「$targetName」") }
         }
+    }
+
+    // --- Global Virtual Gallery (MediaProvider Hook) ---
+    fun toggleVirtualGalleryFolder(rawPath: String) {
+        val folder = VirtualGalleryPolicy.normalizeFolderPath(rawPath)
+        if (folder.isBlank()) return
+        updateConfig { cfg ->
+            val next = if (folder in cfg.virtualGalleryAllowedFolders) {
+                cfg.virtualGalleryAllowedFolders - folder
+            } else {
+                cfg.virtualGalleryAllowedFolders + folder
+            }
+            cfg.copy(virtualGalleryAllowedFolders = next)
+        }
+    }
+
+    fun addVirtualGalleryFolder(rawPath: String) {
+        val folder = VirtualGalleryPolicy.normalizeFolderPath(rawPath)
+        if (folder.isBlank()) return
+        updateConfig { cfg ->
+            cfg.copy(virtualGalleryAllowedFolders = cfg.virtualGalleryAllowedFolders + folder)
+        }
+        _uiState.update { it.copy(message = "已添加允许目录：$folder") }
+    }
+
+    fun toggleVirtualGalleryApp(target: UserPkg) {
+        updateConfig { cfg ->
+            if (cfg.virtualGalleryGlobalMode) {
+                cfg.copy(virtualGalleryWhitelistPkgs = toggleIn(cfg.virtualGalleryWhitelistPkgs, target))
+            } else {
+                cfg.copy(virtualGalleryTargetPkgs = toggleIn(cfg.virtualGalleryTargetPkgs, target))
+            }
+        }
+    }
+
+    fun addVirtualGalleryTempItems(items: List<VirtualGalleryTempItem>, ttlMs: Long, ttlLabel: String) {
+        val now = System.currentTimeMillis()
+        val stamped = items.map {
+            it.copy(addedAtMs = now, expiresAtMs = if (ttlMs > 0L) now + ttlMs else 0L)
+        }
+        updateConfig { cfg ->
+            val activeOld = cfg.virtualGalleryTempItems.filter { it.isActive(now) }
+            val merged = VirtualGalleryShareActivity.mergeTempItems(activeOld, stamped)
+            cfg.copy(virtualGalleryEnabled = true, virtualGalleryTempItems = merged)
+        }
+        _uiState.update { it.copy(message = "已临时放行 ${stamped.size} 张媒体到虚拟相册（$ttlLabel）") }
+    }
+
+    fun removeVirtualGalleryTempItem(item: VirtualGalleryTempItem) {
+        updateConfig { cfg ->
+            cfg.copy(
+                virtualGalleryTempItems = cfg.virtualGalleryTempItems.filterNot {
+                    (item.mediaId > 0L && it.mediaId == item.mediaId) ||
+                        (item.path.isNotBlank() && it.path == item.path)
+                }
+            )
+        }
+    }
+
+    fun clearVirtualGalleryTempItems() {
+        updateConfig { cfg -> cfg.copy(virtualGalleryTempItems = emptyList()) }
+        _uiState.update { it.copy(message = "已清空全部临时放行照片") }
     }
 
     fun applyImportedFullConfig(newConfig: NoctisConfig) {

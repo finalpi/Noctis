@@ -10,7 +10,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,12 +34,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.noctis.root.RootAppController
-import io.github.noctis.ui.theme.LocalNoctisColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object AppIconCache {
     private val cache = LruCache<String, ImageBitmap>(240)
+
+    fun clear() {
+        cache.evictAll()
+    }
 
     fun getCached(packageName: String): ImageBitmap? = cache.get(packageName)
 
@@ -47,8 +50,10 @@ object AppIconCache {
         cache.get(packageName)?.let { return it }
         return withContext(Dispatchers.IO) {
             cache.get(packageName)?.let { return@withContext it }
-            val drawable = RootAppController.loadAppIcon(context, packageName) ?: return@withContext null
-            val bmp = drawableToBitmap(drawable, 112).asImageBitmap()
+            val drawable = IconPackManager.loadThemedDrawable(context, packageName)
+                ?: RootAppController.loadAppIcon(context, packageName)
+                ?: return@withContext null
+            val bmp = drawableToBitmap(drawable, 128).asImageBitmap()
             cache.put(packageName, bmp)
             bmp
         }
@@ -74,22 +79,22 @@ fun AppIconImage(
     size: Dp = 44.dp
 ) {
     val context = LocalContext.current
-    val ext = LocalNoctisColors.current
-    var icon by remember(packageName) { mutableStateOf(AppIconCache.getCached(packageName)) }
+    val packVersion by IconPackManager.version.collectAsState()
+    var icon by remember(packageName, packVersion) { mutableStateOf(AppIconCache.getCached(packageName)) }
 
-    LaunchedEffect(packageName) {
+    LaunchedEffect(packageName, packVersion) {
         if (icon == null) {
             icon = AppIconCache.getOrLoad(context, packageName)
         }
     }
 
     val targetAlpha by animateFloatAsState(
-        targetValue = if (isFrozen) 0.58f else 1f,
+        targetValue = if (isFrozen) 0.56f else 1f,
         animationSpec = tween(220),
         label = "icon_frozen_alpha"
     )
     val saturation by animateFloatAsState(
-        targetValue = if (isFrozen) 0.25f else 1f,
+        targetValue = if (isFrozen) 0.22f else 1f,
         animationSpec = tween(260),
         label = "icon_frozen_sat"
     )
@@ -98,26 +103,23 @@ fun AppIconImage(
         else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(saturation) })
     }
 
-    val shape = RoundedCornerShape(size * 0.28f)
-    val mod = Modifier
-        .size(size)
-        .clip(shape)
-        .then(
-            if (isFrozen) Modifier.border(1.dp, ext.frost.copy(alpha = 0.45f), shape)
-            else Modifier
-        )
-        .alpha(targetAlpha)
-
     if (icon != null) {
+        // Render icon cleanly with its native / icon-pack silhouette — no forced outer border or clip frame
         Image(
             bitmap = icon!!,
             contentDescription = label,
             colorFilter = colorFilter,
-            modifier = mod
+            modifier = Modifier
+                .size(size)
+                .alpha(targetAlpha)
         )
     } else {
         Box(
-            modifier = mod.background(MaterialTheme.colorScheme.secondaryContainer),
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(size * 0.25f))
+                .background(MaterialTheme.colorScheme.secondaryContainer)
+                .alpha(targetAlpha),
             contentAlignment = Alignment.Center
         ) {
             Text(

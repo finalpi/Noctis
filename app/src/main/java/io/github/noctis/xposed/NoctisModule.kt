@@ -9,6 +9,9 @@ class NoctisModule : XposedModule() {
     @Volatile
     private var engine: SystemServerEngine? = null
 
+    @Volatile
+    private var mediaHook: MediaProviderHook? = null
+
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
         log(Log.INFO, TAG, "Loaded in process=${param.processName}, isSystemServer=${param.isSystemServer}")
     }
@@ -20,8 +23,15 @@ class NoctisModule : XposedModule() {
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        if (param.packageName == "com.android.providers.settings") {
-            engine?.onSettingsProviderReady(param.classLoader)
+        when (param.packageName) {
+            "com.android.providers.settings" -> engine?.onSettingsProviderReady(param.classLoader)
+            "com.android.providers.media.module",
+            "com.google.android.providers.media.module",
+            "com.android.providers.media" -> {
+                if (mediaHook == null) {
+                    mediaHook = MediaProviderHook(this, param.classLoader).also { it.install() }
+                }
+            }
         }
     }
 

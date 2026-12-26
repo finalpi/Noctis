@@ -110,6 +110,7 @@ import io.github.noctis.ui.screens.TaskBlurScreen
 import io.github.noctis.ui.screens.TaskCleanScreen
 import io.github.noctis.ui.screens.ToolboxScreen
 import io.github.noctis.ui.screens.TrampolineScreen
+import io.github.noctis.ui.screens.VirtualGalleryScreen
 import io.github.noctis.ui.screens.WakeLockScreen
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -125,6 +126,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        IconPackManager.init(applicationContext)
         consumeRouteIntent(intent)
         setContent {
             NoctisTheme {
@@ -192,7 +194,7 @@ private fun NoctisRoot(
     var transitionKind by remember { mutableStateOf(NavTransitionKind.TAB) }
     var tabDirection by remember { mutableIntStateOf(1) }
     var refreshSpinStep by remember { mutableIntStateOf(0) }
-    var homeSheetTrigger by remember { mutableIntStateOf(0) }
+    var showHomeSettings by remember { mutableStateOf(false) }
 
     val currentRoute = backStack.last()
     val isPrimaryScreen = backStack.size == 1 && currentRoute in PRIMARY_ROUTES
@@ -283,7 +285,7 @@ private fun NoctisRoot(
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                homeSheetTrigger++
+                                showHomeSettings = true
                             }
                         ) {
                             Icon(Icons.Outlined.Tune, contentDescription = "设置与迁移")
@@ -361,7 +363,8 @@ private fun NoctisRoot(
                                 state = state,
                                 vm = vm,
                                 onNavigate = ::navigate,
-                                openSettingsTrigger = homeSheetTrigger
+                                showSettingsSheet = showHomeSettings,
+                                onSetShowSettingsSheet = { showHomeSettings = it }
                             )
                             FeatureRoute.TOOLBOX -> ToolboxScreen(state, vm, onNavigate = ::navigate)
 
@@ -399,6 +402,7 @@ private fun NoctisRoot(
                             FeatureRoute.APP_DETAIL -> AppDetailScreen(state, vm)
 
                             // 隐私
+                            FeatureRoute.VIRTUAL_GALLERY -> VirtualGalleryScreen(state, vm)
                             FeatureRoute.PRIVACY_CHEAT -> PrivacyCheatScreen(state, vm)
                             FeatureRoute.APP_OPS -> AppOpsStandaloneScreen(state, vm)
                             FeatureRoute.APP_LOCK -> AppLockScreen(state, vm)

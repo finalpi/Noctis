@@ -146,6 +146,15 @@ data class NoctisConfig(
     // 21. User Custom Optimization Templates (自定义优化模板)
     val customTemplates: List<CustomOptimizationTemplate> = emptyList(),
 
+    // 22. Global Virtual Gallery (全局虚拟相册 - MediaProvider Hook)
+    val virtualGalleryEnabled: Boolean = false,
+    val virtualGalleryGlobalMode: Boolean = true,
+    val virtualGalleryAllowSelfOwned: Boolean = true,
+    val virtualGalleryAllowedFolders: Set<String> = VirtualGalleryPolicy.DEFAULT_ALLOWED_FOLDERS,
+    val virtualGalleryWhitelistPkgs: Set<UserPkg> = emptySet(),
+    val virtualGalleryTargetPkgs: Set<UserPkg> = emptySet(),
+    val virtualGalleryTempItems: List<VirtualGalleryTempItem> = emptyList(),
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

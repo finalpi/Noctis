@@ -20,11 +20,15 @@ import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Parcel
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.ResultReceiver
 import android.os.SystemClock
 import android.os.UserHandle
 import android.widget.Toast
 import io.github.noctis.model.UserPkg
+import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
@@ -760,28 +764,99 @@ class SystemBridge(
     }
 
     fun strOpToOpCode(opName: String): Int {
-        // Prefer strDebugOpToOp first since MANAGED_APP_OPS uses uppercase debug op names (e.g. RUN_IN_BACKGROUND)
+        val upper = opName.trim().uppercase()
+        if (upper.isEmpty()) return -1
+        // 1. Try hidden AppOpsManager.strDebugOpToOp via declared method (works on Android 10-16)
         runCatching {
-            val m = AppOpsManager::class.java.methods.firstOrNull {
-                it.name == "strDebugOpToOp" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
-            }
-            val code = m?.invoke(null, opName) as? Int
+            val m = AppOpsManager::class.java.getDeclaredMethod("strDebugOpToOp", String::class.java)
+            m.isAccessible = true
+            val code = m.invoke(null, upper) as? Int
             if (code != null && code >= 0) return code
         }
-        return runCatching {
-            val m = AppOpsManager::class.java.methods.firstOrNull {
-                it.name == "strOpToOp" && it.parameterTypes.size == 1 && it.parameterTypes[0] == String::class.java
-            } ?: return -1
-            (m.invoke(null, "android:${opName.lowercase()}") as? Int)
+        // 2. Scan AppOpsManager.sOpNames array directly (always exact for current ROM/SDK)
+        runCatching {
+            val f = AppOpsManager::class.java.getDeclaredField("sOpNames")
+            f.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val arr = f.get(null) as? Array<String>
+            if (arr != null) {
+                val idx = arr.indexOfFirst { it.equals(upper, ignoreCase = true) }
+                if (idx >= 0) return idx
+            }
+        }
+        // 3. Try AppOpsManager.strOpToOp("android:<lower>") via declared method
+        runCatching {
+            val m = AppOpsManager::class.java.getDeclaredMethod("strOpToOp", String::class.java)
+            m.isAccessible = true
+            val code = (m.invoke(null, "android:${upper.lowercase()}") as? Int)
                 ?: (m.invoke(null, opName) as? Int)
-                ?: -1
-        }.getOrDefault(-1)
+            if (code != null && code >= 0) return code
+        }
+        // 4. Static AOSP fallback table for all managed AppOps
+        return FALLBACK_OP_CODES[upper] ?: -1
+    }
+
+    /**
+     * Reads true configured AppOp modes (combining package-level & uid-level ops)
+     * using IAppOpsService.getOpsForPackage + getUidOps, avoiding checkOperation's
+     * foreground-downgrade distortion.
+     */
+    fun getAppOpModes(opCodes: IntArray, uid: Int, pkg: String): Map<Int, Int> {
+        val svc = getIAppOpsService() ?: return emptyMap()
+        val result = linkedMapOf<Int, Int>()
+        withClearedIdentity {
+            fun collectOps(rawList: Any?) {
+                val pkgOpsList = rawList as? List<*> ?: return
+                for (pkgOps in pkgOpsList) {
+                    if (pkgOps == null) continue
+                    val ops = runCatching { pkgOps.javaClass.getMethod("getOps").invoke(pkgOps) as? List<*> }
+                        .getOrNull() ?: continue
+                    for (entry in ops) {
+                        if (entry == null) continue
+                        val opInt = runCatching {
+                            entry.javaClass.getDeclaredMethod("getOp").apply { isAccessible = true }.invoke(entry) as? Int
+                        }.getOrNull() ?: runCatching {
+                            val opStr = entry.javaClass.getMethod("getOpStr").invoke(entry) as? String
+                            if (!opStr.isNullOrBlank()) strOpToOpCode(opStr.removePrefix("android:")) else -1
+                        }.getOrDefault(-1)
+                        val mode = runCatching {
+                            entry.javaClass.getMethod("getMode").invoke(entry) as? Int
+                        }.getOrNull() ?: continue
+                        if (opInt >= 0) result[opInt] = mode
+                    }
+                }
+            }
+
+            // Package-level stored ops
+            runCatching {
+                val m = svc.javaClass.methods.firstOrNull {
+                    it.name == "getOpsForPackage" && it.parameterTypes.size == 3
+                }
+                if (m != null) collectOps(m.invoke(svc, uid, pkg, opCodes))
+            }
+            // UID-level stored ops override default when present
+            runCatching {
+                val m = svc.javaClass.methods.firstOrNull {
+                    it.name == "getUidOps" && it.parameterTypes.size == 2
+                }
+                if (m != null) collectOps(m.invoke(svc, uid, opCodes))
+            }
+        }
+        return result
     }
 
     fun getAppOpMode(opCode: Int, uid: Int, pkg: String): Int {
+        val stored = getAppOpModes(intArrayOf(opCode), uid, pkg)[opCode]
+        if (stored != null) return stored
         val svc = getIAppOpsService() ?: return AppOpsManager.MODE_DEFAULT
         return withClearedIdentity {
             runCatching {
+                val rawMethod = svc.javaClass.methods.firstOrNull {
+                    it.name == "checkOperationRaw" && it.parameterTypes.size == 3
+                }
+                if (rawMethod != null) {
+                    return@runCatching (rawMethod.invoke(svc, opCode, uid, pkg) as? Int) ?: AppOpsManager.MODE_DEFAULT
+                }
                 val m = svc.javaClass.methods.firstOrNull {
                     it.name == "checkOperation" && it.parameterTypes.size == 3
                 } ?: return@runCatching AppOpsManager.MODE_DEFAULT
@@ -796,20 +871,65 @@ class SystemBridge(
             runCatching {
                 var ok = false
                 svc.javaClass.methods.firstOrNull {
-                    it.name == "setMode" && it.parameterTypes.size == 4
-                }?.let { m ->
-                    m.invoke(svc, opCode, uid, pkg, mode)
-                    ok = true
-                }
-                svc.javaClass.methods.firstOrNull {
                     it.name == "setUidMode" && it.parameterTypes.size == 3
                 }?.let { m ->
-                    runCatching { m.invoke(svc, opCode, uid, mode) }
-                    ok = true
+                    runCatching {
+                        m.invoke(svc, opCode, uid, mode)
+                        ok = true
+                    }
+                }
+                svc.javaClass.methods.firstOrNull {
+                    it.name == "setMode" && it.parameterTypes.size == 4
+                }?.let { m ->
+                    runCatching {
+                        m.invoke(svc, opCode, uid, pkg, mode)
+                        ok = true
+                    }
                 }
                 ok
             }.onFailure {
                 logWarn("setAppOpMode failed op=$opCode uid=$uid pkg=$pkg mode=$mode", it)
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Pure-LSP zero-Root native SensorService UID sensor mute (blocks accelerometer & gyroscope
+     * for shake-to-open ads!) via Binder SHELL_COMMAND_TRANSACTION on "sensorservice".
+     */
+    fun setSensorUidState(pkg: String, idle: Boolean): Boolean {
+        if (pkg.isBlank()) return false
+        return withClearedIdentity {
+            runCatching {
+                val smClass = Class.forName("android.os.ServiceManager", false, classLoader)
+                val getService = smClass.getDeclaredMethod("getService", String::class.java)
+                val binder = getService.invoke(null, "sensorservice") as? IBinder ?: return@runCatching false
+                val devNull = File("/dev/null")
+                val inFd = ParcelFileDescriptor.open(devNull, ParcelFileDescriptor.MODE_READ_ONLY)
+                val outFd = ParcelFileDescriptor.open(devNull, ParcelFileDescriptor.MODE_WRITE_ONLY)
+                val errFd = ParcelFileDescriptor.open(devNull, ParcelFileDescriptor.MODE_WRITE_ONLY)
+                val data = Parcel.obtain()
+                val reply = Parcel.obtain()
+                try {
+                    data.writeFileDescriptor(inFd.fileDescriptor)
+                    data.writeFileDescriptor(outFd.fileDescriptor)
+                    data.writeFileDescriptor(errFd.fileDescriptor)
+                    data.writeStringArray(arrayOf("set-uid-state", pkg, if (idle) "idle" else "active"))
+                    data.writeStrongBinder(null) // ShellCallback
+                    ResultReceiver(null).writeToParcel(data, 0)
+                    val txCode = ('_'.code shl 24) or ('C'.code shl 16) or ('M'.code shl 8) or 'D'.code
+                    binder.transact(txCode, data, reply, 0)
+                    reply.readException()
+                    true
+                } finally {
+                    data.recycle()
+                    reply.recycle()
+                    runCatching { inFd.close() }
+                    runCatching { outFd.close() }
+                    runCatching { errFd.close() }
+                }
+            }.onFailure {
+                logWarn("setSensorUidState($pkg, idle=$idle) failed", it)
             }.getOrDefault(false)
         }
     }
@@ -1045,5 +1165,43 @@ class SystemBridge(
 
     companion object {
         const val MODE_IGNORED = AppOpsManager.MODE_IGNORED
+
+        private val FALLBACK_OP_CODES: Map<String, Int> = mapOf(
+            "COARSE_LOCATION" to 0,
+            "FINE_LOCATION" to 1,
+            "VIBRATE" to 3,
+            "READ_CONTACTS" to 4,
+            "WRITE_CONTACTS" to 5,
+            "READ_CALL_LOG" to 6,
+            "POST_NOTIFICATION" to 11,
+            "READ_SMS" to 14,
+            "WRITE_SETTINGS" to 23,
+            "SYSTEM_ALERT_WINDOW" to 24,
+            "CAMERA" to 26,
+            "RECORD_AUDIO" to 27,
+            "PLAY_AUDIO" to 28,
+            "READ_CLIPBOARD" to 29,
+            "WRITE_CLIPBOARD" to 30,
+            "TAKE_MEDIA_BUTTONS" to 31,
+            "TAKE_AUDIO_FOCUS" to 32,
+            "WAKE_LOCK" to 40,
+            "MONITOR_LOCATION" to 41,
+            "MONITOR_HIGH_POWER_LOCATION" to 42,
+            "GET_USAGE_STATS" to 43,
+            "TOAST_WINDOW" to 45,
+            "READ_PHONE_STATE" to 51,
+            "BODY_SENSORS" to 56,
+            "MOCK_LOCATION" to 58,
+            "READ_EXTERNAL_STORAGE" to 59,
+            "WRITE_EXTERNAL_STORAGE" to 60,
+            "RUN_IN_BACKGROUND" to 63,
+            "REQUEST_INSTALL_PACKAGES" to 66,
+            "RUN_ANY_IN_BACKGROUND" to 70,
+            "START_FOREGROUND" to 76,
+            "ACTIVITY_RECOGNITION" to 79,
+            "READ_DEVICE_IDENTIFIERS" to 89,
+            "MANAGE_EXTERNAL_STORAGE" to 92,
+            "SCHEDULE_EXACT_ALARM" to 107
+        )
     }
 }

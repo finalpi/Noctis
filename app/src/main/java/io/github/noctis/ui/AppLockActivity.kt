@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -77,8 +78,17 @@ class AppLockActivity : ComponentActivity() {
                 completeUnlock()
             }
         } else {
-            finish()
+            cancelAndGoHome()
         }
+    }
+
+    private fun cancelAndGoHome() {
+        val home = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_HOME)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        runCatching { startActivity(home) }
+        finishAndRemoveTask()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,13 +122,14 @@ class AppLockActivity : ComponentActivity() {
 
         setContent {
             NoctisTheme {
+                BackHandler { cancelAndGoHome() }
                 Surface(modifier = Modifier.fillMaxSize()) {
                     if (cfg.appLockMethod == AppLockMethod.SYSTEM && systemPromptAvailable) {
                         SystemLockWaitingScreen(
                             appLabel = appLabel,
                             customHint = cfg.appLockCustomHint,
                             onRetry = { launchSystemCredentialPrompt() },
-                            onCancel = { finish() }
+                            onCancel = { cancelAndGoHome() }
                         )
                     } else {
                         AppLockKeypadScreen(
@@ -127,7 +138,7 @@ class AppLockActivity : ComponentActivity() {
                             storedHash = cfg.appLockPinHash,
                             customHint = cfg.appLockCustomHint,
                             onVerified = { completeUnlock() },
-                            onCancel = { finish() }
+                            onCancel = { cancelAndGoHome() }
                         )
                     }
                 }

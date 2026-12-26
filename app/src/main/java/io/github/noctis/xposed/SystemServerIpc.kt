@@ -684,12 +684,25 @@ class SystemServerIpc(
         val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
         val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
         val opNames = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS) ?: return okJson("{}")
-        val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, uid)
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val pi = bridge.getPackageInfo(pkg, flags, uid)
         val appUid = pi?.applicationInfo?.uid ?: return okJson("{}")
-        val obj = JSONObject()
+        val nameToCode = linkedMapOf<String, Int>()
         for (name in opNames) {
             val code = bridge.strOpToOpCode(name)
-            val modeInt = if (code >= 0) bridge.getAppOpMode(code, appUid, pkg) else AppOpsManager.MODE_DEFAULT
+            if (code >= 0) nameToCode[name] = code
+        }
+        val storedMap = if (nameToCode.isNotEmpty()) {
+            bridge.getAppOpModes(nameToCode.values.distinct().toIntArray(), appUid, pkg)
+        } else emptyMap()
+        val obj = JSONObject()
+        for (name in opNames) {
+            val code = nameToCode[name] ?: -1
+            val modeInt = if (code >= 0) {
+                storedMap[code] ?: AppOpsManager.MODE_DEFAULT
+            } else {
+                AppOpsManager.MODE_DEFAULT
+            }
             obj.put(name, opModeIntToString(modeInt))
         }
         return okJson(obj.toString())
@@ -700,7 +713,8 @@ class SystemServerIpc(
         val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
         val opName = args.getString(NoctisRpcProtocol.KEY_OP_NAME) ?: return errBundle("missing op")
         val modeStr = args.getString(NoctisRpcProtocol.KEY_MODE) ?: "default"
-        val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, uid)
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val pi = bridge.getPackageInfo(pkg, flags, uid)
         val appUid = pi?.applicationInfo?.uid ?: return errBundle("uid not found for $pkg")
         val code = bridge.strOpToOpCode(opName)
         if (code < 0) return errBundle("unknown op: $opName")
@@ -713,12 +727,15 @@ class SystemServerIpc(
         val pkgs = args.getStringArray(NoctisRpcProtocol.KEY_TARGETS) ?: return okJson("{}")
         val code = bridge.strOpToOpCode(opName)
         if (code < 0) return okJson("{}")
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val singleCode = intArrayOf(code)
         val obj = JSONObject()
         for (pkg in pkgs) {
-            val pi = bridge.getPackageInfo(pkg, PackageManager.MATCH_DISABLED_COMPONENTS, 0) ?: continue
+            val pi = bridge.getPackageInfo(pkg, flags, 0) ?: continue
             val appUid = pi.applicationInfo?.uid ?: continue
-            val mode = opModeIntToString(bridge.getAppOpMode(code, appUid, pkg))
-            if (mode != "allow" && mode != "default") {
+            val stored = bridge.getAppOpModes(singleCode, appUid, pkg)[code] ?: AppOpsManager.MODE_DEFAULT
+            val mode = opModeIntToString(stored)
+            if (mode != "default") {
                 obj.put(pkg, mode)
             }
         }

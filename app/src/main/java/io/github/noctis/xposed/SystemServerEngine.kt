@@ -18,6 +18,7 @@ import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.ProfileTrigger
+import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.UserPkg
 import io.github.libxposed.api.XposedInterface
 import java.io.File
@@ -126,6 +127,7 @@ class SystemServerEngine(
         statusWriter = statusWriter,
         configProvider = { config },
         configUpdater = { newCfg, source ->
+            val prevCfg = config
             config = newCfg
             statusWriter.setConfigSource(source)
             statusWriter.recordEvent(
@@ -133,6 +135,7 @@ class SystemServerEngine(
                 "config",
                 "Updated ($source): freeze=${newCfg.smartFreezePkgs.size}, bg=${newCfg.bgRestrictPkgs.size}, im=${newCfg.imRelayPkgs.size}"
             )
+            syncSensorUidStates(prevCfg, newCfg)
             rescheduleImRelayPulse()
         },
         amsProvider = { amsInstance },
@@ -269,6 +272,7 @@ class SystemServerEngine(
         runCatching {
             val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
             if (!raw.isNullOrBlank()) {
+                val prevCfg = config
                 config = ConfigCodec.decodeConfig(raw)
                 statusWriter.setConfigSource(reason)
                 statusWriter.recordEvent(
@@ -276,6 +280,7 @@ class SystemServerEngine(
                     "config",
                     "Reloaded ($reason): freeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size}, standby=${config.smartStandbyPkgs.size}"
                 )
+                syncSensorUidStates(prevCfg, config)
                 rescheduleImRelayPulse()
             }
         }.onFailure {
@@ -475,6 +480,42 @@ class SystemServerEngine(
         // 4. IM Push Delegate: auto-clear delegated notification when user opens the IM app
         if (cfg.imRelayEnabled && current in cfg.imRelayPkgs) {
             dispatchClearDelegatedPush(current)
+        }
+        // 5. Pure-LSP Anti-Shake Sensor Off: mute accelerometer/gyroscope via native sensorservice
+        if (!PolicyEngine.isProtectedCorePackage(current.packageName)) {
+            val mode = cfg.sensorOffModes[current] ?: SensorOffMode.DEFAULT
+            if (cfg.globalSensorOff || (cfg.sensorOffEnabled && mode == SensorOffMode.ALWAYS)) {
+                workerHandler?.post { bridge.setSensorUidState(current.packageName, idle = true) }
+            } else if (cfg.sensorOffEnabled && mode == SensorOffMode.ON_START) {
+                workerHandler?.post { bridge.setSensorUidState(current.packageName, idle = true) }
+                workerHandler?.postDelayed({
+                    val latest = config
+                    val stillAlways = latest.globalSensorOff ||
+                        (latest.sensorOffEnabled && latest.sensorOffModes[current] == SensorOffMode.ALWAYS)
+                    if (!stillAlways) {
+                        bridge.setSensorUidState(current.packageName, idle = false)
+                    }
+                }, 5500L)
+            }
+        }
+    }
+
+    private fun syncSensorUidStates(prevCfg: NoctisConfig, newCfg: NoctisConfig) {
+        val h = workerHandler ?: return
+        val prevAlways = prevCfg.sensorOffModes.filterValues { it == SensorOffMode.ALWAYS }.keys.map { it.packageName }.toSet()
+        val newAlways = if (newCfg.sensorOffEnabled) {
+            newCfg.sensorOffModes.filterValues { it == SensorOffMode.ALWAYS }.keys.map { it.packageName }.toSet()
+        } else emptySet()
+        val toIdle = newAlways - prevAlways
+        val toActive = prevAlways - newAlways
+        if (toIdle.isEmpty() && toActive.isEmpty()) return
+        h.post {
+            toIdle.forEach { pkg ->
+                if (!PolicyEngine.isProtectedCorePackage(pkg)) bridge.setSensorUidState(pkg, idle = true)
+            }
+            toActive.forEach { pkg ->
+                if (!PolicyEngine.isProtectedCorePackage(pkg)) bridge.setSensorUidState(pkg, idle = false)
+            }
         }
     }
 

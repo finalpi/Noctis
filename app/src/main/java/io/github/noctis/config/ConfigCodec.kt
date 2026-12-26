@@ -24,6 +24,8 @@ import io.github.noctis.model.StartBlockRecord
 import io.github.noctis.model.TemplateRuleAction
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
+import io.github.noctis.model.VirtualGalleryPolicy
+import io.github.noctis.model.VirtualGalleryTempItem
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -250,6 +252,26 @@ object ConfigCodec {
         }
         obj.put("customTemplates", customTplArr)
 
+        obj.put("virtualGalleryEnabled", config.virtualGalleryEnabled)
+        obj.put("virtualGalleryGlobalMode", config.virtualGalleryGlobalMode)
+        obj.put("virtualGalleryAllowSelfOwned", config.virtualGalleryAllowSelfOwned)
+        obj.put("virtualGalleryAllowedFolders", JSONArray(config.virtualGalleryAllowedFolders.sorted()))
+        obj.put("virtualGalleryWhitelistPkgs", encodePkgSet(config.virtualGalleryWhitelistPkgs))
+        obj.put("virtualGalleryTargetPkgs", encodePkgSet(config.virtualGalleryTargetPkgs))
+        val vgTempArr = JSONArray()
+        config.virtualGalleryTempItems.forEach { item ->
+            vgTempArr.put(
+                JSONObject()
+                    .put("id", item.mediaId)
+                    .put("path", item.path)
+                    .put("name", item.displayName)
+                    .put("added", item.addedAtMs)
+                    .put("expires", item.expiresAtMs)
+                    .put("targetPkg", item.targetPackage)
+            )
+        }
+        obj.put("virtualGalleryTempItems", vgTempArr)
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -409,6 +431,26 @@ object ConfigCodec {
                 }
             }
 
+            val vgFolders = if (obj.has("virtualGalleryAllowedFolders")) {
+                decodeStringSet(obj.optJSONArray("virtualGalleryAllowedFolders"))
+            } else {
+                VirtualGalleryPolicy.DEFAULT_ALLOWED_FOLDERS
+            }
+            val vgTemps = mutableListOf<VirtualGalleryTempItem>()
+            obj.optJSONArray("virtualGalleryTempItems")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    vgTemps += VirtualGalleryTempItem(
+                        mediaId = it.optLong("id", -1L),
+                        path = it.optString("path", ""),
+                        displayName = it.optString("name", ""),
+                        addedAtMs = it.optLong("added", 0L),
+                        expiresAtMs = it.optLong("expires", 0L),
+                        targetPackage = it.optString("targetPkg", "")
+                    )
+                }
+            }
+
             NoctisConfig(
                 oneKeyBoostFreezeAppEnabled = obj.optBoolean("oneKeyBoostFreezeAppEnabled", false),
                 smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
@@ -506,6 +548,13 @@ object ConfigCodec {
                 imRelayPulseOnScreenOff = obj.optBoolean("imRelayPulseOnScreenOff", true),
                 imRelayKeepNotification = obj.optBoolean("imRelayKeepNotification", true),
                 customTemplates = customTemplates,
+                virtualGalleryEnabled = obj.optBoolean("virtualGalleryEnabled", false),
+                virtualGalleryGlobalMode = obj.optBoolean("virtualGalleryGlobalMode", true),
+                virtualGalleryAllowSelfOwned = obj.optBoolean("virtualGalleryAllowSelfOwned", true),
+                virtualGalleryAllowedFolders = vgFolders,
+                virtualGalleryWhitelistPkgs = decodePkgSet(obj.optJSONArray("virtualGalleryWhitelistPkgs")),
+                virtualGalleryTargetPkgs = decodePkgSet(obj.optJSONArray("virtualGalleryTargetPkgs")),
+                virtualGalleryTempItems = vgTemps,
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

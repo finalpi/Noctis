@@ -385,7 +385,7 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 乖巧模式 (6 项子策略收进 BottomSheet，主列表清晰宽敞) */
+/** 乖巧模式 (4 项系统级子策略收进 BottomSheet，主列表清晰宽敞) */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
@@ -394,11 +394,9 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
 
     val enabledCount = listOf(
         cfg.standbyStopService,
-        cfg.standbyUnbindService,
         cfg.standbySetInactive,
         cfg.standbyBlockBgServiceStart,
-        cfg.standbyBypassNotification,
-        cfg.standbyBypassVisibleWindow
+        cfg.standbyBypassNotification
     ).count { it }
 
     AppTogglePolicyScreen(
@@ -410,7 +408,7 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
         masterChecked = cfg.smartStandbyEnabled,
         onMasterToggle = { v -> vm.updateConfig { it.copy(smartStandbyEnabled = v) } },
         strategyRowTitle = "乖巧策略子开关",
-        strategyRowSummary = "已开启 $enabledCount / 6 项策略",
+        strategyRowSummary = "已开启 $enabledCount / 4 项策略",
         onOpenStrategySheet = { showStrategySheet = true },
         primaryActionLabel = "立即将勾选应用置为乖巧闲置",
         primaryActionEnabled = !state.busy,
@@ -435,15 +433,11 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     NoctisSwitchRow("停止后台服务", cfg.standbyStopService, { v -> vm.updateConfig { it.copy(standbyStopService = v) } })
                     NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow("解绑已绑定服务", cfg.standbyUnbindService, { v -> vm.updateConfig { it.copy(standbyUnbindService = v) } })
-                    NoctisDivider(insetStart = 16.dp)
                     NoctisSwitchRow("置为系统闲置 (Inactive)", cfg.standbySetInactive, { v -> vm.updateConfig { it.copy(standbySetInactive = v) } })
                     NoctisDivider(insetStart = 16.dp)
                     NoctisSwitchRow("拦截后台启动服务", cfg.standbyBlockBgServiceStart, { v -> vm.updateConfig { it.copy(standbyBlockBgServiceStart = v) } })
                     NoctisDivider(insetStart = 16.dp)
                     NoctisSwitchRow("存在通知时跳过", cfg.standbyBypassNotification, { v -> vm.updateConfig { it.copy(standbyBypassNotification = v) } })
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow("存在悬浮窗时跳过", cfg.standbyBypassVisibleWindow, { v -> vm.updateConfig { it.copy(standbyBypassVisibleWindow = v) } })
                 }
                 Spacer(Modifier.height(12.dp))
             }

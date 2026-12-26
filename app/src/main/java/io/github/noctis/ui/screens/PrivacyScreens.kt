@@ -157,7 +157,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                     NoctisSwitchRow(
                         title = "启用隐匿伪装引擎",
-                        subtitle = "为指定应用伪装 Android ID、IMEI、SIM 信息或隐藏已安装应用列表",
+                        subtitle = "纯 LSP 系统级拦截：伪装 Android ID，或隐藏其他已安装的第三方应用列表",
                         checked = cfg.privacyCheatEnabled,
                         onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } }
                     )
@@ -172,7 +172,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
             }
             items(apps, key = { it.userPkg.toKey() }) { app ->
                 val entry = cfg.privacyCheats[app.userPkg]
-                val active = entry?.isActive == true
+                val active = entry != null && (entry.spoofAndroidId.isNotBlank() || entry.hideInstalledApps)
                 NoctisCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 16.dp,
@@ -186,10 +186,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                             Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (active && entry != null) {
                                 val parts = buildList {
-                                    if (entry.spoofAndroidId.isNotBlank()) add("ID=${entry.spoofAndroidId.take(8)}…")
-                                    if (entry.spoofImei.isNotBlank()) add("IMEI")
-                                    if (entry.spoofLine1Number.isNotBlank()) add("号码")
-                                    if (entry.spoofSimSerial.isNotBlank()) add("SIM")
+                                    if (entry.spoofAndroidId.isNotBlank()) add("Android ID=${entry.spoofAndroidId.take(8)}…")
                                     if (entry.hideInstalledApps) add("隐藏应用列表")
                                 }
                                 Text(parts.joinToString(" · "), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
@@ -209,80 +206,54 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
     editingApp?.let { app ->
         val existing = cfg.privacyCheats[app.userPkg] ?: PrivacyCheatEntry()
         var androidId by remember(app) { mutableStateOf(existing.spoofAndroidId) }
-        var imei by remember(app) { mutableStateOf(existing.spoofImei) }
-        var meid by remember(app) { mutableStateOf(existing.spoofMeid) }
-        var line1 by remember(app) { mutableStateOf(existing.spoofLine1Number) }
-        var simSerial by remember(app) { mutableStateOf(existing.spoofSimSerial) }
-        var simCountry by remember(app) { mutableStateOf(existing.spoofSimCountryIso) }
-        var simOpName by remember(app) { mutableStateOf(existing.spoofSimOperatorName) }
-        var netCountry by remember(app) { mutableStateOf(existing.spoofNetCountryIso) }
-        var netOpName by remember(app) { mutableStateOf(existing.spoofNetOperatorName) }
         var hideApps by remember(app) { mutableStateOf(existing.hideInstalledApps) }
 
         AlertDialog(
             onDismissRequest = { editingApp = null },
             title = { Text("隐匿档案 · ${app.label}") },
             text = {
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("隐藏其他已安装应用列表", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("拦截 getInstalledPackages 与 getInstalledApplications", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = hideApps, onCheckedChange = { hideApps = it })
+                    }
+                    OutlinedTextField(
+                        value = androidId,
+                        onValueChange = { androidId = it },
+                        label = { Text("伪装 Android ID (16 位 hex)") },
+                        placeholder = { Text("留空则不伪装") },
+                        trailingIcon = {
+                            IconButton(onClick = { androidId = vm.generateRandomAndroidId() }) {
+                                Icon(Icons.Outlined.Casino, "随机生成")
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(
                             onClick = {
-                                val p = vm.generateRandomPrivacyProfile(hideApps)
-                                androidId = p.spoofAndroidId
-                                imei = p.spoofImei
-                                meid = p.spoofMeid
-                                line1 = p.spoofLine1Number
-                                simSerial = p.spoofSimSerial
-                                simCountry = p.spoofSimCountryIso
-                                simOpName = p.spoofSimOperatorName
-                                netCountry = p.spoofNetCountryIso
-                                netOpName = p.spoofNetOperatorName
+                                androidId = vm.generateRandomAndroidId()
+                                hideApps = true
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Outlined.Casino, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("随机整套")
+                            Text("一键隐匿")
                         }
                         OutlinedButton(
                             onClick = {
-                                androidId = ""; imei = ""; meid = ""; line1 = ""
-                                simSerial = ""; simCountry = ""; simOpName = ""
-                                netCountry = ""; netOpName = ""; hideApps = false
+                                androidId = ""
+                                hideApps = false
                             },
                             shape = RoundedCornerShape(12.dp)
                         ) { Text("清空") }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("隐藏其他已安装应用列表", modifier = Modifier.weight(1f))
-                        Switch(checked = hideApps, onCheckedChange = { hideApps = it })
-                    }
-                    OutlinedTextField(
-                        value = androidId,
-                        onValueChange = { androidId = it },
-                        label = { Text("Android ID (16 位 hex)") },
-                        trailingIcon = {
-                            IconButton(onClick = { androidId = vm.generateRandomAndroidId() }) {
-                                Icon(Icons.Outlined.Casino, "随机")
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(value = imei, onValueChange = { imei = it }, label = { Text("IMEI") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = meid, onValueChange = { meid = it }, label = { Text("MEID") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = line1, onValueChange = { line1 = it }, label = { Text("手机号 (Line1Number)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = simSerial, onValueChange = { simSerial = it }, label = { Text("SIM 序列号 (ICCID)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = simCountry, onValueChange = { simCountry = it }, label = { Text("SIM 国家码 (如 cn)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = simOpName, onValueChange = { simOpName = it }, label = { Text("SIM 运营商名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = netCountry, onValueChange = { netCountry = it }, label = { Text("网络国家码 (如 cn)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = netOpName, onValueChange = { netOpName = it }, label = { Text("网络运营商名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -291,14 +262,6 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                         app.userPkg,
                         PrivacyCheatEntry(
                             spoofAndroidId = androidId.trim(),
-                            spoofImei = imei.trim(),
-                            spoofMeid = meid.trim(),
-                            spoofLine1Number = line1.trim(),
-                            spoofSimSerial = simSerial.trim(),
-                            spoofSimCountryIso = simCountry.trim(),
-                            spoofSimOperatorName = simOpName.trim(),
-                            spoofNetCountryIso = netCountry.trim(),
-                            spoofNetOperatorName = netOpName.trim(),
                             hideInstalledApps = hideApps
                         )
                     )
@@ -786,7 +749,7 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 卡片模糊 (Blur / Mask 双模式) */
+/** 卡片防窥 (拦截最近任务快照，防止泄露敏感界面) */
 @Composable
 fun TaskBlurScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
@@ -794,17 +757,10 @@ fun TaskBlurScreen(state: MainUiState, vm: MainViewModel) {
         state = state,
         vm = vm,
         kind = PkgSetRuleKind.TASK_BLUR,
-        description = "拦截多任务卡片快照，防止最近任务泄露敏感界面（不影响应用内正常截屏）。",
-        masterSwitchLabel = "启用卡片模糊保护",
+        description = "拦截多任务卡片快照，防止最近任务列表泄露敏感界面（不影响应用内正常截屏）。",
+        masterSwitchLabel = "启用多任务卡片防窥",
         masterChecked = cfg.taskBlurEnabled,
-        onMasterToggle = { v -> vm.updateConfig { it.copy(taskBlurEnabled = v) } },
-        extraHeader = {
-            NoctisSegmentedControl(
-                items = BlurMode.entries.map { it.label },
-                selectedIndex = BlurMode.entries.indexOf(cfg.taskBlurMode).coerceAtLeast(0),
-                onSelect = { idx -> vm.updateConfig { it.copy(taskBlurMode = BlurMode.entries[idx]) } }
-            )
-        }
+        onMasterToggle = { v -> vm.updateConfig { it.copy(taskBlurEnabled = v) } }
     )
 }
 
