@@ -133,9 +133,12 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **修复「权限管理 (AppOps)」点击允许/忽略/拒绝/前台始终卡在「默认」的 Bug**：修复 `CoreExtraScreens`、`PrivacyScreens` 及 `ImRelayScreen` 中 `indexOfFirst(...).coerceAtLeast(N)` 将所有选项强制钳制到默认项的严重问题；同时已打通 `getOpsForPackage`/`getUidOps` 真实模式读写。
-          - **修复「全局虚拟相册」在微信 / 第三方 TG 不生效的问题**：授权 `MediaProvider` 直接通过 Pure-LSP `content://settings` IPC 拉取最新配置（不再受限于 `RemotePreferences` 绑定状态或 SELinux 限制），修复 SQL 严格语法兼容与自动降级，并在虚拟相册页顶部新增实时 Hook 诊断与过滤计数条。
-          - **其他近期亮点**：自定义优化模板与全模板自由选应用、防摇一摇真传感器静音（`sensorservice`）、去掉图标外框 + 支持第三方图标包、应用锁取消直返桌面、首页设置弹窗修复。
+          - **彻底重写虚拟相册过滤层（改 Hook `SQLiteQueryBuilder.appendWhereStandalone`）**：
+            - 根除 Android 14–16 `MediaProvider` 修改用户 `QUERY_ARG_SQL_SELECTION` 引发的 `SecurityException` 与微信 `GROUP BY` 冲突；
+            - 过滤条件直接注入 `MediaProvider` 内部受信任的 `mWhereClause`，原生支持 `relative_path`、`_data`、`_id`、`_display_name`、`owner_package_name`，完美兼容微信与第三方 TG；
+            - 兼容多用户 URI（`content://0@media/...`、`content://999@media/...`）；
+            - 「挑选照片临时放行」改用系统文件/媒体选择器（`OpenMultipleDocuments`），拿回真实 MediaStore `_id` 与真实文件名（彻底解决合成路径 `/.transforms/synthetic/picker/535.jpg` 匹配不到的问题）。
+          - **近期亮点**：权限管理（AppOps）全面修复、防摇一摇真传感器静音（`sensorservice`）、自定义优化模板、第三方图标包支持与无外框图标、应用锁取消直返桌面。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

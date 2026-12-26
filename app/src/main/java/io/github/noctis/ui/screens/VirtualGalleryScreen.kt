@@ -1,7 +1,6 @@
 package io.github.noctis.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -104,8 +103,10 @@ fun VirtualGalleryScreen(
         cfg.virtualGalleryTempItems.filter { it.isActive(now) }
     }
 
+    // Use OpenMultipleDocuments so Android returns real MediaStore IDs (image:12345) & real filenames
+    // instead of synthetic /picker/0/ paths.
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(20)
+        ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val resolved = uris.mapNotNull { VirtualGalleryShareActivity.resolveUriToTempItem(context, it) }
@@ -252,9 +253,7 @@ fun VirtualGalleryScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                        )
+                                        photoPickerLauncher.launch(arrayOf("image/*", "video/*"))
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.weight(1.4f)

@@ -188,11 +188,11 @@ class VirtualGalleryShareActivity : ComponentActivity() {
             var dataPath = ""
             var displayName = ""
 
-            // 1. Direct numeric MediaStore ID from URI path segment (e.g. content://media/external/images/media/12345 or picker/0/.../12345)
-            val lastSeg = uri.lastPathSegment.orEmpty()
-            lastSeg.toLongOrNull()?.let { if (it > 0L) mediaId = it }
-            if (mediaId <= 0L && lastSeg.contains(':')) {
-                lastSeg.substringAfterLast(':').toLongOrNull()?.let { if (it > 0L) mediaId = it }
+            // 1. Parse real MediaStore _id from DocumentsProvider (image:12345) or MediaStore URI (.../12345)
+            val decodedSeg = Uri.decode(uri.lastPathSegment.orEmpty())
+            decodedSeg.toLongOrNull()?.let { if (it > 0L) mediaId = it }
+            if (mediaId <= 0L && decodedSeg.contains(':')) {
+                decodedSeg.substringAfterLast(':').toLongOrNull()?.let { if (it > 0L) mediaId = it }
             }
 
             // 2. Query ContentResolver for _id, _data, _display_name
@@ -205,13 +205,16 @@ class VirtualGalleryShareActivity : ComponentActivity() {
                 context.contentResolver.query(uri, projection, null, null, null)?.use { c ->
                     if (c.moveToFirst()) {
                         val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
-                        if (idIdx >= 0 && !c.isNull(idIdx)) {
+                        if (idIdx >= 0 && !c.isNull(idIdx) && mediaId <= 0L) {
                             val qId = c.getLong(idIdx)
                             if (qId > 0L) mediaId = qId
                         }
                         val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
                         if (dataIdx >= 0 && !c.isNull(dataIdx)) {
-                            dataPath = c.getString(dataIdx).orEmpty()
+                            val p = c.getString(dataIdx).orEmpty()
+                            if (!p.contains("/.transforms/synthetic/picker/")) {
+                                dataPath = p
+                            }
                         }
                         val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (nameIdx >= 0 && !c.isNull(nameIdx)) {
@@ -224,7 +227,7 @@ class VirtualGalleryShareActivity : ComponentActivity() {
             if (displayName.isBlank() && dataPath.isNotBlank()) {
                 displayName = dataPath.substringAfterLast('/')
             }
-            if (mediaId <= 0L && dataPath.isBlank()) return null
+            if (mediaId <= 0L && dataPath.isBlank() && displayName.isBlank()) return null
             return VirtualGalleryTempItem(
                 mediaId = mediaId,
                 path = dataPath,

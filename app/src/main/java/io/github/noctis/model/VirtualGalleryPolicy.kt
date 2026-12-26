@@ -97,15 +97,20 @@ object VirtualGalleryPolicy {
     fun classifyMediaUri(uriString: String?): MediaUriKind {
         if (uriString.isNullOrBlank()) return MediaUriKind.IGNORE
         val lower = uriString.lowercase()
-        if (!lower.startsWith("content://media/")) return MediaUriKind.IGNORE
-        if (lower.contains("/picker") || lower.contains("/internal/") || lower.contains("/audio/")) {
+        if (!lower.startsWith("content://")) return MediaUriKind.IGNORE
+        val withoutScheme = lower.removePrefix("content://")
+        val authority = withoutScheme.substringBefore('/')
+        val isMediaAuthority = authority == "media" || authority.endsWith("@media")
+        if (!isMediaAuthority) return MediaUriKind.IGNORE
+        val path = "/" + withoutScheme.substringAfter('/', "")
+        if (path.contains("/picker") || path.contains("/internal/") || path.contains("/audio/")) {
             return MediaUriKind.IGNORE
         }
-        if (!lower.contains("/external")) return MediaUriKind.IGNORE
+        if (!path.contains("/external")) return MediaUriKind.IGNORE
         return when {
-            lower.contains("/images/") || lower.endsWith("/images") -> MediaUriKind.IMAGES_OR_VIDEO
-            lower.contains("/video/") || lower.endsWith("/video") -> MediaUriKind.IMAGES_OR_VIDEO
-            lower.contains("/files") -> MediaUriKind.FILES_TABLE
+            path.contains("/images/") || path.endsWith("/images") -> MediaUriKind.IMAGES_OR_VIDEO
+            path.contains("/video/") || path.endsWith("/video") -> MediaUriKind.IMAGES_OR_VIDEO
+            path.contains("/files") -> MediaUriKind.FILES_TABLE
             else -> MediaUriKind.IGNORE
         }
     }
@@ -181,6 +186,82 @@ object VirtualGalleryPolicy {
         }
 
         return SqlFilterClause(finalSelection, args)
+    }
+
+    /**
+     * Escapes a string literal safely for SQLite single-quoted string constants.
+     */
+    fun escapeSqlLiteral(value: String): String = "'${value.replace("'", "''")}'"
+
+    /**
+     * Builds a trusted internal SQL WHERE clause for `SQLiteQueryBuilder.appendWhereStandalone(...)`.
+     * Runs inside MediaProvider's trusted `mWhereClause`, completely bypassing user-selection
+     * `SecurityException` / `strictGrammar` rejections and preserving app `GROUP BY` / `LIMIT` clauses.
+     */
+    fun buildStandaloneWhereClause(
+        config: NoctisConfig,
+        callingPkg: String,
+        uriKind: MediaUriKind,
+        nowMs: Long = System.currentTimeMillis()
+    ): String {
+        val clauses = mutableListOf<String>()
+
+        // 1. Globally allowed folders (matches both with & without trailing slash, plus subdirectories)
+        for (rawFolder in config.virtualGalleryAllowedFolders) {
+            val folder = normalizeFolderPath(rawFolder)
+            if (folder.isEmpty()) continue
+            clauses += "relative_path = ${escapeSqlLiteral("$folder/")}"
+            clauses += "relative_path = ${escapeSqlLiteral(folder)}"
+            clauses += "relative_path LIKE ${escapeSqlLiteral("$folder/%")}"
+            clauses += "_data LIKE ${escapeSqlLiteral("%/$folder/%")}"
+        }
+
+        // 2. Active temporary shared single/multi photos (matches real _id, normalized picker _id, _data, and real _display_name)
+        val activeTemps = config.virtualGalleryTempItems.filter { item ->
+            item.isActive(nowMs) && (item.targetPackage.isBlank() || item.targetPackage == callingPkg)
+        }
+        val idSet = linkedSetOf<Long>()
+        for (item in activeTemps) {
+            if (item.mediaId > 0L) {
+                idSet += item.mediaId
+                if (item.mediaId >= 1_000_000_000L) {
+                    val localId = item.mediaId % 1_000_000_000L
+                    if (localId > 0L) idSet += localId
+                }
+            }
+            if (item.path.isNotBlank() && !item.path.contains("/.transforms/synthetic/picker/")) {
+                clauses += "_data = ${escapeSqlLiteral(item.path)}"
+            }
+            val name = item.displayName.trim()
+            if (name.isNotBlank() && !isSyntheticPickerName(name)) {
+                clauses += "_display_name = ${escapeSqlLiteral(name)}"
+            }
+        }
+        if (idSet.isNotEmpty()) {
+            clauses += "_id IN (${idSet.joinToString(",")})"
+        }
+
+        // 3. Optionally allow app to see photos it created/saved itself
+        if (config.virtualGalleryAllowSelfOwned && callingPkg.isNotBlank()) {
+            clauses += "owner_package_name = ${escapeSqlLiteral(callingPkg)}"
+        }
+
+        val allowedPredicate = if (clauses.isEmpty()) {
+            "_id = -1"
+        } else {
+            clauses.joinToString(" OR ")
+        }
+
+        return if (uriKind == MediaUriKind.FILES_TABLE) {
+            "(media_type != 1 AND media_type != 3) OR ($allowedPredicate)"
+        } else {
+            allowedPredicate
+        }
+    }
+
+    private fun isSyntheticPickerName(name: String): Boolean {
+        val base = name.substringBeforeLast('.')
+        return base.isNotEmpty() && base.all { it.isDigit() }
     }
 
     fun mergeSelection(

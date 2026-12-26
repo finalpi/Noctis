@@ -122,14 +122,18 @@ class VirtualGalleryPolicyTest {
         assertEquals("image/jpeg", mergedArgs[0])
         assertEquals(1 + imgFilter.selectionArgs.size, mergedArgs.size)
 
-        // URI classification skips picker and audio
+        // URI classification skips picker and audio, supports user-scoped @media authorities
         assertEquals(
             VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
             VirtualGalleryPolicy.classifyMediaUri("content://media/external/images/media")
         )
         assertEquals(
+            VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+            VirtualGalleryPolicy.classifyMediaUri("content://0@media/external/images/media")
+        )
+        assertEquals(
             VirtualGalleryPolicy.MediaUriKind.FILES_TABLE,
-            VirtualGalleryPolicy.classifyMediaUri("content://media/external_primary/files")
+            VirtualGalleryPolicy.classifyMediaUri("content://999@media/external_primary/files")
         )
         assertEquals(
             VirtualGalleryPolicy.MediaUriKind.IGNORE,
@@ -139,6 +143,19 @@ class VirtualGalleryPolicyTest {
             VirtualGalleryPolicy.MediaUriKind.IGNORE,
             VirtualGalleryPolicy.classifyMediaUri("content://media/external/audio/media")
         )
+
+        // Standalone WHERE clause for SQLiteQueryBuilder.appendWhereStandalone
+        val standalone = VirtualGalleryPolicy.buildStandaloneWhereClause(
+            config = cfg,
+            callingPkg = "com.tencent.mm",
+            uriKind = VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+            nowMs = now
+        )
+        assertTrue(standalone.contains("relative_path = 'Pictures/Screenshots/'"))
+        assertTrue(standalone.contains("_id IN (4242)"))
+        assertTrue(standalone.contains("_display_name = 'IMG_001.jpg'"))
+        assertTrue(standalone.contains("owner_package_name = 'com.tencent.mm'"))
+        assertFalse(standalone.contains("9999"))
     }
 
     @Test

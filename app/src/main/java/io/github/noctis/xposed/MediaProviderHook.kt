@@ -1,10 +1,11 @@
 package io.github.noctis.xposed
 
 import android.content.ContentProvider
-import android.content.ContentResolver
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteQueryBuilder
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
@@ -14,6 +15,8 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.VirtualGalleryPolicy
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -21,9 +24,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * Pure-LSP Global Virtual Gallery Hook inside Android MediaProvider
  * (`com.android.providers.media.module` / `com.google.android.providers.media.module`).
  *
- * Syncs live config directly from system_server via Pure-LSP IPC (`content://settings` ->
- * `CMD_GET_CONFIG`) AND libxposed `RemotePreferences`, so it works reliably on every LSPosed
- * build without requiring Root or SELinux file access.
+ * Uses a two-stage trusted hook:
+ * 1. `MediaProvider.query(...)` identifies the caller UID/package & URI kind and stores an
+ *    [ActiveQueryContext] in a ThreadLocal WITHOUT mutating user `queryArgs` / `selection`.
+ * 2. `SQLiteQueryBuilder.query(...)` injects our WHERE clause via `qb.appendWhereStandalone(...)`
+ *    into MediaProvider's trusted `mWhereClause` — zero `SecurityException`, zero `strictGrammar`
+ *    rejection, and 100% compatible with WeChat/TG `GROUP BY` / `LIMIT` queries!
  */
 class MediaProviderHook(
     private val xposed: XposedInterface,
@@ -31,6 +37,17 @@ class MediaProviderHook(
     private val hostPackageName: String
 ) {
     private data class CallerMeta(val pkg: String, val isSystem: Boolean)
+
+    private class ActiveQueryContext(
+        val config: NoctisConfig,
+        val callerPkg: String,
+        val uriKind: VirtualGalleryPolicy.MediaUriKind
+    ) {
+        val appliedQbs: MutableSet<SQLiteQueryBuilder> =
+            Collections.newSetFromMap(IdentityHashMap())
+        var didFilter: Boolean = false
+        var lastTable: String = ""
+    }
 
     @Volatile
     private var config: NoctisConfig = NoctisConfig()
@@ -51,14 +68,15 @@ class MediaProviderHook(
     private var hookCount: Int = 0
 
     @Volatile
-    private var lastFilteredCaller: String = ""
+    private var lastFilteredCallers: String = ""
 
     @Volatile
     private var lastError: String = ""
 
     private val filteredCount = AtomicInteger(0)
+    private val recentCallers = LinkedHashSet<String>()
     private val callerCache = ConcurrentHashMap<Int, CallerMeta>()
-    private val queryGuard = ThreadLocal.withInitial { false }
+    private val activeQuery = ThreadLocal<ActiveQueryContext?>()
 
     // Keep strong reference so RemotePreferences does not GC the listener
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
@@ -69,7 +87,7 @@ class MediaProviderHook(
 
     fun install() {
         loadRemotePrefs()
-        hookMediaProvider()
+        hookMediaProviderAndQueryBuilder()
     }
 
     private fun loadRemotePrefs() {
@@ -96,10 +114,6 @@ class MediaProviderHook(
         }
     }
 
-    /**
-     * Pulls live config directly from system_server via Pure-LSP IPC (`content://settings`).
-     * Always runs with cleared Binder calling identity so original caller UID is preserved.
-     */
     private fun maybeSyncFromSystemIpc(context: Context?, force: Boolean = false) {
         val ctx = context ?: return
         val now = System.currentTimeMillis()
@@ -131,10 +145,22 @@ class MediaProviderHook(
         }
     }
 
+    private fun recordCaller(pkg: String) {
+        synchronized(recentCallers) {
+            recentCallers.remove(pkg)
+            recentCallers.add(pkg)
+            while (recentCallers.size > 3) {
+                val first = recentCallers.iterator().next()
+                recentCallers.remove(first)
+            }
+            lastFilteredCallers = recentCallers.reversed().joinToString(",")
+        }
+    }
+
     private fun reportStatusToSystemIpc(context: Context?, force: Boolean = false) {
         val ctx = context ?: return
         val now = System.currentTimeMillis()
-        if (!force && now - lastReportMs < 3000L) return
+        if (!force && now - lastReportMs < 2500L) return
         lastReportMs = now
 
         val summary = buildString {
@@ -143,7 +169,7 @@ class MediaProviderHook(
             append(" · cfg=$configSource")
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
             append(" · filt=${filteredCount.get()}")
-            if (lastFilteredCaller.isNotBlank()) append(" · last=$lastFilteredCaller")
+            if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
             if (lastError.isNotBlank()) append(" · err=$lastError")
         }
         val token = Binder.clearCallingIdentity()
@@ -161,13 +187,13 @@ class MediaProviderHook(
         }
     }
 
-    private fun hookMediaProvider() {
+    private fun hookMediaProviderAndQueryBuilder() {
+        var count = 0
         runCatching {
-            val clazz = Class.forName("com.android.providers.media.MediaProvider", false, classLoader)
-            var count = 0
+            val mpClass = Class.forName("com.android.providers.media.MediaProvider", false, classLoader)
 
-            // 0. Hook onCreate so we immediately pull config and report live readiness to system_server
-            clazz.declaredMethods.firstOrNull { it.name == "onCreate" && it.parameterTypes.isEmpty() }?.let { m ->
+            // 0. Hook onCreate so we immediately pull config and report readiness
+            mpClass.declaredMethods.firstOrNull { it.name == "onCreate" && it.parameterTypes.isEmpty() }?.let { m ->
                 xposed.hook(m).intercept { chain ->
                     val res = chain.proceed()
                     val provider = chain.thisObject as? ContentProvider
@@ -180,48 +206,77 @@ class MediaProviderHook(
                 count++
             }
 
-            // 1. Primary Android 11-16 query(Uri, String[], Bundle, CancellationSignal)
-            val bundleQueryMethods = (clazz.declaredMethods.toList() + clazz.methods.toList())
+            // 1. Hook MediaProvider.query(Uri, String[], Bundle, CancellationSignal) & 5-arg query(...)
+            val queryMethods = (mpClass.declaredMethods.toList() + mpClass.methods.toList())
                 .distinct()
                 .filter {
                     it.name == "query" &&
-                        it.parameterTypes.size == 4 &&
-                        it.parameterTypes[0] == Uri::class.java &&
-                        it.parameterTypes[2] == Bundle::class.java
+                        it.parameterTypes.size in 4..5 &&
+                        it.parameterTypes[0] == Uri::class.java
                 }
-            bundleQueryMethods.forEach { method ->
+            queryMethods.forEach { method ->
                 xposed.hook(method).intercept { chain ->
-                    handleBundleQuery(chain)
+                    handleMediaProviderQuery(chain)
                 }
                 count++
             }
-
-            // 2. Legacy 5-arg query(Uri, String[], String, String[], String) fallback
-            val legacyQueryMethods = (clazz.declaredMethods.toList() + clazz.methods.toList())
-                .distinct()
-                .filter {
-                    it.name == "query" &&
-                        it.parameterTypes.size == 5 &&
-                        it.parameterTypes[0] == Uri::class.java &&
-                        it.parameterTypes[2] == String::class.java
-                }
-            legacyQueryMethods.forEach { method ->
-                xposed.hook(method).intercept { chain ->
-                    handleLegacyQuery(chain)
-                }
-                count++
-            }
-
-            hookCount = count
-            xposed.log(Log.INFO, TAG, "MediaProvider VirtualGallery hook installed in $hostPackageName: count=$count")
         }.onFailure {
-            lastError = "hook:${it.javaClass.simpleName}"
+            lastError = "mp:${it.javaClass.simpleName}"
             xposed.log(Log.WARN, TAG, "Failed to hook MediaProvider in $hostPackageName", it)
         }
+
+        // 2. Hook SQLiteQueryBuilder.query(SQLiteDatabase, ...) inside MediaProvider process
+        runCatching {
+            val qbClass = SQLiteQueryBuilder::class.java
+            val qbQueryMethods = qbClass.declaredMethods.filter {
+                it.name == "query" &&
+                    it.parameterTypes.isNotEmpty() &&
+                    it.parameterTypes[0] == SQLiteDatabase::class.java
+            }
+            qbQueryMethods.forEach { method ->
+                xposed.hook(method).intercept { chain ->
+                    val ctx = activeQuery.get()
+                    if (ctx != null) {
+                        val qb = chain.thisObject as? SQLiteQueryBuilder
+                        if (qb != null && ctx.appliedQbs.add(qb)) {
+                            val tables = qb.tables?.lowercase().orEmpty()
+                            if (isTargetMediaTable(tables)) {
+                                val effectiveKind = if (tables.contains("files")) {
+                                    VirtualGalleryPolicy.MediaUriKind.FILES_TABLE
+                                } else {
+                                    VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO
+                                }
+                                val clause = VirtualGalleryPolicy.buildStandaloneWhereClause(
+                                    config = ctx.config,
+                                    callingPkg = ctx.callerPkg,
+                                    uriKind = effectiveKind
+                                )
+                                runCatching {
+                                    qb.appendWhereStandalone(clause)
+                                    ctx.didFilter = true
+                                    ctx.lastTable = tables
+                                }.onFailure { err ->
+                                    lastError = "qb:${err.javaClass.simpleName}"
+                                    xposed.log(Log.WARN, TAG, "appendWhereStandalone failed for ${ctx.callerPkg}", err)
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+                count++
+            }
+        }.onFailure {
+            lastError = "qb_hook:${it.javaClass.simpleName}"
+            xposed.log(Log.WARN, TAG, "Failed to hook SQLiteQueryBuilder", it)
+        }
+
+        hookCount = count
+        xposed.log(Log.INFO, TAG, "MediaProvider+QB VirtualGallery hooks installed in $hostPackageName: count=$count")
     }
 
-    private fun handleBundleQuery(chain: XposedInterface.Chain): Any? {
-        if (queryGuard.get() == true) return chain.proceed()
+    private fun handleMediaProviderQuery(chain: XposedInterface.Chain): Any? {
+        if (activeQuery.get() != null) return chain.proceed()
         val provider = chain.thisObject as? ContentProvider ?: return chain.proceed()
         val callingUid = Binder.getCallingUid()
         val callingPkgHint = runCatching { provider.callingPackage }.getOrNull()
@@ -242,84 +297,40 @@ class MediaProviderHook(
             return chain.proceed()
         }
 
-        val oldArgs = chain.args.getOrNull(2) as? Bundle
-        val existingSel = oldArgs?.getString(ContentResolver.QUERY_ARG_SQL_SELECTION)
-        val existingSelArgs = oldArgs?.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS)
-
-        fun buildParams(strictSafeOnly: Boolean): Array<Any?> {
-            val filter = VirtualGalleryPolicy.buildSqlFilter(cfg, caller.pkg, kind, strictSafeOnly = strictSafeOnly)
-            val nextBundle = if (oldArgs != null) Bundle(oldArgs) else Bundle()
-            val (mergedSel, mergedSelArgs) = VirtualGalleryPolicy.mergeSelection(existingSel, existingSelArgs, filter)
-            nextBundle.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, mergedSel)
-            nextBundle.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, mergedSelArgs)
-            val newParams = chain.args.toTypedArray()
-            newParams[2] = nextBundle
-            return newParams
-        }
-
-        queryGuard.set(true)
+        val qCtx = ActiveQueryContext(cfg, caller.pkg, kind)
+        activeQuery.set(qCtx)
         return try {
-            val res = runCatching { chain.proceed(buildParams(strictSafeOnly = false)) }
-                .getOrElse { primaryErr ->
-                    lastError = "sql1:${primaryErr.javaClass.simpleName}"
-                    xposed.log(Log.WARN, TAG, "Primary SQL filter failed for ${caller.pkg}, retrying strictSafeOnly", primaryErr)
-                    chain.proceed(buildParams(strictSafeOnly = true))
-                }
-            filteredCount.incrementAndGet()
-            lastFilteredCaller = caller.pkg
+            val result = chain.proceed()
+            if (qCtx.didFilter) {
+                filteredCount.incrementAndGet()
+                recordCaller(caller.pkg)
+                lastError = ""
+            }
             reportStatusToSystemIpc(provider.context, force = false)
-            res
+            result
+        } catch (t: Throwable) {
+            lastError = "q:${t.javaClass.simpleName}"
+            reportStatusToSystemIpc(provider.context, force = false)
+            throw t
         } finally {
-            queryGuard.set(false)
+            activeQuery.remove()
         }
     }
 
-    private fun handleLegacyQuery(chain: XposedInterface.Chain): Any? {
-        if (queryGuard.get() == true) return chain.proceed()
-        val provider = chain.thisObject as? ContentProvider ?: return chain.proceed()
-        val callingUid = Binder.getCallingUid()
-        val callingPkgHint = runCatching { provider.callingPackage }.getOrNull()
-
-        maybeSyncFromSystemIpc(provider.context, force = false)
-        val cfg = config
-        if (!cfg.virtualGalleryEnabled) return chain.proceed()
-
-        val uri = chain.args.getOrNull(0) as? Uri ?: return chain.proceed()
-        val kind = VirtualGalleryPolicy.classifyMediaUri(uri.toString())
-        if (kind == VirtualGalleryPolicy.MediaUriKind.IGNORE) return chain.proceed()
-
-        val caller = resolveCaller(provider, callingUid, callingPkgHint) ?: return chain.proceed()
-        if (!VirtualGalleryPolicy.shouldIsolateCaller(cfg, callingUid, caller.pkg, caller.isSystem)) {
-            return chain.proceed()
+    private fun isTargetMediaTable(tables: String): Boolean {
+        if (tables.isEmpty()) return false
+        if (tables.contains("picker") || tables.contains("media_grants") || tables.contains("local_metadata")) {
+            return false
         }
-
-        val existingSel = chain.args.getOrNull(2) as? String
-        @Suppress("UNCHECKED_CAST")
-        val existingSelArgs = chain.args.getOrNull(3) as? Array<String>
-
-        fun buildParams(strictSafeOnly: Boolean): Array<Any?> {
-            val filter = VirtualGalleryPolicy.buildSqlFilter(cfg, caller.pkg, kind, strictSafeOnly = strictSafeOnly)
-            val (mergedSel, mergedSelArgs) = VirtualGalleryPolicy.mergeSelection(existingSel, existingSelArgs, filter)
-            val newParams = chain.args.toTypedArray()
-            newParams[2] = mergedSel
-            newParams[3] = mergedSelArgs
-            return newParams
-        }
-
-        queryGuard.set(true)
-        return try {
-            val res = runCatching { chain.proceed(buildParams(strictSafeOnly = false)) }
-                .getOrElse { primaryErr ->
-                    lastError = "sql5:${primaryErr.javaClass.simpleName}"
-                    chain.proceed(buildParams(strictSafeOnly = true))
-                }
-            filteredCount.incrementAndGet()
-            lastFilteredCaller = caller.pkg
-            reportStatusToSystemIpc(provider.context, force = false)
-            res
-        } finally {
-            queryGuard.set(false)
-        }
+        return tables == "files" ||
+            tables == "images" ||
+            tables == "video" ||
+            tables.startsWith("files ") ||
+            tables.startsWith("images ") ||
+            tables.startsWith("video ") ||
+            tables.contains("files_view") ||
+            tables.contains("images_view") ||
+            tables.contains("video_view")
     }
 
     private fun resolveCaller(provider: ContentProvider, callingUid: Int, callingPkgHint: String?): CallerMeta? {
