@@ -503,11 +503,16 @@ private fun NoctisRoot(
         if (upd != null) {
             val ctx = LocalContext.current
             val sizeMb = if (upd.apkSizeBytes > 0L) "（%.1f MB）".format(upd.apkSizeBytes / (1024.0 * 1024.0)) else ""
+            val hasErr = upd.errorMessage.isNotBlank()
             AlertDialog(
                 onDismissRequest = { vm.dismissUpdateDialog() },
                 title = {
                     Text(
-                        if (upd.hasUpdate) "发现新版本 ${upd.tagName}" else "已是最新版本",
+                        when {
+                            hasErr -> "自动检测受限"
+                            upd.hasUpdate -> "发现新版本 ${upd.tagName}"
+                            else -> "已是最新版本"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 },
@@ -517,7 +522,8 @@ private fun NoctisRoot(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            "当前版本：v${upd.currentVersion}  ·  最新版本：${upd.tagName}$sizeMb",
+                            if (hasErr) "当前版本：v${upd.currentVersion}"
+                            else "当前版本：v${upd.currentVersion}  ·  最新版本：${upd.tagName}$sizeMb",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -531,25 +537,33 @@ private fun NoctisRoot(
                     }
                 },
                 confirmButton = {
-                    if (upd.hasUpdate) {
+                    if (upd.hasUpdate && upd.apkDownloadUrl.isNotBlank()) {
                         Button(onClick = {
-                            val targetUrl = upd.apkDownloadUrl.ifBlank { upd.releaseUrl }
                             runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.apkDownloadUrl)))
                             }
                             vm.dismissUpdateDialog()
-                        }) { Text(if (upd.apkDownloadUrl.isNotBlank()) "下载 APK" else "前往下载") }
+                        }) { Text("下载 APK") }
                     } else {
-                        Button(onClick = { vm.dismissUpdateDialog() }) { Text("确定") }
+                        Button(onClick = {
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
+                            }
+                            vm.dismissUpdateDialog()
+                        }) { Text("打开下载页") }
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = {
-                        runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
-                        }
-                        vm.dismissUpdateDialog()
-                    }) { Text("打开 GitHub") }
+                    if (upd.hasUpdate && upd.apkDownloadUrl.isNotBlank()) {
+                        TextButton(onClick = {
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
+                            }
+                            vm.dismissUpdateDialog()
+                        }) { Text("打开下载页") }
+                    } else {
+                        TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("关闭") }
+                    }
                 }
             )
         }

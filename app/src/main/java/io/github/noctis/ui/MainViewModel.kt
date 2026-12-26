@@ -1760,10 +1760,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                val curVer = UpdateChecker.normalizeVersion(BuildConfig.VERSION_NAME)
+                val fallbackInfo = AppUpdateInfo(
+                    currentVersion = curVer,
+                    latestVersion = curVer,
+                    tagName = "v$curVer",
+                    releaseNotes = "自动检测失败（${err.message ?: "网络受限或触发限流"}），可直接前往 GitHub Releases 下载页面查看并下载最新版本。",
+                    releaseUrl = UpdateChecker.RELEASES_PAGE_URL,
+                    apkDownloadUrl = "",
+                    apkSizeBytes = 0L,
+                    hasUpdate = false,
+                    errorMessage = err.message ?: "网络请求失败"
+                )
                 _uiState.update {
                     it.copy(
                         checkingUpdate = false,
-                        message = if (silent) it.message else "检查更新失败：${err.message ?: "请检查网络或代理"}"
+                        updateInfo = fallbackInfo,
+                        showUpdateDialog = !silent,
+                        message = if (silent) it.message else "检测受限，已提供直达下载页入口"
                     )
                 }
             }

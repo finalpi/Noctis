@@ -46,5 +46,14 @@ class UpdateCheckerTest {
 
         val upToDate = UpdateChecker.parseReleaseJson(sample, "0.1.12")
         assertFalse(upToDate.hasUpdate)
+
+        // 302 redirect fallback (zero GitHub API rate limit!)
+        val fromRedirect = UpdateChecker.parseRedirectLocation(
+            "https://github.com/finalpi/Noctis/releases/tag/v0.1.13",
+            "0.1.12"
+        )
+        assertTrue(fromRedirect.hasUpdate)
+        assertEquals("0.1.13", fromRedirect.latestVersion)
+        assertEquals("https://github.com/finalpi/Noctis/releases/download/v0.1.13/Noctis-0.1.13.apk", fromRedirect.apkDownloadUrl)
     }
 }
