@@ -133,11 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **修复 Android 14 / 15 / 16 / 17「国内 IM 推送代收（实验性）」Hook 失效问题**：
-            - Android 14+ 将 `broadcastIntentLocked` 从 `ActivityManagerService` 迁移到了 `com.android.server.am.BroadcastController`（及 `broadcastIntentLockedTraced`），导致此前在 Android 17 上 `AMS.pushDelegate` 返回 `NOT_FOUND`；
-            - 现已优先 Hook `BroadcastController.broadcastIntentLocked` / `broadcastIntentLockedTraced`（并保留 Android 12–13 `AMS` 回退），同步修复多参数 `userId` 解析，并在「国内 IM 代收」页顶部新增实时 Hook 与拦截次数诊断卡。
-          - **虚拟相册 `SQLiteQueryBuilder` 过滤层（已合入）**：直接通过 `qb.appendWhereStandalone` 注入 `MediaProvider` 内部受信任 `mWhereClause`，零 `SecurityException`、兼容微信 `GROUP BY`、支持真实 MediaStore ID 与文件名临时放行。
-          - **其他近期亮点**：权限管理（AppOps）修复、防摇一摇真传感器静音、自定义优化模板、第三方图标包、应用锁取消直返桌面。
+          - **彻底修复 Android 11–17 虚拟相册 Hook 目标类错误**：
+            - MediaProvider APEX 内部使用的是自有类 `com.android.providers.media.util.SQLiteQueryBuilder`（而非框架类 `android.database.sqlite.SQLiteQueryBuilder`）；
+            - 现改为双保险同时 Hook `MediaProvider.getQueryBuilder(...)`（与类路径无关，直接拦截返回的 QueryBuilder 实例）与 `com.android.providers.media.util.SQLiteQueryBuilder.query(...)`，通过 `appendWhereStandalone` 注入受信任过滤条件，并在诊断条输出 `mp/gqb/mqb/fqb`、`seen/filt` 与 `tbl`。
+          - **修复 Android 14–17 推送代收（实验性）系统广播跨用户派发问题**：
+            - `system_server` 转发代收通知改用 `sendBroadcastAsUser(..., UserHandle.of(0))`（清除调用身份并记录失败诊断），并记录 `skip_running` 事件便于排查目标 IM 是否在后台存活。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

@@ -1158,6 +1158,11 @@ class SystemServerEngine(
 
                         // Skip delegation if target IM app is already running/foreground (zero duplicate notifications)
                         if (cfg.imRelaySkipIfRunning && isTargetAppRunning(target)) {
+                            statusWriter.recordEvent(
+                                RuntimeStatusWriter.EVENT_IM_RELAY,
+                                target.toKey(),
+                                "skip_running:${action.substringAfterLast('.')}"
+                            )
                             return@registerHook chain.proceed()
                         }
 
@@ -1166,7 +1171,7 @@ class SystemServerEngine(
                         val shouldWakeApp = cfg.imRelayWakeAppOnPush || (cfg.imRelayWakeOnCall && parsed.isCallSignal)
 
                         if (!shouldWakeApp) {
-                            // Zero-wake Thanox delegation: post native notification via Noctis, do NOT wake frozen IM app!
+                            // Zero-wake experimental delegation: post native notification via Noctis, do NOT wake frozen IM app!
                             if (cfg.imRelayKeepNotification || cfg.notificationRecorderEnabled) {
                                 statusWriter.recordNotification(targetPkg, target.userId, parsed.title, parsed.content)
                             }
@@ -1239,6 +1244,28 @@ class SystemServerEngine(
         return out
     }
 
+    private fun sendBroadcastToUser0(ctx: Context, intent: Intent) {
+        val token = android.os.Binder.clearCallingIdentity()
+        try {
+            val userHandle = runCatching {
+                android.os.UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType).invoke(null, 0)
+            }.getOrNull()
+            val sendAsUser = if (userHandle != null) {
+                ctx.javaClass.methods.firstOrNull {
+                    it.name == "sendBroadcastAsUser" && it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == Intent::class.java
+                }
+            } else null
+            if (sendAsUser != null && userHandle != null) {
+                sendAsUser.invoke(ctx, intent, userHandle)
+            } else {
+                ctx.sendBroadcast(intent)
+            }
+        } finally {
+            android.os.Binder.restoreCallingIdentity(token)
+        }
+    }
+
     private fun dispatchDelegatedPush(target: UserPkg, parsed: PolicyEngine.ParsedPushMessage, showContent: Boolean) {
         val handler = workerHandler ?: return
         handler.post {
@@ -1255,7 +1282,14 @@ class SystemServerEngine(
             }
             pushDelegateGuard.set(true)
             try {
-                runCatching { ctx.sendBroadcast(relayIntent) }
+                runCatching { sendBroadcastToUser0(ctx, relayIntent) }
+                    .onFailure { err ->
+                        statusWriter.recordEvent(
+                            RuntimeStatusWriter.EVENT_IM_RELAY,
+                            target.toKey(),
+                            "relay_err:${err.cause?.javaClass?.simpleName ?: err.javaClass.simpleName}"
+                        )
+                    }
             } finally {
                 pushDelegateGuard.set(false)
             }
@@ -1274,7 +1308,7 @@ class SystemServerEngine(
             }
             pushDelegateGuard.set(true)
             try {
-                runCatching { ctx.sendBroadcast(clearIntent) }
+                runCatching { sendBroadcastToUser0(ctx, clearIntent) }
             } finally {
                 pushDelegateGuard.set(false)
             }

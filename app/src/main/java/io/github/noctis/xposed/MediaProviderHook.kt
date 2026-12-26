@@ -4,8 +4,6 @@ import android.content.ContentProvider
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteQueryBuilder
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
@@ -15,6 +13,7 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.VirtualGalleryPolicy
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -24,12 +23,12 @@ import java.util.concurrent.atomic.AtomicInteger
  * Pure-LSP Global Virtual Gallery Hook inside Android MediaProvider
  * (`com.android.providers.media.module` / `com.google.android.providers.media.module`).
  *
- * Uses a two-stage trusted hook:
- * 1. `MediaProvider.query(...)` identifies the caller UID/package & URI kind and stores an
- *    [ActiveQueryContext] in a ThreadLocal WITHOUT mutating user `queryArgs` / `selection`.
- * 2. `SQLiteQueryBuilder.query(...)` injects our WHERE clause via `qb.appendWhereStandalone(...)`
- *    into MediaProvider's trusted `mWhereClause` — zero `SecurityException`, zero `strictGrammar`
- *    rejection, and 100% compatible with WeChat/TG `GROUP BY` / `LIMIT` queries!
+ * Android 11-17 MediaProvider APEX uses its own shaded `com.android.providers.media.util.SQLiteQueryBuilder`
+ * (NOT `android.database.sqlite.SQLiteQueryBuilder`). We hook BOTH:
+ * 1. `MediaProvider.getQueryBuilder(...)` (class-agnostic: catches the exact returned QB on Android 11-17!)
+ * 2. `com.android.providers.media.util.SQLiteQueryBuilder.query(...)` (+ framework fallback)
+ * and inject our trusted WHERE clause via `appendWhereStandalone(...)` — zero SecurityException,
+ * zero strictGrammar rejection, and 100% compatible with WeChat/TG GROUP BY & LIMIT queries.
  */
 class MediaProviderHook(
     private val xposed: XposedInterface,
@@ -43,8 +42,7 @@ class MediaProviderHook(
         val callerPkg: String,
         val uriKind: VirtualGalleryPolicy.MediaUriKind
     ) {
-        val appliedQbs: MutableSet<SQLiteQueryBuilder> =
-            Collections.newSetFromMap(IdentityHashMap())
+        val appliedQbs: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
         var didFilter: Boolean = false
         var lastTable: String = ""
     }
@@ -65,17 +63,23 @@ class MediaProviderHook(
     private var lastReportMs: Long = 0L
 
     @Volatile
-    private var hookCount: Int = 0
+    private var hookSummary: String = "0"
 
     @Volatile
     private var lastFilteredCallers: String = ""
 
     @Volatile
+    private var lastTable: String = ""
+
+    @Volatile
     private var lastError: String = ""
 
+    private val seenIsolatedQueries = AtomicInteger(0)
     private val filteredCount = AtomicInteger(0)
     private val recentCallers = LinkedHashSet<String>()
     private val callerCache = ConcurrentHashMap<Int, CallerMeta>()
+    private val getTablesMethodCache = ConcurrentHashMap<Class<*>, Method>()
+    private val appendWhereMethodCache = ConcurrentHashMap<Class<*>, Method>()
     private val activeQuery = ThreadLocal<ActiveQueryContext?>()
 
     // Keep strong reference so RemotePreferences does not GC the listener
@@ -87,7 +91,7 @@ class MediaProviderHook(
 
     fun install() {
         loadRemotePrefs()
-        hookMediaProviderAndQueryBuilder()
+        hookMediaProviderAndQueryBuilders()
     }
 
     private fun loadRemotePrefs() {
@@ -160,15 +164,16 @@ class MediaProviderHook(
     private fun reportStatusToSystemIpc(context: Context?, force: Boolean = false) {
         val ctx = context ?: return
         val now = System.currentTimeMillis()
-        if (!force && now - lastReportMs < 2500L) return
+        if (!force && now - lastReportMs < 2000L) return
         lastReportMs = now
 
         val summary = buildString {
-            append("OK($hookCount) ")
+            append("OK($hookSummary) ")
             append(hostPackageName.substringAfterLast('.'))
             append(" · cfg=$configSource")
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
-            append(" · filt=${filteredCount.get()}")
+            append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}")
+            if (lastTable.isNotBlank()) append(" · tbl=$lastTable")
             if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
             if (lastError.isNotBlank()) append(" · err=$lastError")
         }
@@ -187,8 +192,12 @@ class MediaProviderHook(
         }
     }
 
-    private fun hookMediaProviderAndQueryBuilder() {
-        var count = 0
+    private fun hookMediaProviderAndQueryBuilders() {
+        var mpCount = 0
+        var getQbCount = 0
+        var mediaQbCount = 0
+        var fwQbCount = 0
+
         runCatching {
             val mpClass = Class.forName("com.android.providers.media.MediaProvider", false, classLoader)
 
@@ -203,7 +212,7 @@ class MediaProviderHook(
                     }
                     res
                 }
-                count++
+                mpCount++
             }
 
             // 1. Hook MediaProvider.query(Uri, String[], Bundle, CancellationSignal) & 5-arg query(...)
@@ -218,61 +227,106 @@ class MediaProviderHook(
                 xposed.hook(method).intercept { chain ->
                     handleMediaProviderQuery(chain)
                 }
-                count++
+                mpCount++
             }
+
+            // 2. Hook MediaProvider.getQueryBuilder(...) — class-agnostic, catches exact QB instance on Android 11-17!
+            mpClass.declaredMethods
+                .filter { it.name == "getQueryBuilder" }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val qb = chain.proceed()
+                        if (qb != null) {
+                            activeQuery.get()?.let { ctx -> applyWhereToQueryBuilder(qb, ctx) }
+                        }
+                        qb
+                    }
+                    getQbCount++
+                }
         }.onFailure {
             lastError = "mp:${it.javaClass.simpleName}"
             xposed.log(Log.WARN, TAG, "Failed to hook MediaProvider in $hostPackageName", it)
         }
 
-        // 2. Hook SQLiteQueryBuilder.query(SQLiteDatabase, ...) inside MediaProvider process
+        // 3. Hook MediaProvider's shaded SQLiteQueryBuilder (`com.android.providers.media.util.SQLiteQueryBuilder`)
         runCatching {
-            val qbClass = SQLiteQueryBuilder::class.java
-            val qbQueryMethods = qbClass.declaredMethods.filter {
-                it.name == "query" &&
-                    it.parameterTypes.isNotEmpty() &&
-                    it.parameterTypes[0] == SQLiteDatabase::class.java
-            }
-            qbQueryMethods.forEach { method ->
-                xposed.hook(method).intercept { chain ->
-                    val ctx = activeQuery.get()
-                    if (ctx != null) {
-                        val qb = chain.thisObject as? SQLiteQueryBuilder
-                        if (qb != null && ctx.appliedQbs.add(qb)) {
-                            val tables = qb.tables?.lowercase().orEmpty()
-                            if (isTargetMediaTable(tables)) {
-                                val effectiveKind = if (tables.contains("files")) {
-                                    VirtualGalleryPolicy.MediaUriKind.FILES_TABLE
-                                } else {
-                                    VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO
-                                }
-                                val clause = VirtualGalleryPolicy.buildStandaloneWhereClause(
-                                    config = ctx.config,
-                                    callingPkg = ctx.callerPkg,
-                                    uriKind = effectiveKind
-                                )
-                                runCatching {
-                                    qb.appendWhereStandalone(clause)
-                                    ctx.didFilter = true
-                                    ctx.lastTable = tables
-                                }.onFailure { err ->
-                                    lastError = "qb:${err.javaClass.simpleName}"
-                                    xposed.log(Log.WARN, TAG, "appendWhereStandalone failed for ${ctx.callerPkg}", err)
-                                }
-                            }
+            val mediaQbClass = Class.forName("com.android.providers.media.util.SQLiteQueryBuilder", false, classLoader)
+            mediaQbClass.declaredMethods
+                .filter { it.name == "query" && it.parameterTypes.isNotEmpty() }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val qb = chain.thisObject
+                        if (qb != null) {
+                            activeQuery.get()?.let { ctx -> applyWhereToQueryBuilder(qb, ctx) }
                         }
+                        chain.proceed()
                     }
-                    chain.proceed()
+                    mediaQbCount++
                 }
-                count++
-            }
         }.onFailure {
-            lastError = "qb_hook:${it.javaClass.simpleName}"
-            xposed.log(Log.WARN, TAG, "Failed to hook SQLiteQueryBuilder", it)
+            xposed.log(Log.INFO, TAG, "media.util.SQLiteQueryBuilder not present (${it.javaClass.simpleName})")
         }
 
-        hookCount = count
-        xposed.log(Log.INFO, TAG, "MediaProvider+QB VirtualGallery hooks installed in $hostPackageName: count=$count")
+        // 4. Also hook framework `android.database.sqlite.SQLiteQueryBuilder` as fallback
+        runCatching {
+            val fwQbClass = android.database.sqlite.SQLiteQueryBuilder::class.java
+            fwQbClass.declaredMethods
+                .filter { it.name == "query" && it.parameterTypes.isNotEmpty() }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val qb = chain.thisObject
+                        if (qb != null) {
+                            activeQuery.get()?.let { ctx -> applyWhereToQueryBuilder(qb, ctx) }
+                        }
+                        chain.proceed()
+                    }
+                    fwQbCount++
+                }
+        }
+
+        hookSummary = "mp=$mpCount,gqb=$getQbCount,mqb=$mediaQbCount,fqb=$fwQbCount"
+        xposed.log(Log.INFO, TAG, "VirtualGallery hooks installed in $hostPackageName: $hookSummary")
+    }
+
+    private fun applyWhereToQueryBuilder(qb: Any, ctx: ActiveQueryContext) {
+        if (!ctx.appliedQbs.add(qb)) return
+        val cls = qb.javaClass
+        val tables = runCatching {
+            val m = getTablesMethodCache.computeIfAbsent(cls) { c ->
+                c.getMethod("getTables").apply { isAccessible = true }
+            }
+            (m.invoke(qb) as? String)?.lowercase().orEmpty()
+        }.getOrDefault("")
+        if (!isTargetMediaTable(tables)) return
+
+        val effectiveKind = if (tables.contains("files")) {
+            VirtualGalleryPolicy.MediaUriKind.FILES_TABLE
+        } else {
+            VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO
+        }
+        val clause = VirtualGalleryPolicy.buildStandaloneWhereClause(
+            config = ctx.config,
+            callingPkg = ctx.callerPkg,
+            uriKind = effectiveKind
+        )
+        runCatching {
+            val appendMethod = appendWhereMethodCache.computeIfAbsent(cls) { c ->
+                c.methods.firstOrNull {
+                    it.name == "appendWhereStandalone" && it.parameterTypes.size == 1
+                }?.apply { isAccessible = true }
+                    ?: c.declaredMethods.firstOrNull {
+                        it.name == "appendWhereStandalone" && it.parameterTypes.size == 1
+                    }?.apply { isAccessible = true }
+                    ?: c.methods.first { it.name == "appendWhere" && it.parameterTypes.size == 1 }
+                        .apply { isAccessible = true }
+            }
+            appendMethod.invoke(qb, clause)
+            ctx.didFilter = true
+            ctx.lastTable = tables.take(20)
+        }.onFailure { err ->
+            lastError = "qb:${err.cause?.javaClass?.simpleName ?: err.javaClass.simpleName}"
+            xposed.log(Log.WARN, TAG, "appendWhereStandalone failed on ${cls.name} for ${ctx.callerPkg}", err)
+        }
     }
 
     private fun handleMediaProviderQuery(chain: XposedInterface.Chain): Any? {
@@ -297,6 +351,7 @@ class MediaProviderHook(
             return chain.proceed()
         }
 
+        seenIsolatedQueries.incrementAndGet()
         val qCtx = ActiveQueryContext(cfg, caller.pkg, kind)
         activeQuery.set(qCtx)
         return try {
@@ -304,6 +359,7 @@ class MediaProviderHook(
             if (qCtx.didFilter) {
                 filteredCount.incrementAndGet()
                 recordCaller(caller.pkg)
+                if (qCtx.lastTable.isNotBlank()) lastTable = qCtx.lastTable
                 lastError = ""
             }
             reportStatusToSystemIpc(provider.context, force = false)
