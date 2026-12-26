@@ -213,9 +213,6 @@ object RootAdvancedController {
                 if (config.standbySetInactive) {
                     appendLine("am set-inactive --user ${t.userId} $pkg true >/dev/null 2>&1 || true")
                 }
-                if (config.standbyBlockBgServiceStart || config.standbyStopService) {
-                    appendLine("appops set --user ${t.userId} $pkg RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1 || true")
-                }
                 appendLine("COUNT=\$((COUNT+1))")
             }
             appendLine("echo \$COUNT")

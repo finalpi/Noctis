@@ -784,16 +784,14 @@ class SystemServerIpc(
         val cfg = configProvider()
         val ams = amsProvider()
         val ctx = contextProvider()
-        val opRunAny = bridge.strOpToOpCode("RUN_ANY_IN_BACKGROUND")
+        val skipFgSvc = cfg.standbyBypassNotification
         var count = 0
         for (t in targets) {
             if (PolicyEngine.isProtectedCorePackage(t.packageName)) continue
+            if (t in cfg.residentPkgs) continue
+            if (cfg.standbyUnbindService) bridge.unbindServicesForPackage(ams, t, cfg, skipForeground = skipFgSvc)
+            if (cfg.standbyStopService) bridge.stopServicesForPackage(ams, ctx, t, cfg, skipForeground = skipFgSvc)
             if (cfg.standbySetInactive) bridge.setAppInactive(t.packageName, true, t.userId)
-            if (cfg.standbyStopService) bridge.stopServicesForPackage(ams, ctx, t)
-            if ((cfg.standbyBlockBgServiceStart || cfg.standbyStopService) && opRunAny >= 0) {
-                val appUid = bridge.getPackageInfo(t.packageName, 0, t.userId)?.applicationInfo?.uid
-                if (appUid != null) bridge.setAppOpMode(opRunAny, appUid, t.packageName, AppOpsManager.MODE_IGNORED)
-            }
             count++
         }
         return okBundle().apply { putInt(NoctisRpcProtocol.KEY_COUNT, count) }

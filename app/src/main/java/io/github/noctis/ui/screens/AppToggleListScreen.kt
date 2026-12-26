@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
@@ -486,6 +487,7 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
 fun TaskCleanScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
     val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var subTab by remember { mutableIntStateOf(0) }
     var showSkipSheet by remember { mutableStateOf(false) }
 
@@ -495,28 +497,27 @@ fun TaskCleanScreen(state: MainUiState, vm: MainViewModel) {
         if (cfg.taskRemovalSkipVpn) add("VPN跳过")
     }.ifEmpty { listOf("无跳过保护") }.joinToString(" · ")
 
+    val cleanCount = cfg.taskRemovalCleanPkgs.size
+    val cardRuleCount = cfg.recentForceExcludePkgs.size + cfg.recentForceIncludePkgs.size
+
     Column(modifier = Modifier.fillMaxSize()) {
         NoctisSegmentedControl(
-            items = listOf(
-                "划卡即清 (${cfg.taskRemovalCleanPkgs.size})",
-                "隐藏卡片 (${cfg.recentForceExcludePkgs.size})",
-                "强制显示 (${cfg.recentForceIncludePkgs.size})"
-            ),
+            items = listOf("划卡即清 ($cleanCount)", "最近任务卡片 ($cardRuleCount)"),
             selectedIndex = subTab,
             onSelect = { subTab = it },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
-        when (subTab) {
-            0 -> AppTogglePolicyScreen(
+        if (subTab == 0) {
+            AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.TASK_REMOVAL_CLEAN,
-                description = "划掉最近任务卡片后立即强停勾选应用（列表为空时沿用「后台运行」名单）。",
+                description = "完全独立任务清理名单（留空不清理，不会回退后台限制名单）。已接入系统 RecentTasks 回调，划卡后自动跳过前台与同包多任务（如划掉小程序不杀主微信）。",
                 masterSwitchLabel = "划掉最近任务卡片立即强停",
                 masterChecked = cfg.cleanOnTaskRemovedEnabled,
                 onMasterToggle = { v -> vm.updateConfig { it.copy(cleanOnTaskRemovedEnabled = v) } },
-                strategyRowTitle = "跳过保护条件",
+                strategyRowTitle = "跳过保护条件（实时检测）",
                 strategyRowSummary = skipSummary,
                 onOpenStrategySheet = { showSkipSheet = true },
                 rowExtraAction = { app, _ ->
@@ -527,18 +528,95 @@ fun TaskCleanScreen(state: MainUiState, vm: MainViewModel) {
                     }
                 }
             )
-            1 -> AppTogglePolicyScreen(
-                state = state,
-                vm = vm,
-                kind = PkgSetRuleKind.RECENT_EXCLUDE,
-                description = "从系统最近任务列表中强制隐藏勾选应用的卡片。"
-            )
-            else -> AppTogglePolicyScreen(
-                state = state,
-                vm = vm,
-                kind = PkgSetRuleKind.RECENT_INCLUDE,
-                description = "启动勾选应用时移除隐藏标记，确保卡片始终显示在最近任务中。"
-            )
+        } else {
+            // Unified 3-state mutually exclusive Recent Task Card visibility selector (默认 / 隐藏 / 强制显示)
+            var query by remember { mutableStateOf("") }
+            var onlyConfigured by remember { mutableStateOf(false) }
+            var showSystem by remember { mutableStateOf(false) }
+
+            val apps = remember(state.apps, cfg.recentForceExcludePkgs, cfg.recentForceIncludePkgs, query, onlyConfigured, showSystem) {
+                val q = query.trim().lowercase()
+                state.apps
+                    .asSequence()
+                    .filter {
+                        val configured = PolicyEngine.getRecentTaskMode(cfg, it.userPkg) != PolicyEngine.RecentTaskExcludeMode.DEFAULT
+                        showSystem || !it.isSystem || configured
+                    }
+                    .filter { !onlyConfigured || PolicyEngine.getRecentTaskMode(cfg, it.userPkg) != PolicyEngine.RecentTaskExcludeMode.DEFAULT }
+                    .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
+                    .sortedWith(
+                        compareByDescending<ManagedAppInfo> {
+                            PolicyEngine.getRecentTaskMode(cfg, it.userPkg) != PolicyEngine.RecentTaskExcludeMode.DEFAULT
+                        }
+                            .thenBy { it.userPkg.userId }
+                            .thenBy { it.label.lowercase() }
+                    )
+                    .toList()
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "recents_desc") {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("最近任务卡片可见性（三态互斥）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "「隐藏」通过 RecentTasks + Intent 双切点隐藏卡片；「强制显示」同时剥离 Intent 与 AndroidManifest 静态 excludeFromRecents 标记。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            NoctisSearchBar(
+                                query = query,
+                                onQueryChange = { query = it },
+                                placeholder = "搜索应用（已配置 $cardRuleCount）"
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                NoctisTogglePill(
+                                    label = "仅已配置 ($cardRuleCount)",
+                                    selected = onlyConfigured,
+                                    onClick = { onlyConfigured = !onlyConfigured }
+                                )
+                                NoctisTogglePill(
+                                    label = "显示系统应用",
+                                    selected = showSystem,
+                                    onClick = { showSystem = !showSystem }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                items(apps, key = { "rt_${it.userPkg.toKey()}" }) { app ->
+                    val mode = PolicyEngine.getRecentTaskMode(cfg, app.userPkg)
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
+                                        if (mode == PolicyEngine.RecentTaskExcludeMode.EXCLUDE) NoctisPillBadge("隐藏", ext.violet)
+                                        if (mode == PolicyEngine.RecentTaskExcludeMode.INCLUDE) NoctisPillBadge("强显", ext.emerald)
+                                    }
+                                    Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            NoctisSegmentedControl(
+                                items = PolicyEngine.RecentTaskExcludeMode.entries.map { it.label },
+                                selectedIndex = mode.ordinal,
+                                onSelect = { idx ->
+                                    vm.setRecentTaskMode(app.userPkg, PolicyEngine.RecentTaskExcludeMode.entries[idx])
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

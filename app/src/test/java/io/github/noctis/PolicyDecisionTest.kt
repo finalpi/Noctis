@@ -88,18 +88,25 @@ class PolicyDecisionTest {
     }
 
     @Test
-    fun taskRemovalCleanUsesDedicatedListAndThreeSkipFlags() {
+    fun taskRemovalCleanUsesStrictIndependentListSkipFlagsAndMultiTaskGuards() {
         val cfg = NoctisConfig(
             cleanOnTaskRemovedEnabled = true,
-            taskRemovalCleanPkgs = setOf(taobao, zhihu, fladder),
+            taskRemovalCleanPkgs = setOf(taobao, zhihu, fladder, wechat0),
             bgRestrictPkgs = setOf(wechat999),
             taskRemovalSkipNotification = true,
             taskRemovalSkipAudio = true,
             taskRemovalSkipVpn = true
         )
-        // Dedicated list overrides bgRestrictPkgs
+        // Strictly independent list: wechat999 in bgRestrictPkgs is NOT cleaned
         assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, wechat999, emptySet()))
+        // Even if taskRemovalCleanPkgs is empty, NEVER falls back to bgRestrictPkgs
+        val emptyTaskCfg = cfg.copy(taskRemovalCleanPkgs = emptySet())
+        assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(emptyTaskCfg, wechat999, emptySet()))
+
         assertTrue(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, taobao, emptySet()))
+        // Protects foreground & remaining multi-task cards (e.g. swiping Mini Program does not kill main WeChat)
+        assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, wechat0, emptySet(), foreground = wechat0))
+        assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, wechat0, emptySet(), remainingTaskPkgs = setOf(wechat0)))
         // Skips audio, notification, VPN
         assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, fladder, audioFocusPkgs = setOf(fladder)))
         assertFalse(PolicyEngine.shouldForceStopOnTaskRemoved(cfg, zhihu, emptySet(), activeNotificationPkgs = setOf(zhihu)))
@@ -407,5 +414,71 @@ class PolicyDecisionTest {
         val emptyParsed = PolicyEngine.parsePushPayload("com.tencent.mobileqq", emptyMap())
         assertEquals("QQ", emptyParsed.title)
         assertEquals("收到一条新消息", emptyParsed.content)
+    }
+
+    @Test
+    fun smartStandbyRespectsVisibleWindowsKeepRulesAndSelfBackgroundServices() {
+        val cfg = NoctisConfig(
+            smartStandbyEnabled = true,
+            standbyBlockBgServiceStart = true,
+            standbyBypassNotification = true,
+            standbyBypassVisibleWindow = true,
+            standbyOnScreenOff = true,
+            standbyRules = listOf("KEEP com.taobao.taobao/.PushService", "KEEP nl.jknaapen.fladder/*"),
+            smartStandbyPkgs = setOf(taobao, zhihu, fladder)
+        )
+        // Visible floating window / PiP bypasses standby
+        assertFalse(
+            PolicyEngine.shouldStandbyPackage(
+                config = cfg,
+                target = zhihu,
+                foreground = wechat0,
+                audioFocusPkgs = emptySet(),
+                activeNotificationPkgs = emptySet(),
+                visibleWindowPkgs = setOf(zhihu)
+            )
+        )
+        // Without visible window/notif/audio/fg, standby triggers
+        assertTrue(
+            PolicyEngine.shouldStandbyPackage(
+                config = cfg,
+                target = taobao,
+                foreground = wechat0,
+                audioFocusPkgs = emptySet(),
+                activeNotificationPkgs = emptySet(),
+                visibleWindowPkgs = setOf(zhihu)
+            )
+        )
+        // Screen-off sweep respects standbyOnScreenOff toggle (sorted lexicographically by userId:packageName)
+        assertEquals(listOf(taobao, fladder), PolicyEngine.packagesToStandby(cfg, wechat0, emptySet(), emptySet(), setOf(zhihu)))
+        assertEquals(emptyList<UserPkg>(), PolicyEngine.packagesToStandby(cfg.copy(standbyOnScreenOff = false), wechat0, emptySet()))
+
+        // Self-restarted background services ARE blocked when app is NOT foreground, unless matched by KEEP rule
+        assertTrue(PolicyEngine.shouldBlockStandbyBgServiceStart(cfg, taobao, foreground = wechat0, action = null, componentName = "com.taobao.taobao.AdKeepAliveService"))
+        assertFalse(PolicyEngine.shouldBlockStandbyBgServiceStart(cfg, taobao, foreground = wechat0, action = null, componentName = "com.taobao.taobao.PushService"))
+        assertFalse(PolicyEngine.shouldBlockStandbyBgServiceStart(cfg, fladder, foreground = wechat0, action = null, componentName = "nl.jknaapen.fladder.MediaService"))
+        // Foreground app is NEVER blocked from starting its own services
+        assertFalse(PolicyEngine.shouldBlockStandbyBgServiceStart(cfg, taobao, foreground = taobao, action = null, componentName = "com.taobao.taobao.AdKeepAliveService"))
+    }
+
+    @Test
+    fun recentTaskModeIsThreeStateMutuallyExclusive() {
+        var cfg = NoctisConfig()
+        assertEquals(PolicyEngine.RecentTaskExcludeMode.DEFAULT, PolicyEngine.getRecentTaskMode(cfg, wechat0))
+
+        cfg = PolicyEngine.withRecentTaskMode(cfg, wechat0, PolicyEngine.RecentTaskExcludeMode.EXCLUDE)
+        assertEquals(PolicyEngine.RecentTaskExcludeMode.EXCLUDE, PolicyEngine.getRecentTaskMode(cfg, wechat0))
+        assertTrue(wechat0 in cfg.recentForceExcludePkgs)
+        assertFalse(wechat0 in cfg.recentForceIncludePkgs)
+
+        // Switching directly to INCLUDE automatically clears EXCLUDE
+        cfg = PolicyEngine.withRecentTaskMode(cfg, wechat0, PolicyEngine.RecentTaskExcludeMode.INCLUDE)
+        assertEquals(PolicyEngine.RecentTaskExcludeMode.INCLUDE, PolicyEngine.getRecentTaskMode(cfg, wechat0))
+        assertFalse(wechat0 in cfg.recentForceExcludePkgs)
+        assertTrue(wechat0 in cfg.recentForceIncludePkgs)
+
+        cfg = PolicyEngine.withRecentTaskMode(cfg, wechat0, PolicyEngine.RecentTaskExcludeMode.DEFAULT)
+        assertFalse(wechat0 in cfg.recentForceExcludePkgs)
+        assertFalse(wechat0 in cfg.recentForceIncludePkgs)
     }
 }

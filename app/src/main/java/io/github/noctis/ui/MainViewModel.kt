@@ -511,8 +511,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PkgSetRuleKind.PREVENT_UNINSTALL -> cfg.copy(preventUninstallPkgs = toggleIn(cfg.preventUninstallPkgs, target))
                 PkgSetRuleKind.PREVENT_CLEAR_DATA -> cfg.copy(preventClearDataPkgs = toggleIn(cfg.preventClearDataPkgs, target))
                 PkgSetRuleKind.PREVENT_UPDATE -> cfg.copy(preventUpdatePkgs = toggleIn(cfg.preventUpdatePkgs, target))
-                PkgSetRuleKind.RECENT_EXCLUDE -> cfg.copy(recentForceExcludePkgs = toggleIn(cfg.recentForceExcludePkgs, target))
-                PkgSetRuleKind.RECENT_INCLUDE -> cfg.copy(recentForceIncludePkgs = toggleIn(cfg.recentForceIncludePkgs, target))
+                PkgSetRuleKind.RECENT_EXCLUDE -> {
+                    val nextMode = if (target in cfg.recentForceExcludePkgs) {
+                        PolicyEngine.RecentTaskExcludeMode.DEFAULT
+                    } else {
+                        PolicyEngine.RecentTaskExcludeMode.EXCLUDE
+                    }
+                    PolicyEngine.withRecentTaskMode(cfg, target, nextMode)
+                }
+                PkgSetRuleKind.RECENT_INCLUDE -> {
+                    val nextMode = if (target in cfg.recentForceIncludePkgs) {
+                        PolicyEngine.RecentTaskExcludeMode.DEFAULT
+                    } else {
+                        PolicyEngine.RecentTaskExcludeMode.INCLUDE
+                    }
+                    PolicyEngine.withRecentTaskMode(cfg, target, nextMode)
+                }
                 PkgSetRuleKind.LIGHT_ON_NOTIFICATION -> cfg.copy(lightOnNotificationPkgs = toggleIn(cfg.lightOnNotificationPkgs, target))
             }
         }
@@ -1206,6 +1220,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cfg.copy(profileRules = cfg.profileRules + added)
         }
         _uiState.update { it.copy(message = "已导入 7 条内置情景模板（默认关闭，按需开启）") }
+    }
+
+    // --- Recent Task 3-state mutually exclusive mode ---
+    fun setRecentTaskMode(target: UserPkg, mode: PolicyEngine.RecentTaskExcludeMode) {
+        updateConfig { cfg -> PolicyEngine.withRecentTaskMode(cfg, target, mode) }
+    }
+
+    // --- Smart Standby KEEP Rules ---
+    fun addStandbyRule(rawRule: String) {
+        val cleaned = rawRule.trim()
+        if (cleaned.isEmpty()) return
+        val normalized = if (cleaned.startsWith("KEEP ", ignoreCase = true)) {
+            "KEEP " + cleaned.substring(5).trim()
+        } else {
+            "KEEP $cleaned"
+        }
+        updateConfig { cfg ->
+            if (normalized in cfg.standbyRules) cfg
+            else cfg.copy(standbyRules = cfg.standbyRules + normalized)
+        }
+        _uiState.update { it.copy(message = "已添加乖巧保留规则：$normalized") }
+    }
+
+    fun deleteStandbyRule(rule: String) {
+        updateConfig { cfg -> cfg.copy(standbyRules = cfg.standbyRules - rule) }
+    }
+
+    fun importStandbyRules(lines: List<String>) {
+        val cleaned = lines.map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .map { if (it.startsWith("KEEP ", ignoreCase = true)) "KEEP " + it.substring(5).trim() else "KEEP $it" }
+            .distinct()
+        if (cleaned.isEmpty()) {
+            _uiState.update { it.copy(message = "剪贴板中没有有效的 KEEP 规则") }
+            return
+        }
+        var addedCount = 0
+        updateConfig { cfg ->
+            val toAdd = cleaned.filterNot { it in cfg.standbyRules }
+            addedCount = toAdd.size
+            if (toAdd.isEmpty()) cfg else cfg.copy(standbyRules = cfg.standbyRules + toAdd)
+        }
+        _uiState.update { it.copy(message = "已导入 $addedCount 条乖巧保留规则") }
     }
 
     // --- Smart Standby ---

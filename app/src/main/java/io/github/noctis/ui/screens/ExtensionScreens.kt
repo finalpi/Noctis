@@ -1,5 +1,9 @@
 package io.github.noctis.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -25,7 +29,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.NotificationsNone
@@ -37,6 +43,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -385,40 +393,199 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 乖巧模式 (4 项系统级子策略收进 BottomSheet，主列表清晰宽敞) */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 乖巧模式 (7 项实装内核子策略收进 BottomSheet + 防抖切后台延迟 + KEEP 服务保留规则) */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
+    val context = LocalContext.current
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config
+    var subTab by remember { mutableIntStateOf(0) }
     var showStrategySheet by remember { mutableStateOf(false) }
+    var showAddRuleSheet by remember { mutableStateOf(false) }
 
     val enabledCount = listOf(
         cfg.standbyStopService,
+        cfg.standbyUnbindService,
         cfg.standbySetInactive,
         cfg.standbyBlockBgServiceStart,
-        cfg.standbyBypassNotification
+        cfg.standbyBypassNotification,
+        cfg.standbyBypassVisibleWindow,
+        cfg.standbyOnScreenOff
     ).count { it }
+    val delayText = if (cfg.standbyDelaySeconds == 0) "立即" else "${cfg.standbyDelaySeconds}秒"
 
-    AppTogglePolicyScreen(
-        state = state,
-        vm = vm,
-        kind = PkgSetRuleKind.SMART_STANDBY,
-        description = "不隐藏桌面图标，应用切后台或熄屏后按子策略优雅休眠并压制后台服务。",
-        masterSwitchLabel = "启用乖巧模式",
-        masterChecked = cfg.smartStandbyEnabled,
-        onMasterToggle = { v -> vm.updateConfig { it.copy(smartStandbyEnabled = v) } },
-        strategyRowTitle = "乖巧策略子开关",
-        strategyRowSummary = "已开启 $enabledCount / 4 项策略",
-        onOpenStrategySheet = { showStrategySheet = true },
-        primaryActionLabel = "立即将勾选应用置为乖巧闲置",
-        primaryActionEnabled = !state.busy,
-        onPrimaryAction = { vm.applySmartStandbyNow() }
-    )
+    Column(modifier = Modifier.fillMaxSize()) {
+        NoctisSegmentedControl(
+            items = listOf("乖巧应用 (${cfg.smartStandbyPkgs.size})", "保留规则 KEEP (${cfg.standbyRules.size})"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
+        if (subTab == 0) {
+            AppTogglePolicyScreen(
+                state = state,
+                vm = vm,
+                kind = PkgSetRuleKind.SMART_STANDBY,
+                description = "不隐藏桌面图标，应用切后台或熄屏后按子策略解绑/停止服务、置为 Inactive 并拦截含同包自启的后台服务（兼容 KEEP 保留规则）。",
+                masterSwitchLabel = "启用乖巧模式",
+                masterChecked = cfg.smartStandbyEnabled,
+                onMasterToggle = { v -> vm.updateConfig { it.copy(smartStandbyEnabled = v) } },
+                strategyRowTitle = "乖巧策略子开关",
+                strategyRowSummary = "已开启 $enabledCount / 7 项 · 切后台延迟 $delayText",
+                onOpenStrategySheet = { showStrategySheet = true },
+                primaryActionLabel = "立即对勾选应用执行乖巧休眠",
+                primaryActionEnabled = !state.busy,
+                onPrimaryAction = { vm.applySmartStandbyNow() }
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("乖巧服务保留规则（KEEP）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                "格式：KEEP 包名/服务类名 或 KEEP 包名/*（如 KEEP com.tencent.mm/.booter.CoreService）。命中保留规则的服务在停止、解绑与拦截后台启服务时都会被放行；也可在「全部应用 → 组件」页一键添加。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = { showAddRuleSheet = true },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("添加规则")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val clipText = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                        vm.importStandbyRules(clipText.lines())
+                                    },
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Outlined.ContentPaste, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("导入")
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("NoctisStandbyRules", cfg.standbyRules.joinToString("\n")))
+                                        Toast.makeText(context, "已复制 ${cfg.standbyRules.size} 条规则", Toast.LENGTH_SHORT).show()
+                                    },
+                                    enabled = cfg.standbyRules.isNotEmpty(),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("导出")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (cfg.standbyRules.isEmpty()) {
+                    item {
+                        NoctisEmptyState(
+                            icon = Icons.Outlined.AutoAwesome,
+                            title = "暂无服务保留规则",
+                            subtitle = "点击上方「添加规则」，或在应用详情「组件」页点击服务右侧书签图标一键加入 KEEP 规则"
+                        )
+                    }
+                } else {
+                    items(cfg.standbyRules, key = { it }) { rule ->
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                NoctisPillBadge("KEEP", ext.emerald)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = rule.removePrefix("KEEP ").removePrefix("keep "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { vm.deleteStandbyRule(rule) }) {
+                                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除规则")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (showStrategySheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val delayOptions = listOf(0 to "立即", 3 to "3秒", 10 to "10秒", 30 to "30秒", 60 to "1分钟")
         ModalBottomSheet(
             onDismissRequest = { showStrategySheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("乖巧策略子开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    NoctisSwitchRow("停止后台服务", cfg.standbyStopService, { v -> vm.updateConfig { it.copy(standbyStopService = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("解绑绑定服务 (ActiveServices)", cfg.standbyUnbindService, { v -> vm.updateConfig { it.copy(standbyUnbindService = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("置为系统闲置 (Inactive)", cfg.standbySetInactive, { v -> vm.updateConfig { it.copy(standbySetInactive = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("拦截后台启动服务（含同包自启）", cfg.standbyBlockBgServiceStart, { v -> vm.updateConfig { it.copy(standbyBlockBgServiceStart = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("存在活跃通知时跳过", cfg.standbyBypassNotification, { v -> vm.updateConfig { it.copy(standbyBypassNotification = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("存在可见悬浮窗/画中画时跳过", cfg.standbyBypassVisibleWindow, { v -> vm.updateConfig { it.copy(standbyBypassVisibleWindow = v) } })
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow("熄屏时同步执行乖巧", cfg.standbyOnScreenOff, { v -> vm.updateConfig { it.copy(standbyOnScreenOff = v) } })
+                }
+
+                Text("切后台触发延迟（支持回前台自动取消防抖）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    delayOptions.forEach { (sec, label) ->
+                        FilterChip(
+                            selected = cfg.standbyDelaySeconds == sec,
+                            onClick = { vm.updateConfig { it.copy(standbyDelaySeconds = sec) } },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showAddRuleSheet) {
+        var ruleInput by remember { mutableStateOf("") }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showAddRuleSheet = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -429,17 +596,38 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("乖巧策略子开关", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    NoctisSwitchRow("停止后台服务", cfg.standbyStopService, { v -> vm.updateConfig { it.copy(standbyStopService = v) } })
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow("置为系统闲置 (Inactive)", cfg.standbySetInactive, { v -> vm.updateConfig { it.copy(standbySetInactive = v) } })
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow("拦截后台启动服务", cfg.standbyBlockBgServiceStart, { v -> vm.updateConfig { it.copy(standbyBlockBgServiceStart = v) } })
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow("存在通知时跳过", cfg.standbyBypassNotification, { v -> vm.updateConfig { it.copy(standbyBypassNotification = v) } })
+                Text("新建乖巧保留规则（KEEP）", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "输入要保留的包名/服务组件名，系统会自动补全 KEEP 前缀。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = ruleInput,
+                    onValueChange = { ruleInput = it },
+                    label = { Text("例如 com.pkg/.PushService 或 com.pkg/*") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                HorizontalDivider(color = ext.subtleDivider)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { showAddRuleSheet = false },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("取消") }
+                    Button(
+                        enabled = ruleInput.isNotBlank(),
+                        onClick = {
+                            vm.addStandbyRule(ruleInput)
+                            showAddRuleSheet = false
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) { Text("保存规则") }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
             }
         }
     }

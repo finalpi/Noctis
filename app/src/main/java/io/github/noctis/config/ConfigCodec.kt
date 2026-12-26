@@ -106,6 +106,9 @@ object ConfigCodec {
         obj.put("standbyBlockBgServiceStart", config.standbyBlockBgServiceStart)
         obj.put("standbyBypassNotification", config.standbyBypassNotification)
         obj.put("standbyBypassVisibleWindow", config.standbyBypassVisibleWindow)
+        obj.put("standbyOnScreenOff", config.standbyOnScreenOff)
+        obj.put("standbyDelaySeconds", config.standbyDelaySeconds.coerceAtLeast(0))
+        obj.put("standbyRules", JSONArray(config.standbyRules))
         obj.put("smartStandbyPkgs", encodePkgSet(config.smartStandbyPkgs))
 
         obj.put("appLockEnabled", config.appLockEnabled)
@@ -494,6 +497,9 @@ object ConfigCodec {
                 standbyBlockBgServiceStart = obj.optBoolean("standbyBlockBgServiceStart", true),
                 standbyBypassNotification = obj.optBoolean("standbyBypassNotification", true),
                 standbyBypassVisibleWindow = obj.optBoolean("standbyBypassVisibleWindow", true),
+                standbyOnScreenOff = obj.optBoolean("standbyOnScreenOff", true),
+                standbyDelaySeconds = obj.optInt("standbyDelaySeconds", 3).coerceAtLeast(0),
+                standbyRules = decodeStringList(obj.optJSONArray("standbyRules")),
                 smartStandbyPkgs = decodePkgSet(obj.optJSONArray("smartStandbyPkgs")),
                 appLockEnabled = obj.optBoolean("appLockEnabled", false),
                 appLockMethod = AppLockMethod.fromName(obj.optString("appLockMethod")),

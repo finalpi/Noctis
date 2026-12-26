@@ -27,6 +27,7 @@ class ExtensionHooks(
     private val configProvider: () -> NoctisConfig,
     private val contextProvider: () -> Context?,
     private val activeNotificationPkgs: MutableSet<UserPkg>,
+    private val onNmsCaptured: (Any) -> Unit,
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     fun installAll() {
@@ -192,6 +193,7 @@ class ExtensionHooks(
                 .maxByOrNull { it.parameterTypes.size }
             if (enqueue != null) {
                 registerHook(enqueue) { chain ->
+                    chain.thisObject?.let(onNmsCaptured)
                     val args = chain.args
                     val pkg = args.getOrNull(0) as? String ?: ""
                     val notif = args.firstOrNull { it is Notification } as? Notification
@@ -226,10 +228,11 @@ class ExtensionHooks(
                 }
                 hooked++
             }
-            // Clear from activeNotificationPkgs when notifications are cancelled
+            // Capture NMS & sync fallback set on both single-notification and cancel-all removals
             clazz.declaredMethods.firstOrNull { it.name == "cancelAllNotificationsInt" }?.let { m ->
                 registerHook(m) { chain ->
-                    val pkg = chain.args.getOrNull(2) as? String
+                    chain.thisObject?.let(onNmsCaptured)
+                    val pkg = chain.args.firstOrNull { it is String && it.contains('.') } as? String
                     val rawUser = (chain.args.filterIsInstance<Int>().lastOrNull() ?: 0)
                     if (!pkg.isNullOrEmpty()) {
                         activeNotificationPkgs.remove(UserPkg(if (rawUser < 0) 0 else rawUser, pkg))
@@ -237,6 +240,29 @@ class ExtensionHooks(
                     chain.proceed()
                 }
                 hooked++
+            }
+            clazz.declaredMethods.firstOrNull { it.name == "cancelNotificationInternal" }?.let { m ->
+                registerHook(m) { chain ->
+                    chain.thisObject?.let(onNmsCaptured)
+                    chain.proceed()
+                }
+                hooked++
+            }
+            clazz.declaredMethods.firstOrNull { it.name == "removeNotification" }?.let { m ->
+                registerHook(m) { chain ->
+                    chain.thisObject?.let(onNmsCaptured)
+                    chain.proceed()
+                }
+                hooked++
+            }
+            // Also eagerly capture live NotificationManagerService instance if already published in ServiceManager
+            runCatching {
+                val sm = Class.forName("android.os.ServiceManager", false, classLoader)
+                val svc = sm.getMethod("getService", String::class.java).invoke(null, "notification")
+                if (svc != null) {
+                    val outer = if (clazz.isInstance(svc)) svc else bridge.readField(svc, "this\$0")
+                    if (outer != null && clazz.isInstance(outer)) onNmsCaptured(outer)
+                }
             }
             statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {

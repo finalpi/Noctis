@@ -14,6 +14,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Build
 import android.os.Debug
@@ -26,7 +28,12 @@ import android.os.PowerManager
 import android.os.ResultReceiver
 import android.os.SystemClock
 import android.os.UserHandle
+import android.service.notification.StatusBarNotification
+import android.util.SparseArray
+import android.view.WindowManager
 import android.widget.Toast
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import java.io.File
 import java.lang.reflect.Field
@@ -35,6 +42,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.function.Consumer
 
 class SystemBridge(
     private val classLoader: ClassLoader,
@@ -285,22 +293,271 @@ class SystemBridge(
         }
     }
 
-    /** Stops non-foreground background services of target package via AMS.getServices + context.stopService */
-    fun stopServicesForPackage(ams: Any?, context: Context?, target: UserPkg): Int {
+    /**
+     * Stops running services of [target] across any userId (including DualApps User 999),
+     * strictly honoring Smart Standby KEEP rules and optional foreground-service exemption.
+     */
+    fun stopServicesForPackage(
+        ams: Any?,
+        context: Context?,
+        target: UserPkg,
+        config: NoctisConfig? = null,
+        skipForeground: Boolean = true
+    ): Int {
         if (ams == null || context == null) return 0
         return withClearedIdentity {
             runCatching {
-                val services = getRunningServices(ams, 200)
-                var count = 0
-                for (svc in services) {
-                    val comp = svc.service ?: continue
-                    val svcUserId = svc.uid / 100000
-                    if (comp.packageName == target.packageName && svcUserId == target.userId && !svc.foreground) {
-                        if (stopServiceComponent(context, comp, target.userId)) count++
+                val components = linkedSetOf<ComponentName>()
+                // Primary path: read exact userId ServiceMap directly from AMS.mServices (ActiveServices)
+                val records = snapshotActiveServiceRecords(ams, target)
+                if (records.isNotEmpty()) {
+                    for (rec in records) {
+                        val comp = extractServiceComponent(rec) ?: continue
+                        val isFg = (readField(rec, "isForeground") as? Boolean) == true
+                        if (skipForeground && isFg) continue
+                        if (config != null && PolicyEngine.isServiceKeptByStandbyRule(config, target.packageName, comp.className)) continue
+                        components += comp
                     }
+                } else {
+                    // Fallback path: AMS.getServices
+                    val services = getRunningServices(ams, 250)
+                    for (svc in services) {
+                        val comp = svc.service ?: continue
+                        val svcUserId = svc.uid / 100000
+                        if (comp.packageName != target.packageName || svcUserId != target.userId) continue
+                        if (skipForeground && svc.foreground) continue
+                        if (config != null && PolicyEngine.isServiceKeptByStandbyRule(config, target.packageName, comp.className)) continue
+                        components += comp
+                    }
+                }
+                var count = 0
+                for (comp in components) {
+                    if (stopServiceComponent(context, comp, target.userId)) count++
                 }
                 count
             }.getOrDefault(0)
+        }
+    }
+
+    /**
+     * Cleanly unbinds all active IServiceConnection bindings for [target]'s services via AMS.unbindService(),
+     * strictly honoring Smart Standby KEEP rules and optional foreground-service exemption.
+     */
+    fun unbindServicesForPackage(
+        ams: Any?,
+        target: UserPkg,
+        config: NoctisConfig? = null,
+        skipForeground: Boolean = true
+    ): Int {
+        if (ams == null) return 0
+        return withClearedIdentity {
+            runCatching {
+                val records = snapshotActiveServiceRecords(ams, target)
+                if (records.isEmpty()) return@runCatching 0
+                val connsToUnbind = ArrayList<Any>()
+                for (rec in records) {
+                    val comp = extractServiceComponent(rec)
+                    val isFg = (readField(rec, "isForeground") as? Boolean) == true
+                    if (skipForeground && isFg) continue
+                    if (config != null && PolicyEngine.isServiceKeptByStandbyRule(config, target.packageName, comp?.className)) continue
+                    val connMap = readField(rec, "connections") as? Map<*, *> ?: continue
+                    val snapshotLists = runCatching { ArrayList(connMap.values) }.getOrNull() ?: continue
+                    for (entry in snapshotLists) {
+                        val list = entry as? Collection<*> ?: continue
+                        val listCopy = runCatching { ArrayList(list) }.getOrNull() ?: continue
+                        for (cr in listCopy) {
+                            if (cr == null) continue
+                            val iServiceConn = readField(cr, "conn") ?: continue
+                            connsToUnbind += iServiceConn
+                        }
+                    }
+                }
+                if (connsToUnbind.isEmpty()) return@runCatching 0
+                val unbindMethod = ams.javaClass.methods.firstOrNull {
+                    it.name == "unbindService" && it.parameterTypes.size == 1
+                } ?: return@runCatching 0
+                var count = 0
+                for (conn in connsToUnbind) {
+                    runCatching {
+                        unbindMethod.invoke(ams, conn)
+                        count++
+                    }
+                }
+                count
+            }.onFailure {
+                logWarn("unbindServicesForPackage failed for ${target.toKey()}", it)
+            }.getOrDefault(0)
+        }
+    }
+
+    private fun snapshotActiveServiceRecords(ams: Any, target: UserPkg): List<Any> {
+        return runCatching {
+            val activeServices = readField(ams, "mServices") ?: return emptyList()
+            val serviceMapSparse = readField(activeServices, "mServiceMap") as? SparseArray<*> ?: return emptyList()
+            val userMap = serviceMapSparse.get(target.userId) ?: return emptyList()
+            val byInstance = readField(userMap, "mServicesByInstanceName") as? Map<*, *> ?: return emptyList()
+            val valuesCopy = runCatching { ArrayList(byInstance.values) }.getOrNull() ?: return emptyList()
+            val matched = ArrayList<Any>()
+            for (rec in valuesCopy) {
+                if (rec == null) continue
+                val pkg = (readField(rec, "packageName") as? String)
+                    ?: extractServiceComponent(rec)?.packageName
+                    ?: continue
+                if (pkg == target.packageName) matched += rec
+            }
+            matched
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractServiceComponent(serviceRecord: Any): ComponentName? {
+        return (readField(serviceRecord, "instanceName") as? ComponentName)
+            ?: (readField(serviceRecord, "name") as? ComponentName)
+    }
+
+    /**
+     * Reads LIVE active notification owner packages directly from NotificationManagerService.mNotificationList
+     * (eliminating ghost notifications left behind after single-notification dismissal).
+     */
+    fun getActiveNotificationPackages(nmsInstance: Any?, fallbackSet: Set<UserPkg>): Set<UserPkg> {
+        if (nmsInstance == null) return fallbackSet
+        val live = runCatching {
+            val listObj = readField(nmsInstance, "mNotificationList") as? Collection<*>
+                ?: return@runCatching null
+            val lock = readField(nmsInstance, "mNotificationLock")
+            val snapshot = if (lock != null) {
+                synchronized(lock) { ArrayList(listObj) }
+            } else {
+                ArrayList(listObj)
+            }
+            val out = linkedSetOf<UserPkg>()
+            for (rec in snapshot) {
+                if (rec == null) continue
+                val sbn = (runCatching { rec.javaClass.getMethod("getSbn").invoke(rec) }.getOrNull()
+                    ?: readField(rec, "sbn")) as? StatusBarNotification ?: continue
+                val pkg = sbn.packageName
+                if (pkg.isNullOrEmpty() || pkg == "android" || pkg == "com.android.systemui") continue
+                val uid = runCatching {
+                    val uh = sbn.user
+                    (uh?.javaClass?.getMethod("getIdentifier")?.invoke(uh) as? Int)
+                        ?: (readField(uh ?: Any(), "mHandle") as? Int)
+                }.getOrNull() ?: (sbn.uid / 100000)
+                out += UserPkg(if (uid < 0) 0 else uid, pkg)
+            }
+            out
+        }.getOrNull()
+        return live ?: fallbackSet
+    }
+
+    /**
+     * Queries LIVE active VPN owner package names via ConnectivityManager (TRANSPORT_VPN)
+     * and IVpnManager / IConnectivityManager.getVpnConfig(userId).
+     */
+    fun getActiveVpnPackages(context: Context?, userIds: Collection<Int> = listOf(0)): Set<String> {
+        return withClearedIdentity {
+            val out = linkedSetOf<String>()
+            // Path 1: ConnectivityManager active VPN networks -> ownerUid -> packageName
+            if (context != null) {
+                runCatching {
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    @Suppress("DEPRECATION")
+                    val nets = cm?.allNetworks.orEmpty()
+                    for (net in nets) {
+                        val nc = cm?.getNetworkCapabilities(net) ?: continue
+                        if (!nc.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                        val ownerUid = runCatching {
+                            nc.javaClass.getMethod("getOwnerUid").invoke(nc) as? Int
+                        }.getOrNull() ?: (readField(nc, "mOwnerUid") as? Int) ?: -1
+                        if (ownerUid >= 10000) {
+                            getPackagesForUid(ownerUid).forEach { if (it.isNotBlank()) out += it }
+                        }
+                    }
+                }
+            }
+            // Path 2: IVpnManager / IConnectivityManager getVpnConfig(userId).user
+            val svcNames = listOf("vpn_management" to "android.net.IVpnManager\$Stub", "connectivity" to "android.net.IConnectivityManager\$Stub")
+            for ((svcName, stubClass) in svcNames) {
+                runCatching {
+                    val sm = Class.forName("android.os.ServiceManager", false, classLoader)
+                    val binder = sm.getMethod("getService", String::class.java).invoke(null, svcName) as? IBinder
+                        ?: return@runCatching
+                    val stub = Class.forName(stubClass, false, classLoader)
+                    val iface = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder) ?: return@runCatching
+                    val m = iface.javaClass.methods.firstOrNull {
+                        it.name == "getVpnConfig" && it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType
+                    } ?: return@runCatching
+                    for (uid in userIds.distinct()) {
+                        val vpnCfg = runCatching { m.invoke(iface, uid) }.getOrNull() ?: continue
+                        val pkg = readField(vpnCfg, "user") as? String
+                        if (!pkg.isNullOrBlank() && pkg != "[Legacy VPN]") {
+                            out += pkg
+                        }
+                    }
+                }
+            }
+            out
+        }
+    }
+
+    /**
+     * Queries LIVE user-app packages currently showing a visible floating overlay, PiP, freeform,
+     * or multi-window surface via WindowManagerService.mRoot.forAllWindows (matching original Thanox).
+     */
+    fun getVisibleWindowPackages(ams: Any?): Set<UserPkg> {
+        return withClearedIdentity {
+            runCatching {
+                val wms = ams?.let { readField(it, "mWindowManager") }
+                    ?: run {
+                        val sm = Class.forName("android.os.ServiceManager", false, classLoader)
+                        sm.getMethod("getService", String::class.java).invoke(null, "window")
+                    }
+                    ?: return@runCatching emptySet()
+                val root = readField(wms, "mRoot") ?: return@runCatching emptySet()
+                val forAllMethod = root.javaClass.methods.firstOrNull {
+                    it.name == "forAllWindows" &&
+                        it.parameterTypes.size == 2 &&
+                        it.parameterTypes[0] == Consumer::class.java &&
+                        it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+                } ?: return@runCatching emptySet()
+
+                val out = linkedSetOf<UserPkg>()
+                val consumer = Consumer<Any> { ws ->
+                    runCatching {
+                        val ownerUid = (readField(ws, "mOwnerUid") as? Int) ?: return@runCatching
+                        if (ownerUid < 10000) return@runCatching
+                        val viewVis = (readField(ws, "mViewVisibility") as? Int) ?: -1
+                        if (viewVis != 0) return@runCatching
+                        val visible = (runCatching { ws.javaClass.getMethod("isVisibleNow").invoke(ws) as? Boolean }.getOrNull()
+                            ?: runCatching { ws.javaClass.getMethod("isVisible").invoke(ws) as? Boolean }.getOrNull()
+                            ?: false)
+                        if (!visible) return@runCatching
+
+                        val attrs = readField(ws, "mAttrs") as? WindowManager.LayoutParams
+                        val winType = attrs?.type ?: 0
+                        val isOverlayType = winType >= 2000 &&
+                            winType != WindowManager.LayoutParams.TYPE_WALLPAPER &&
+                            winType != WindowManager.LayoutParams.TYPE_INPUT_METHOD &&
+                            winType != WindowManager.LayoutParams.TYPE_INPUT_METHOD_DIALOG &&
+                            winType != 2000 && // TYPE_STATUS_BAR
+                            winType != 2019    // TYPE_NAVIGATION_BAR
+                        val isPipOrMultiWindow =
+                            (runCatching { ws.javaClass.getMethod("inPinnedWindowingMode").invoke(ws) as? Boolean }.getOrNull() == true) ||
+                                (runCatching { ws.javaClass.getMethod("inFreeformWindowingMode").invoke(ws) as? Boolean }.getOrNull() == true) ||
+                                (runCatching { ws.javaClass.getMethod("inMultiWindowMode").invoke(ws) as? Boolean }.getOrNull() == true)
+
+                        if (isOverlayType || isPipOrMultiWindow) {
+                            val pkg = (runCatching { ws.javaClass.getMethod("getOwningPackage").invoke(ws) as? String }.getOrNull()
+                                ?: attrs?.packageName)
+                            if (!pkg.isNullOrBlank()) {
+                                out += UserPkg(ownerUid / 100000, pkg)
+                            }
+                        }
+                    }
+                }
+                forAllMethod.invoke(root, consumer, false)
+                out
+            }.onFailure {
+                logWarn("getVisibleWindowPackages failed", it)
+            }.getOrDefault(emptySet())
         }
     }
 
@@ -971,24 +1228,29 @@ class SystemBridge(
         }
     }
 
-    fun getRecentTaskPackages(atms: Any?): Set<UserPkg> {
+    fun getRecentTaskPackages(atms: Any?, userIds: Collection<Int> = listOf(0)): Set<UserPkg> {
         if (atms == null) return emptySet()
         return withClearedIdentity {
             runCatching {
                 val m = atms.javaClass.methods.firstOrNull {
                     it.name == "getRecentTasks" && it.parameterTypes.size == 3
                 } ?: return@runCatching emptySet()
-                val slice = m.invoke(atms, 30, 0, 0) ?: return@runCatching emptySet()
-                val list = when (slice) {
-                    is List<*> -> slice
-                    else -> slice.javaClass.getMethod("getList").invoke(slice) as? List<*>
-                } ?: return@runCatching emptySet()
                 val out = linkedSetOf<UserPkg>()
-                for (item in list) {
-                    val rt = item as? ActivityManager.RecentTaskInfo ?: continue
-                    val pkg = rt.baseIntent.component?.packageName ?: rt.topActivity?.packageName ?: continue
-                    val uid = (readField(rt, "userId") as? Int) ?: 0
-                    out += UserPkg(uid, pkg)
+                for (queryUser in userIds.distinct()) {
+                    val slice = runCatching { m.invoke(atms, 30, 0, queryUser) }.getOrNull() ?: continue
+                    val list = when (slice) {
+                        is List<*> -> slice
+                        else -> runCatching { slice.javaClass.getMethod("getList").invoke(slice) as? List<*> }.getOrNull()
+                    } ?: continue
+                    for (item in list) {
+                        val rt = item as? ActivityManager.RecentTaskInfo ?: continue
+                        val pkg = rt.baseIntent.component?.packageName
+                            ?: (readField(rt, "realActivity") as? ComponentName)?.packageName
+                            ?: rt.topActivity?.packageName
+                            ?: continue
+                        val uid = (readField(rt, "userId") as? Int) ?: queryUser
+                        out += UserPkg(uid, pkg)
+                    }
                 }
                 out
             }.getOrDefault(emptySet())

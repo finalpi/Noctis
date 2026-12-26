@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.FreezeMethod
@@ -67,8 +69,17 @@ class SystemServerEngine(
     /** Maps "callerPkg|targetPkg" -> temporary allow expiry ms for Launch-Other-App ASK dialog */
     private val launchOtherAllowedUntil = ConcurrentHashMap<String, Long>()
 
-    /** Currently active notification packages */
+    /** Fallback active notification set (live NMS.mNotificationList is queried primarily) */
     private val activeNotificationPkgs: MutableSet<UserPkg> = Collections.newSetFromMap(ConcurrentHashMap())
+
+    /** Per-package cancellable delayed Smart Standby tasks to debounce rapid app switching */
+    private val pendingStandbyRunnables = ConcurrentHashMap<UserPkg, Runnable>()
+
+    /** Deduplicates dual RecentTasks$Callbacks + ATMS.removeTask triggers for the same task removal */
+    private val recentTaskRemovalDedup = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var nmsInstance: Any? = null
 
     @Volatile
     private var lastResumedPkg: UserPkg? = null
@@ -117,6 +128,7 @@ class SystemServerEngine(
         configProvider = { config },
         contextProvider = { systemContext },
         activeNotificationPkgs = activeNotificationPkgs,
+        onNmsCaptured = { nms -> if (nmsInstance == null) nmsInstance = nms },
         registerHook = ::registerHook
     )
 
@@ -186,6 +198,7 @@ class SystemServerEngine(
         loadInitialConfig()
         if (restoredState != null) {
             mediaFocusControl = restoredState["mediaFocusControl"]
+            nmsInstance = restoredState["nms"]
             restoredState["ams"]?.let { onSystemReady(it) }
         }
         installCoreHooks()
@@ -209,6 +222,7 @@ class SystemServerEngine(
     fun captureState(): Map<String, Any?> = mapOf(
         "ams" to amsInstance,
         "mediaFocusControl" to mediaFocusControl,
+        "nms" to nmsInstance,
         "classLoader" to classLoader
     )
 
@@ -219,6 +233,7 @@ class SystemServerEngine(
             val rcv = systemReceiver
             if (ctx != null && rcv != null) ctx.unregisterReceiver(rcv)
         }
+        pendingStandbyRunnables.clear()
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
         systemReadyInitialized.set(false)
@@ -321,6 +336,7 @@ class SystemServerEngine(
         hookActivityStarterExecuteRequest()
         hookQueryIntentActivitiesForSmartWake()
         hookLauncherAppsStartShortcut()
+        hookRecentTasksNotifyRemoved()
         hookAtmsRemoveTask()
         hookMediaFocusControl()
         hookAmsBroadcastPushDelegate()
@@ -452,26 +468,39 @@ class SystemServerEngine(
         }
     }
 
+    private fun liveActiveNotifications(): Set<UserPkg> =
+        bridge.getActiveNotificationPackages(nmsInstance, activeNotificationPkgs)
+
     private fun onForegroundAppSwitched(prev: UserPkg, current: UserPkg) {
         val cfg = config
+        // Cancel any pending standby for the newly foregrounded app immediately
+        pendingStandbyRunnables.remove(current)?.let { workerHandler?.removeCallbacks(it) }
+
         // 1. AppLock: verify on app switch (skip locking when switching to AppLockActivity itself)
         if (cfg.appLockEnabled && cfg.appLockOnAppSwitch && current.packageName != PolicyEngine.SELF_PACKAGE) {
             if (prev in cfg.appLockPkgs) {
                 appLockUnlockedUntil.remove(prev.toKey())
             }
         }
-        // 2. Smart Standby: when a standby-managed app leaves foreground, apply standby after 2.5s grace
+        // 2. Smart Standby: debounced & cancellable background-switch standby with live notif/audio/window guards
         if (cfg.smartStandbyEnabled && prev in cfg.smartStandbyPkgs && prev !in cfg.residentPkgs) {
-            workerHandler?.postDelayed({
-                if (lastResumedPkg != prev) {
-                    val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
-                    val bypassNotif = cfg.standbyBypassNotification && prev in activeNotificationPkgs
-                    val bypassAudio = cfg.protectAudioFocus && prev in audio
-                    if (!bypassNotif && !bypassAudio) {
-                        applyStandbyToPackage(prev, "bg_switch")
-                    }
+            pendingStandbyRunnables.remove(prev)?.let { workerHandler?.removeCallbacks(it) }
+            val delayMs = if (cfg.standbyDelaySeconds <= 0) 350L else cfg.standbyDelaySeconds * 1000L
+            val runnable = Runnable {
+                pendingStandbyRunnables.remove(prev)
+                val liveCfg = config
+                val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+                val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+                val notifs = liveActiveNotifications()
+                val visibleWindows = if (liveCfg.standbyBypassVisibleWindow) {
+                    bridge.getVisibleWindowPackages(amsInstance)
+                } else emptySet()
+                if (PolicyEngine.shouldStandbyPackage(liveCfg, prev, fg, audio, notifs, visibleWindows)) {
+                    applyStandbyToPackage(prev, "bg_switch")
                 }
-            }, 2500L)
+            }
+            pendingStandbyRunnables[prev] = runnable
+            workerHandler?.postDelayed(runnable, delayMs)
         }
         // 3. Profile: APP_STOPPED
         if (cfg.profileEnabled) {
@@ -573,10 +602,17 @@ class SystemServerEngine(
                         }
                     }
 
-                    // 2. 最近任务强制显示
+                    // 2. 最近任务强制显示 / 隐藏（Intent 级预处理）
                     val explicitPkg = intent.component?.packageName ?: intent.`package`
-                    if (!explicitPkg.isNullOrEmpty() && UserPkg(userId, explicitPkg) in cfg.recentForceIncludePkgs) {
-                        intent.flags = intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS.inv()
+                    if (!explicitPkg.isNullOrEmpty()) {
+                        val up = UserPkg(userId, explicitPkg)
+                        when (PolicyEngine.getRecentTaskMode(cfg, up)) {
+                            PolicyEngine.RecentTaskExcludeMode.INCLUDE ->
+                                intent.flags = intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS.inv()
+                            PolicyEngine.RecentTaskExcludeMode.EXCLUDE ->
+                                intent.addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+                            PolicyEngine.RecentTaskExcludeMode.DEFAULT -> Unit
+                        }
                     }
 
                     // 3. 按需自动解冻（显式）
@@ -585,10 +621,13 @@ class SystemServerEngine(
                         if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
                             unfreezeIfNeeded(target, "explicit_launch")
                         }
-                        return@registerHook chain.proceed()
+                        val res = chain.proceed()
+                        applyRecentTaskActivityInfoOverride(cfg, req, intent, userId)
+                        return@registerHook res
                     }
 
                     val result = chain.proceed()
+                    applyRecentTaskActivityInfoOverride(cfg, req, intent, userId)
 
                     // 4. 按需自动解冻（隐式深链/分享）
                     if (cfg.enableOnLaunchEnabled && bridge.readField(req, "activityInfo") == null) {
@@ -883,6 +922,59 @@ class SystemServerEngine(
         }
     }
 
+    /**
+     * Also overrides ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS (declared statically in AndroidManifest.xml)
+     * so "强制显示最近任务" works on apps declaring android:excludeFromRecents="true".
+     */
+    private fun applyRecentTaskActivityInfoOverride(cfg: NoctisConfig, req: Any, intent: Intent, userId: Int) {
+        if (cfg.recentForceIncludePkgs.isEmpty() && cfg.recentForceExcludePkgs.isEmpty()) return
+        val actInfo = bridge.readField(req, "activityInfo") as? ActivityInfo ?: return
+        val pkg = actInfo.packageName ?: return
+        when (PolicyEngine.getRecentTaskMode(cfg, UserPkg(userId, pkg))) {
+            PolicyEngine.RecentTaskExcludeMode.INCLUDE -> {
+                intent.flags = intent.flags and Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS.inv()
+                actInfo.flags = actInfo.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS.inv()
+            }
+            PolicyEngine.RecentTaskExcludeMode.EXCLUDE -> {
+                intent.addFlags(Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            }
+            PolicyEngine.RecentTaskExcludeMode.DEFAULT -> Unit
+        }
+    }
+
+    /**
+     * Hooks RecentTasks.notifyTaskRemoved(Task, boolean wasTrimmed, boolean killProcess) directly
+     * via declaredMethods (handles package-private/private visibility cleanly across Android 12-17
+     * and auto-unhooks on LSPosed hot reload). Skips passive system trims (wasTrimmed=true).
+     */
+    private fun hookRecentTasksNotifyRemoved() {
+        val hookName = "RecentTasks.callback"
+        runCatching {
+            val rtClass = Class.forName("com.android.server.wm.RecentTasks", false, classLoader)
+            val methods = rtClass.declaredMethods.filter { it.name == "notifyTaskRemoved" }
+            if (methods.isEmpty()) {
+                // Fallback: package-private registerCallback via declaredMethods if notifyTaskRemoved is renamed
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val task = chain.args.getOrNull(0)
+                    val wasTrimmed = (chain.args.getOrNull(1) as? Boolean) == true
+                    val res = chain.proceed()
+                    if (task != null && !wasTrimmed) {
+                        handleTaskRemoved(task, source = "recent_cb")
+                    }
+                    res
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
     private fun hookAtmsRemoveTask() {
         val hookName = "ATMS.removeTask"
         runCatching {
@@ -896,39 +988,12 @@ class SystemServerEngine(
                 return
             }
             registerHook(method) { chain ->
-                val cfg = config
                 val task = chain.args.firstOrNull()
                 val target = if (task != null) bridge.extractTaskUserPkg(task) else null
+                val taskId = if (task != null) (bridge.readField(task, "mTaskId") as? Int) ?: -1 else -1
                 val result = chain.proceed()
                 if (target != null) {
-                    // AppLock: verify on task removed
-                    if (cfg.appLockEnabled && cfg.appLockOnTaskRemoved && target in cfg.appLockPkgs) {
-                        appLockUnlockedUntil.remove(target.toKey())
-                    }
-                    // Task removal clean & task removal smart-freeze
-                    val audioPkgs = if (cfg.cleanOnTaskRemovedEnabled || cfg.smartFreezeOnTaskRemovedEnabled) {
-                        bridge.getActiveAudioFocusPackages(mediaFocusControl)
-                    } else emptySet()
-                    if (cfg.cleanOnTaskRemovedEnabled) {
-                        if (PolicyEngine.shouldForceStopOnTaskRemoved(cfg, target, audioPkgs, activeNotificationPkgs)) {
-                            workerHandler?.postDelayed({
-                                val ams = amsInstance ?: return@postDelayed
-                                if (bridge.forceStopPackage(ams, target.packageName, target.userId)) {
-                                    statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, target.toKey(), "task_removed")
-                                }
-                            }, 300L)
-                        }
-                    }
-                    if (cfg.smartFreezeOnTaskRemovedEnabled &&
-                        PolicyEngine.shouldFreezeOnTaskRemoved(cfg, target, audioPkgs, activeNotificationPkgs)
-                    ) {
-                        workerHandler?.postDelayed({
-                            freezeSingleInternal(target, cfg.freezeMethod, "task_removed:${cfg.freezeMethod.name}")
-                        }, 450L)
-                    }
-                    if (cfg.profileEnabled) {
-                        profileExecutor.dispatch(ProfileTrigger.TASK_REMOVED, target.packageName, target.userId)
-                    }
+                    handleTaskRemovedResolved(target, taskId, source = "atms")
                 }
                 result
             }
@@ -937,6 +1002,78 @@ class SystemServerEngine(
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
         }
+    }
+
+    private fun handleTaskRemoved(task: Any, source: String) {
+        val target = bridge.extractTaskUserPkg(task) ?: return
+        val taskId = (bridge.readField(task, "mTaskId") as? Int) ?: -1
+        handleTaskRemovedResolved(target, taskId, source)
+    }
+
+    private fun handleTaskRemovedResolved(target: UserPkg, taskId: Int, source: String) {
+        val now = SystemClock.uptimeMillis()
+        val dedupKey = "${target.toKey()}#$taskId"
+        val prev = recentTaskRemovalDedup.put(dedupKey, now)
+        if (prev != null && now - prev < 600L) return
+        if (recentTaskRemovalDedup.size > 64) {
+            recentTaskRemovalDedup.entries.removeIf { now - it.value > 5000L }
+        }
+
+        val cfg = config
+        // AppLock: verify on task removed
+        if (cfg.appLockEnabled && cfg.appLockOnTaskRemoved && target in cfg.appLockPkgs) {
+            appLockUnlockedUntil.remove(target.toKey())
+        }
+        if (cfg.profileEnabled) {
+            profileExecutor.dispatch(ProfileTrigger.TASK_REMOVED, target.packageName, target.userId)
+        }
+
+        val needClean = cfg.cleanOnTaskRemovedEnabled && target in cfg.taskRemovalCleanPkgs
+        val needFreeze = cfg.smartFreezeOnTaskRemovedEnabled && target in cfg.smartFreezePkgs
+        if (!needClean && !needFreeze) return
+
+        // Delay 350ms so RecentTasks finishes removing the swiped task before we inspect remaining tasks,
+        // foreground state, live notifications, audio focus, and live VPN owner packages.
+        workerHandler?.postDelayed({
+            val liveCfg = config
+            val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+            val remainingTasks = bridge.getRecentTaskPackages(atmsInstance, listOf(0, target.userId))
+            val audioPkgs = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+            val notifs = liveActiveNotifications()
+            val vpnPkgs = if (liveCfg.taskRemovalSkipVpn) {
+                bridge.getActiveVpnPackages(systemContext, listOf(0, target.userId))
+            } else emptySet()
+
+            if (liveCfg.cleanOnTaskRemovedEnabled &&
+                PolicyEngine.shouldForceStopOnTaskRemoved(
+                    config = liveCfg,
+                    target = target,
+                    audioFocusPkgs = audioPkgs,
+                    activeNotificationPkgs = notifs,
+                    activeVpnPkgs = vpnPkgs,
+                    foreground = fg,
+                    remainingTaskPkgs = remainingTasks
+                )
+            ) {
+                val ams = amsInstance
+                if (ams != null && bridge.forceStopPackage(ams, target.packageName, target.userId)) {
+                    statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FORCE_STOP, target.toKey(), "task_removed:$source")
+                }
+            }
+
+            if (liveCfg.smartFreezeOnTaskRemovedEnabled &&
+                PolicyEngine.shouldFreezeOnTaskRemoved(
+                    config = liveCfg,
+                    target = target,
+                    audioFocusPkgs = audioPkgs,
+                    activeNotificationPkgs = notifs,
+                    foreground = fg,
+                    remainingTaskPkgs = remainingTasks
+                )
+            ) {
+                freezeSingleInternal(target, liveCfg.freezeMethod, "task_removed:${liveCfg.freezeMethod.name}")
+            }
+        }, 350L)
     }
 
     private fun hookMediaFocusControl() {
@@ -1218,8 +1355,23 @@ class SystemServerEngine(
                         (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
                     if (!needCheck) return@registerHook chain.proceed()
 
+                    // 1. Smart Standby: blocks BOTH self-restarted and third-party background services when target is not foreground
+                    if (PolicyEngine.shouldBlockStandbyBgServiceStart(
+                            config = cfg,
+                            target = target,
+                            foreground = fg,
+                            action = intent.action,
+                            componentName = intent.component?.className
+                        )
+                    ) {
+                        statusWriter.recordStartBlocked(
+                            targetPkg, userId, callingPkg, "standby_svc",
+                            intent.component?.shortClassName ?: (intent.action ?: "service")
+                        )
+                        return@registerHook null
+                    }
+                    // 2. Start Blocker: blocks cross-package background starts
                     if (targetPkg != callingPkg) {
-                        val target = UserPkg(userId, targetPkg)
                         if (PolicyEngine.shouldBlockBackgroundStart(
                                 config = cfg,
                                 target = target,
@@ -1267,8 +1419,24 @@ class SystemServerEngine(
                         (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
                     if (!needCheck) return@registerHook chain.proceed()
 
+                    val target = UserPkg(userId, targetPkg)
+                    // 1. Smart Standby: blocks background service binds (including self-binds) when not foreground
+                    if (PolicyEngine.shouldBlockStandbyBgServiceStart(
+                            config = cfg,
+                            target = target,
+                            foreground = fg,
+                            action = intent.action,
+                            componentName = intent.component?.className
+                        )
+                    ) {
+                        statusWriter.recordStartBlocked(
+                            targetPkg, userId, callingPkg.ifBlank { "self" }, "standby_bind",
+                            intent.component?.shortClassName ?: (intent.action ?: "bind")
+                        )
+                        return@registerHook 0
+                    }
+                    // 2. Start Blocker: blocks cross-package binds
                     if (targetPkg != callingPkg && callingPkg.isNotEmpty()) {
-                        val target = UserPkg(userId, targetPkg)
                         if (PolicyEngine.shouldBlockBackgroundStart(
                                 config = cfg,
                                 target = target,
@@ -1359,7 +1527,7 @@ class SystemServerEngine(
             val delayMs = cfg.bgRestrictDelaySeconds.coerceAtLeast(0) * 1000L
             if (delayMs == 0L) handler.post(screenOffCleanRunnable) else handler.postDelayed(screenOffCleanRunnable, delayMs)
         }
-        if (cfg.smartStandbyEnabled && cfg.smartStandbyPkgs.isNotEmpty()) {
+        if (cfg.smartStandbyEnabled && cfg.standbyOnScreenOff && cfg.smartStandbyPkgs.isNotEmpty()) {
             handler.postDelayed(screenOffStandbyRunnable, 1500L)
         }
         if (cfg.profileEnabled) {
@@ -1388,7 +1556,8 @@ class SystemServerEngine(
         val cfg = config
         val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
-        val targets = PolicyEngine.packagesToFreezeOnScreenOff(cfg, fg, audio, activeNotificationPkgs)
+        val notifs = liveActiveNotifications()
+        val targets = PolicyEngine.packagesToFreezeOnScreenOff(cfg, fg, audio, notifs)
         xposed.log(
             Log.INFO,
             TAG,
@@ -1424,6 +1593,7 @@ class SystemServerEngine(
         val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
         val recents = if (cfg.bgSkipRecentTask) bridge.getRecentTaskPackages(atmsInstance) else emptySet()
+        val notifs = liveActiveNotifications()
         // Only force-stop packages that are ACTUALLY running right now (avoids spamming forceStop on idle apps)
         val runningSet = hashSetOf<UserPkg>()
         for (proc in bridge.getRunningAppProcesses(ams)) {
@@ -1436,7 +1606,7 @@ class SystemServerEngine(
             runningPkgs = runningSet,
             foreground = fg,
             audioFocusPkgs = audio,
-            activeNotificationPkgs = activeNotificationPkgs,
+            activeNotificationPkgs = notifs,
             recentTaskPkgs = recents
         )
         for (target in targets) {
@@ -1451,7 +1621,11 @@ class SystemServerEngine(
         val cfg = config
         val fg = resolveScreenOffForeground()
         val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
-        val targets = PolicyEngine.packagesToStandby(cfg, fg, audio, activeNotificationPkgs)
+        val notifs = liveActiveNotifications()
+        val visibleWindows = if (cfg.standbyBypassVisibleWindow) {
+            bridge.getVisibleWindowPackages(amsInstance)
+        } else emptySet()
+        val targets = PolicyEngine.packagesToStandby(cfg, fg, audio, notifs, visibleWindows)
         for (target in targets) {
             applyStandbyToPackage(target, "screen_off")
         }
@@ -1459,16 +1633,25 @@ class SystemServerEngine(
 
     private fun applyStandbyToPackage(target: UserPkg, reason: String) {
         val cfg = config
-        var didSomething = false
+        val skipFgSvc = cfg.standbyBypassNotification
+        var unbound = 0
+        var stopped = 0
+        var idled = false
+        if (cfg.standbyUnbindService) {
+            unbound = bridge.unbindServicesForPackage(amsInstance, target, cfg, skipForeground = skipFgSvc)
+        }
         if (cfg.standbyStopService) {
-            val stopped = bridge.stopServicesForPackage(amsInstance, systemContext, target)
-            if (stopped > 0) didSomething = true
+            stopped = bridge.stopServicesForPackage(amsInstance, systemContext, target, cfg, skipForeground = skipFgSvc)
         }
         if (cfg.standbySetInactive) {
-            if (bridge.setAppInactive(target.packageName, true, target.userId)) didSomething = true
+            idled = bridge.setAppInactive(target.packageName, true, target.userId)
         }
-        if (didSomething) {
-            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_STANDBY, target.toKey(), "$reason:idle/stopSvc")
+        if (unbound > 0 || stopped > 0 || idled) {
+            statusWriter.recordEvent(
+                RuntimeStatusWriter.EVENT_STANDBY,
+                target.toKey(),
+                "$reason:unbind=$unbound,stop=$stopped,idle=$idled"
+            )
         }
     }
 

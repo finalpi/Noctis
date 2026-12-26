@@ -1,4 +1,4 @@
-# Noctis (v0.1.0)
+# Noctis (v0.1.1)
 
 面向 Android 12–17（实机验证：Android 16 / SDK 36 / LSPosed API 101/102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、灭霸式国内 IM 推送代收、一键优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
 
@@ -30,7 +30,7 @@
 1. **一键加速（安全模式）**：**只强停「后台运行限制」名单中的活跃应用**，动态保护输入法、无障碍（如 GKD）、通知监听、动态壁纸、前台、音频、Termux/KernelSU/Magisk 及常驻白名单；支持「加速同步冻结」开关、原生桌面固定快捷方式，并温和回收空缓存（`am kill-all`）与统计 `/proc/meminfo` 释放量。
 2. **后台启动**：使用安全系统切点——**`ActiveServices.startServiceLocked`（返回 `null`）+ `bindServiceLocked`（返回 `0`）** + `IntentFirewall.checkBroadcast`（仅广播）+ `ContentProviderHelper.getContentProviderImpl`，不引发调用方 `SecurityException` 崩溃；提供「应用拦截 / 实时拦截记录 / 自定义 `ALLOW|BLOCK` 规则」三视图（内置 FCM/GCM 推送豁免）。
 3. **后台运行**：熄屏自动强停后台限制清单，支持 **4 项跳过保护**（跳过前台 / 跳过音频焦点 / 跳过有通知 / 跳过最近任务）、延迟配置、实时运行监控与一键强停。
-4. **任务清理**：支持独立「划卡即清」应用名单（留空自动回退后台限制名单）+ **3 项跳过保护**（有通知 / 有音频 / 有 VPN 跳过），以及最近任务「强制隐藏卡片」（`RecentTasks.getRecentTasksImpl`）与「强制显示卡片」（移除 `FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS`）。
+4. **任务清理**：完全独立的「划卡即清」应用名单，接入原生 `RecentTasks$Callbacks` 回调并内置前台与同包多任务（如小程序）防误杀保护，搭配实时读取的 **3 项跳过保护**（实时活跃通知 / 音频焦点 / 活跃 VPN），以及三态互斥的最近任务卡片可见性设置（默认 / 隐藏 / 强制显示，同时剥离 Intent 与 Manifest 静态 `excludeFromRecents`）。
 5. **智能冻结**：主空间 `User 0` + 双开空间 `User 999` 熄屏冻结（`DISABLE` 停用彻底隔离 / `SUSPEND` 挂起保留灰图标）、按需自动解冻启动（智能唤醒，含显式启动、桌面快捷方式与 `MATCH_DISABLED_COMPONENTS` 隐式深链/支付跳转）、支持**前台不冻结 / 播放音频不冻结 / 有通知不冻结 / 划卡自动冻结**保护，一键冻结严格只冻结当前已激活应用。
 6. **最近打开的应用**：基于 `dumpsys usagestats` 展示最近打开时间与前台使用时长，支持一键启动/强停/进详情。
 7. **查看全部应用 & 组件管理**：全应用检索，点进任意应用可管理全部 `Activity / Service / Receiver / Provider` 组件（支持**一键恢复全部禁用组件**）、调整 35 项分类 AppOps、清缓存与集中配置全策略开关。
@@ -49,7 +49,7 @@
 ### 拓展（8 项）
 17. **移花接木**：Hook `ActivityStarter$Request.resolveActivity` 改写启动目标 `ComponentName`，内置**可视化应用与 Activity 选择器**。
 18. **情景模式**：内置 `system_server` 事件驱动自动化引擎（10 种触发：熄屏 / 亮屏 / 应用启动 / 应用切后台 / 划卡 / 充断电 / Wi-Fi / 低电量；8 种动作：冻结 / 解冻 / 全冻结 / 强停 / 全清后台 / 乖巧闲置 / **弹出系统 Toast** / 日志；内置 7 条常用模板）。
-19. **乖巧模式**：支持 **6 项策略子开关**（停止后台服务 / 解绑服务 / 置为闲置 `Inactive` / 拦截后台启服务 / 有通知跳过 / 有悬浮窗跳过），应用切后台及熄屏时自动触发。
+19. **乖巧模式**：支持 **6 项全实装子策略**（停止后台服务 / `ActiveServices` 真实解绑服务 / 置为闲置 `Inactive` / 拦截含同包自启的后台启服务 / 实时活跃通知跳过 / `WindowManagerService` 悬浮窗与画中画跳过）、可配置防抖切后台延迟、熄屏同步开关，以及兼容原版的 **`KEEP 包名/服务` 保留规则**（支持剪贴板导入导出与组件页一键添加）。
 20. **唤醒锁拦截**：Hook `PowerManagerService`（`acquireWakeLockInternal` + `notifyWakeLockAcquiredLocked` + `notifyWakeLockReleasedLocked`），提供「**当前正持有** / 历史与拦截」双视图，按 `pkg|tag` 或 `pkg|*` 精准拦截。
 21. **经典双开**：Hook `UserTypeFactory.getUserTypes()` 突破系统 `CLONE/MANAGED` 多开数量上限，管理现有双开空间（如 Nothing OS `User 999`）并支持一键双开/启动/移除。
 22. **打开其他应用**：支持 **4 模式**（允许 / **每次询问弹窗 `LaunchOtherAppAskActivity`** 支持记住选择与复制 Intent URI / **仅白名单** / 静默禁止）。
@@ -61,7 +61,7 @@
 26. **通知记录**：留存近期 60 条通知标题与正文（含已撤回/划掉通知），支持按应用计数标签筛选与全文检索。
 27. **音频焦点历史**：Hook `MediaFocusControl.requestAudioFocus`，追踪谁抢占或打断了音频焦点。
 28. **旧配置无损迁移**：提供只读旧配置导入工具（`LegacyConfigImporter`），支持扫描设备上既有 XML 配置目录，一键无损迁移冻结名单、按需解冻、后台限制、常驻保护与隐私提醒项，不改动原始数据。
-29. **内核日志与诊断**：实时展示全部 24 项 `system_server` Hook 挂载状态、13 项计数与精简事件流。
+29. **内核日志与诊断**：实时展示全部 25 项 `system_server` Hook 挂载状态、13 项计数与精简事件流。
 
 ## 构建与签名
 

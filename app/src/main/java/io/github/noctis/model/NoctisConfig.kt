@@ -48,7 +48,7 @@ data class NoctisConfig(
     val protectForeground: Boolean = true,
     val residentPkgs: Set<UserPkg> = emptySet(),
 
-    // 6. Smart Standby (乖巧模式 - 6 sub-switches)
+    // 6. Smart Standby (乖巧模式 - 6 sub-switches + configurable delay + KEEP rules)
     val smartStandbyEnabled: Boolean = false,
     val standbyStopService: Boolean = true,
     val standbyUnbindService: Boolean = false,
@@ -56,6 +56,9 @@ data class NoctisConfig(
     val standbyBlockBgServiceStart: Boolean = true,
     val standbyBypassNotification: Boolean = true,
     val standbyBypassVisibleWindow: Boolean = true,
+    val standbyOnScreenOff: Boolean = true,
+    val standbyDelaySeconds: Int = 3,
+    val standbyRules: List<String> = emptyList(), // "KEEP pkg/comp" or "KEEP pkg/*"
     val smartStandbyPkgs: Set<UserPkg> = emptySet(),
 
     // 7. Privacy: App Lock (应用锁 - 3 re-verify triggers + 3 lock methods)
@@ -467,12 +470,16 @@ object PolicyEngine {
         config: NoctisConfig,
         target: UserPkg,
         audioFocusPkgs: Set<UserPkg>,
-        activeNotificationPkgs: Set<UserPkg> = emptySet()
+        activeNotificationPkgs: Set<UserPkg> = emptySet(),
+        foreground: UserPkg? = null,
+        remainingTaskPkgs: Set<UserPkg> = emptySet()
     ): Boolean {
         if (!config.smartFreezeOnTaskRemovedEnabled) return false
         if (isProtectedCorePackage(target.packageName)) return false
         if (target !in config.smartFreezePkgs) return false
         if (target in config.residentPkgs) return false
+        if (foreground != null && target == foreground) return false
+        if (target in remainingTaskPkgs) return false
         if (config.smartFreezeSkipAudio && target in audioFocusPkgs) return false
         if (config.smartFreezeSkipNotification && target in activeNotificationPkgs) return false
         return true
@@ -536,22 +543,125 @@ object PolicyEngine {
             .toList()
     }
 
+    /**
+     * Checks whether a service component is explicitly exempted by Smart Standby KEEP rules
+     * (e.g. "KEEP com.pkg/.PushService", "KEEP com.pkg/com.pkg.PushService", or package wildcard).
+     */
+    fun isServiceKeptByStandbyRule(
+        config: NoctisConfig,
+        pkg: String,
+        componentName: String?
+    ): Boolean {
+        if (config.standbyRules.isEmpty()) return false
+        val compKey = if (!componentName.isNullOrBlank()) "$pkg/$componentName" else pkg
+        val shortCompKey = if (!componentName.isNullOrBlank() && componentName.startsWith("$pkg.")) {
+            "$pkg/${componentName.removePrefix(pkg)}"
+        } else null
+        for (raw in config.standbyRules) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val pat = if (trimmed.startsWith("KEEP ", ignoreCase = true)) {
+                trimmed.substring(5).trim()
+            } else {
+                trimmed
+            }
+            if (matchesRulePattern(pat, pkg, compKey)) return true
+            if (shortCompKey != null && matchesRulePattern(pat, pkg, shortCompKey)) return true
+        }
+        return false
+    }
+
+    /**
+     * Evaluates whether a single package should enter Smart Standby right now
+     * (shared by both background-switch trigger and screen-off sweep).
+     */
+    fun shouldStandbyPackage(
+        config: NoctisConfig,
+        target: UserPkg,
+        foreground: UserPkg?,
+        audioFocusPkgs: Set<UserPkg>,
+        activeNotificationPkgs: Set<UserPkg> = emptySet(),
+        visibleWindowPkgs: Set<UserPkg> = emptySet()
+    ): Boolean {
+        if (!config.smartStandbyEnabled) return false
+        if (isProtectedCorePackage(target.packageName)) return false
+        if (target !in config.smartStandbyPkgs) return false
+        if (target in config.residentPkgs) return false
+        if (foreground != null && target == foreground) return false
+        if (config.protectAudioFocus && target in audioFocusPkgs) return false
+        if (config.standbyBypassNotification && target in activeNotificationPkgs) return false
+        if (config.standbyBypassVisibleWindow && target in visibleWindowPkgs) return false
+        return true
+    }
+
     fun packagesToStandby(
         config: NoctisConfig,
         foreground: UserPkg?,
         audioFocusPkgs: Set<UserPkg>,
-        activeNotificationPkgs: Set<UserPkg> = emptySet()
+        activeNotificationPkgs: Set<UserPkg> = emptySet(),
+        visibleWindowPkgs: Set<UserPkg> = emptySet()
     ): List<UserPkg> {
-        if (!config.smartStandbyEnabled) return emptyList()
+        if (!config.smartStandbyEnabled || !config.standbyOnScreenOff) return emptyList()
         return config.smartStandbyPkgs
             .asSequence()
-            .filterNot { isProtectedCorePackage(it.packageName) }
-            .filterNot { it in config.residentPkgs }
-            .filterNot { foreground != null && it == foreground }
-            .filterNot { config.protectAudioFocus && it in audioFocusPkgs }
-            .filterNot { config.standbyBypassNotification && it in activeNotificationPkgs }
+            .filter { shouldStandbyPackage(config, it, foreground, audioFocusPkgs, activeNotificationPkgs, visibleWindowPkgs) }
             .sorted()
             .toList()
+    }
+
+    /**
+     * Evaluates Smart Standby background service start/bind blocking.
+     * Unlike Start Blocker, this ALSO blocks self-restarted background services when the app
+     * is NOT in the foreground (while respecting foreground, push actions, resident list, KEEP rules, and ALLOW rules).
+     */
+    fun shouldBlockStandbyBgServiceStart(
+        config: NoctisConfig,
+        target: UserPkg,
+        foreground: UserPkg?,
+        action: String?,
+        componentName: String? = null
+    ): Boolean {
+        if (!config.smartStandbyEnabled || !config.standbyBlockBgServiceStart) return false
+        if (target !in config.smartStandbyPkgs) return false
+        if (isProtectedCorePackage(target.packageName)) return false
+        if (target in config.residentPkgs) return false
+        if (foreground != null && target == foreground) return false
+        if (action != null && action in EXEMPT_PUSH_ACTIONS) return false
+        if (shouldWakeForImRelayPush(config, target, action, componentName)) return false
+        if (isServiceKeptByStandbyRule(config, target.packageName, componentName)) return false
+        // Honor explicit ALLOW rules in startRules
+        if (config.startRules.isNotEmpty()) {
+            val compKey = if (!componentName.isNullOrBlank()) "${target.packageName}/$componentName" else target.packageName
+            for (raw in config.startRules) {
+                val line = raw.trim()
+                if (line.startsWith("ALLOW ", ignoreCase = true)) {
+                    if (matchesRulePattern(line.substring(6).trim(), target.packageName, compKey)) return false
+                }
+            }
+        }
+        return true
+    }
+
+    enum class RecentTaskExcludeMode(val label: String) {
+        DEFAULT("默认"),
+        EXCLUDE("隐藏"),
+        INCLUDE("强制显示")
+    }
+
+    fun getRecentTaskMode(config: NoctisConfig, target: UserPkg): RecentTaskExcludeMode = when {
+        target in config.recentForceExcludePkgs -> RecentTaskExcludeMode.EXCLUDE
+        target in config.recentForceIncludePkgs -> RecentTaskExcludeMode.INCLUDE
+        else -> RecentTaskExcludeMode.DEFAULT
+    }
+
+    fun withRecentTaskMode(config: NoctisConfig, target: UserPkg, mode: RecentTaskExcludeMode): NoctisConfig {
+        val ex = config.recentForceExcludePkgs - target
+        val inc = config.recentForceIncludePkgs - target
+        return when (mode) {
+            RecentTaskExcludeMode.DEFAULT -> config.copy(recentForceExcludePkgs = ex, recentForceIncludePkgs = inc)
+            RecentTaskExcludeMode.EXCLUDE -> config.copy(recentForceExcludePkgs = ex + target, recentForceIncludePkgs = inc)
+            RecentTaskExcludeMode.INCLUDE -> config.copy(recentForceExcludePkgs = ex, recentForceIncludePkgs = inc + target)
+        }
     }
 
     fun shouldForceStopOnTaskRemoved(
@@ -559,14 +669,18 @@ object PolicyEngine {
         target: UserPkg,
         audioFocusPkgs: Set<UserPkg>,
         activeNotificationPkgs: Set<UserPkg> = emptySet(),
-        activeVpnPkgs: Set<String> = emptySet()
+        activeVpnPkgs: Set<String> = emptySet(),
+        foreground: UserPkg? = null,
+        remainingTaskPkgs: Set<UserPkg> = emptySet()
     ): Boolean {
         if (!config.cleanOnTaskRemovedEnabled) return false
         if (isProtectedCorePackage(target.packageName)) return false
-        // Uses dedicated taskRemovalCleanPkgs, falling back to bgRestrictPkgs if user hasn't picked a separate list
-        val effectiveList = config.taskRemovalCleanPkgs.ifEmpty { config.bgRestrictPkgs }
-        if (target !in effectiveList) return false
+        // Strictly independent task-removal list (never silently falls back to bgRestrictPkgs)
+        if (target !in config.taskRemovalCleanPkgs) return false
         if (target in config.residentPkgs) return false
+        // Multi-task & foreground protection (e.g. swiping a WeChat Mini Program must never kill foreground/main WeChat)
+        if (foreground != null && target == foreground) return false
+        if (target in remainingTaskPkgs) return false
         if (config.taskRemovalSkipAudio && target in audioFocusPkgs) return false
         if (config.taskRemovalSkipNotification && target in activeNotificationPkgs) return false
         if (config.taskRemovalSkipVpn && target.packageName in activeVpnPkgs) return false
@@ -608,8 +722,8 @@ object PolicyEngine {
             }
         }
 
-        // Smart Standby: block background service starts for standby apps when not in foreground
-        if (isService && config.smartStandbyEnabled && config.standbyBlockBgServiceStart && target in config.smartStandbyPkgs) {
+        // Smart Standby: block background service starts (delegate to dedicated policy honoring KEEP rules)
+        if (isService && shouldBlockStandbyBgServiceStart(config, target, foreground, action, componentName)) {
             return true
         }
 

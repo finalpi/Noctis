@@ -427,9 +427,15 @@ class PrivacyHooks(
                     val it = res.iterator()
                     while (it.hasNext()) {
                         val item = it.next() as? ActivityManager.RecentTaskInfo ?: continue
-                        val pkg = item.baseIntent.component?.packageName ?: item.topActivity?.packageName ?: continue
+                        val pkg = item.baseIntent.component?.packageName
+                            ?: (bridge.readField(item, "realActivity") as? android.content.ComponentName)?.packageName
+                            ?: item.topActivity?.packageName
+                            ?: continue
                         val uid = (bridge.readField(item, "userId") as? Int) ?: 0
-                        if (UserPkg(uid, pkg) in cfg.recentForceExcludePkgs) it.remove()
+                        val up = UserPkg(uid, pkg)
+                        if (PolicyEngine.getRecentTaskMode(cfg, up) == PolicyEngine.RecentTaskExcludeMode.EXCLUDE) {
+                            it.remove()
+                        }
                     }
                     res
                 }

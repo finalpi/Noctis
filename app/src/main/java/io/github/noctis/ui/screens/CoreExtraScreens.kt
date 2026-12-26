@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -444,6 +445,17 @@ fun AppDetailScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                    }
+                                    if (comp.type == ComponentType.SERVICE) {
+                                        IconButton(
+                                            onClick = { vm.addStandbyRule("KEEP ${comp.packageName}/${comp.className}") }
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.BookmarkAdd,
+                                                contentDescription = "加入乖巧保留规则 (KEEP)",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.width(6.dp))
                                     Switch(
