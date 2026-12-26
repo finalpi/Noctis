@@ -79,6 +79,7 @@ class MediaProviderHook(
     private val fuseFilteredCount = AtomicInteger(0)
     private val recentCallers = LinkedHashSet<String>()
     private val callerCache = ConcurrentHashMap<Int, CallerMeta>()
+    private val hookedQbClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
     private val getTablesMethodCache = ConcurrentHashMap<Class<*>, Method>()
     private val appendWhereMethodCache = ConcurrentHashMap<Class<*>, Method>()
     private val activeQuery = ThreadLocal<ActiveQueryContext?>()
@@ -173,6 +174,7 @@ class MediaProviderHook(
             append(hostPackageName.substringAfterLast('.'))
             append(" · cfg=$configSource")
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
+            append(" · dirs=${config.virtualGalleryAllowedFolders.size}/tmp=${config.virtualGalleryTempItems.count { it.isActive() }}")
             append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}/fuse=${fuseFilteredCount.get()}")
             if (lastTable.isNotBlank()) append(" · tbl=$lastTable")
             if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
@@ -231,14 +233,17 @@ class MediaProviderHook(
                 mpCount++
             }
 
-            // 2. Hook MediaProvider.getQueryBuilder(...) — class-agnostic, catches exact QB instance on Android 11-17!
+            // 2. Hook MediaProvider.getQueryBuilder(...) ONLY to discover any custom/OEM SQLiteQueryBuilder class
+            // and dynamically hook its query(...) methods. NEVER mutate mWhereClause inside getQueryBuilder(),
+            // because MediaProvider subsequently calls raw qb.appendWhere(...) assuming mWhereClause is empty,
+            // which would otherwise produce invalid SQL syntax and return 0 photos!
             mpClass.declaredMethods
                 .filter { it.name == "getQueryBuilder" }
                 .forEach { method ->
                     xposed.hook(method).intercept { chain ->
                         val qb = chain.proceed()
                         if (qb != null) {
-                            activeQuery.get()?.let { ctx -> applyWhereToQueryBuilder(qb, ctx) }
+                            ensureQbClassHooked(qb.javaClass)
                         }
                         qb
                     }
@@ -290,26 +295,25 @@ class MediaProviderHook(
         // 3. Hook MediaProvider's shaded SQLiteQueryBuilder (`com.android.providers.media.util.SQLiteQueryBuilder`)
         runCatching {
             val mediaQbClass = Class.forName("com.android.providers.media.util.SQLiteQueryBuilder", false, classLoader)
-            mediaQbClass.declaredMethods
-                .filter { it.name == "query" && it.parameterTypes.isNotEmpty() }
-                .forEach { method ->
-                    xposed.hook(method).intercept { chain ->
-                        val qb = chain.thisObject
-                        if (qb != null) {
-                            activeQuery.get()?.let { ctx -> applyWhereToQueryBuilder(qb, ctx) }
-                        }
-                        chain.proceed()
-                    }
-                    mediaQbCount++
-                }
+            mediaQbCount = ensureQbClassHooked(mediaQbClass)
         }.onFailure {
             xposed.log(Log.INFO, TAG, "media.util.SQLiteQueryBuilder not present (${it.javaClass.simpleName})")
         }
 
         // 4. Also hook framework `android.database.sqlite.SQLiteQueryBuilder` as fallback
         runCatching {
-            val fwQbClass = android.database.sqlite.SQLiteQueryBuilder::class.java
-            fwQbClass.declaredMethods
+            fwQbCount = ensureQbClassHooked(android.database.sqlite.SQLiteQueryBuilder::class.java)
+        }
+
+        hookSummary = "mp=$mpCount,gqb=$getQbCount,mqb=$mediaQbCount,fqb=$fwQbCount"
+        xposed.log(Log.INFO, TAG, "VirtualGallery hooks installed in $hostPackageName: $hookSummary")
+    }
+
+    private fun ensureQbClassHooked(qbClass: Class<*>): Int {
+        if (!hookedQbClasses.add(qbClass)) return 0
+        var count = 0
+        runCatching {
+            qbClass.declaredMethods
                 .filter { it.name == "query" && it.parameterTypes.isNotEmpty() }
                 .forEach { method ->
                     xposed.hook(method).intercept { chain ->
@@ -319,12 +323,12 @@ class MediaProviderHook(
                         }
                         chain.proceed()
                     }
-                    fwQbCount++
+                    count++
                 }
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "Failed to hook SQLiteQueryBuilder.query on ${qbClass.name}", it)
         }
-
-        hookSummary = "mp=$mpCount,gqb=$getQbCount,mqb=$mediaQbCount,fqb=$fwQbCount"
-        xposed.log(Log.INFO, TAG, "VirtualGallery hooks installed in $hostPackageName: $hookSummary")
+        return count
     }
 
     private fun applyWhereToQueryBuilder(qb: Any, ctx: ActiveQueryContext) {
@@ -406,8 +410,9 @@ class MediaProviderHook(
             reportStatusToSystemIpc(provider.context, force = false)
             result
         } catch (t: Throwable) {
-            lastError = "q:${t.javaClass.simpleName}"
-            reportStatusToSystemIpc(provider.context, force = false)
+            val detail = (t.cause?.message ?: t.message).orEmpty().replace('\n', ' ').take(48)
+            lastError = "q:${t.javaClass.simpleName}($detail)"
+            reportStatusToSystemIpc(provider.context, force = true)
             throw t
         } finally {
             activeQuery.remove()
@@ -449,10 +454,24 @@ class MediaProviderHook(
 
     private fun isTargetMediaTable(tables: String): Boolean {
         if (tables.isEmpty()) return false
-        if (tables.contains("picker") || tables.contains("media_grants") || tables.contains("local_metadata") || tables.contains("audio")) {
+        if (tables.contains("picker") ||
+            tables.contains("media_grants") ||
+            tables.contains("local_metadata") ||
+            tables.contains("audio") ||
+            tables.contains("thumbnail") ||
+            tables.contains("deleted_media")
+        ) {
             return false
         }
-        return tables.contains("files") || tables.contains("images") || tables.contains("video")
+        return tables == "files" ||
+            tables == "images" ||
+            tables == "video" ||
+            tables.startsWith("files ") ||
+            tables.startsWith("images ") ||
+            tables.startsWith("video ") ||
+            tables.contains("files_view") ||
+            tables.contains("images_view") ||
+            tables.contains("video_view")
     }
 
     private fun resolveCaller(provider: ContentProvider, callingUid: Int, callingPkgHint: String?): CallerMeta? {

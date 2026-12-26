@@ -133,11 +133,10 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **虚拟相册新增独立「NoctisShare」映射相册（Root 硬链接 \`ln\` / 零 Root 自动镜像）**：
-            - 微信现已成功被虚拟相册隔离；为解决隔离后在微信/TG 里想快速挑选临时照片发图的问题，本版默认创建并放行独立相册 \`Pictures/NoctisShare\`；
-            - 每次点击「临时放行照片」或从系统相册「分享 → 放行到 Noctis 虚拟相册」时：有 Root 自动用 Linux 硬链接 \`ln\`（零额外空间占用）链接到 \`Pictures/NoctisShare\`，纯 LSP 零 Root 自动写入临时 MediaStore 镜像；微信/TG 打开相册即可直接看到 **「NoctisShare」** 相册里的放行照片，撤销或到期后自动清除映射文件，绝不动原图！
-            - 同时修复了 \`MediaProvider.getFilesInDirectoryForFuse\` 参数顺序与 \`DirectoryEntry[]\` 过滤兼容性，并为 JOIN 查询加上表前缀防 SQL 列名歧义。
-          - 包含 \`v0.1.7\` 的挂起零内存防护、YouTube Morphe + MicroG RE 自动依赖识别与经典双开风控提示。
+          - **修复虚拟相册在微信中显示“空白/看不到任何照片”的致命 SQL 拼接 Bug**：
+            - 定位到核心根因：此前在 \`MediaProvider.getQueryBuilder()\` 返回时就提前调用了 \`appendWhereStandalone\`，导致 \`MediaProvider\` 后续调用原生 \`qb.appendWhere(...)\`（不带 \`AND\`）时直接拼出非法 SQL 语法并触发 \`SQLiteException\`，微信捕获异常后显示“没有任何照片”；
+            - 现改为**仅在 \`SQLiteQueryBuilder.query()\` 执行前最后一步**注入 \`appendWhereStandalone\`（\`getQueryBuilder\` 仅用于动态发现并 Hook 对应类），同时排除 \`thumbnails\` 缩略图表，并在诊断状态栏输出详细异常信息。
+          - 包含 \`v0.1.8\` 的独立「NoctisShare」映射相册（Root 硬链接 \`ln\` / 零 Root 自动镜像）与 \`v0.1.7\` 的挂起零内存防护、YouTube Morphe + MicroG RE 依赖识别。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
