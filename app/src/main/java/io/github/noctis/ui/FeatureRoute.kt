@@ -38,7 +38,7 @@ enum class FeatureRoute(val title: String) {
     SHORTCUT_CLEANER("净化快捷方式"),
 
     // 通知中心 (4)
-    IM_RELAY("国内 IM 代收"),
+    IM_RELAY("国内 IM 代收（实验性）"),
     LIGHT_ON_NOTIFICATION("息屏通知亮屏"),
     NOTIFICATION_RECORDER("通知记录"),
     AUDIO_FOCUS_HISTORY("音频焦点历史"),

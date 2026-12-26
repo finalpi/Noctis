@@ -57,7 +57,7 @@ class ImPushDelegateReceiver : BroadcastReceiver() {
         const val EXTRA_BADGE_COUNT = "badge_count"
 
         private const val CHANNEL_ID = "noctis_im_push_delegate"
-        private const val CHANNEL_NAME = "国内 IM 推送代收"
+        private const val CHANNEL_NAME = "推送代收（实验性）"
         private const val MAX_INBOX_LINES = 6
 
         private data class UnreadBucket(
@@ -79,7 +79,7 @@ class ImPushDelegateReceiver : BroadcastReceiver() {
                         CHANNEL_NAME,
                         NotificationManager.IMPORTANCE_HIGH
                     ).apply {
-                        description = "灭霸式免唤醒推送代收通知，点击直接解冻并打开对应 IM 应用"
+                        description = "实验性免唤醒推送代收通知（可能存在漏推或丢消息），点击直接解冻并打开对应应用"
                         enableVibration(true)
                         setShowBadge(true)
                     }
@@ -151,7 +151,7 @@ class ImPushDelegateReceiver : BroadcastReceiver() {
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
                 .setContentTitle(displayTitle)
                 .setContentText(displayText)
-                .setSubText("Noctis 推送代收")
+                .setSubText("Noctis 推送代收 · 实验性")
                 .setWhen(System.currentTimeMillis())
                 .setShowWhen(true)
                 .setAutoCancel(true)
@@ -191,7 +191,7 @@ class ImPushDelegateReceiver : BroadcastReceiver() {
                 targetPkg = targetPkg,
                 userId = userId,
                 rawTitle = "$label · 测试联系人",
-                rawContent = "这是一条 Noctis 灭霸式免唤醒代收测试消息，点击将直接解冻并打开 $label",
+                rawContent = "这是一条 Noctis 实验性免唤醒推送代收测试消息（实际使用可能漏推或丢消息），点击将直接解冻并打开 $label",
                 showContent = showContent,
                 badgeIncrement = 1
             )

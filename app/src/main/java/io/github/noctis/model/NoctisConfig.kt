@@ -132,7 +132,7 @@ data class NoctisConfig(
     val lightOnNotificationPkgs: Set<UserPkg> = emptySet(),
     val audioFocusHistoryEnabled: Boolean = true,
 
-    // 20. Domestic IM Push Delegate (灭霸式 FCM / 厂商推送代收)
+    // 20. Domestic IM Push Delegate (实验性 FCM / 厂商推送代收，可能漏推或丢消息)
     val imRelayEnabled: Boolean = false,
     val imRelayPkgs: Set<UserPkg> = emptySet(),
     val imRelayPushWakeEnabled: Boolean = true,

@@ -1112,79 +1112,98 @@ class SystemServerEngine(
     }
 
     /**
-     * Thanox-style Push Delegate (灭霸式 FCM / 厂商推送免唤醒代收):
-     * Hooks AMS.broadcastIntentLocked BEFORE Android filters out force-stopped/frozen/suspended apps!
-     * - Zero-wake mode (default): parses FCM/MiPush/HMS payload extras, forwards to Noctis ImPushDelegateReceiver
-     *   to post a native notification, and consumes the broadcast so WeChat/QQ never wakes up in background.
-     * - FCMFix wake mode (or incoming voice/video call): unfreezes target + injects FLAG_INCLUDE_STOPPED_PACKAGES.
+     * Experimental Push Delegate (实验性 FCM / 厂商推送免唤醒代收，可能漏推或丢消息):
+     * Hooks BroadcastController / AMS.broadcastIntentLocked BEFORE Android filters out stopped/frozen apps.
      */
     private fun hookAmsBroadcastPushDelegate() {
         val hookName = "AMS.pushDelegate"
         runCatching {
-            val amsClass = Class.forName("com.android.server.am.ActivityManagerService", false, classLoader)
-            val methods = amsClass.declaredMethods.filter { m ->
-                m.name == "broadcastIntentLocked" && m.parameterTypes.any { it == Intent::class.java }
-            }
-            if (methods.isEmpty()) {
-                statusWriter.recordHook(hookName, "NOT_FOUND")
-                return
-            }
-            methods.forEach { method ->
-                val intentIdx = method.parameterTypes.indexOfFirst { it == Intent::class.java }
-                val userIdx = method.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
-                registerHook(method) { chain ->
-                    if (pushDelegateGuard.get() == true) return@registerHook chain.proceed()
-                    val cfg = config
-                    if (!cfg.imRelayEnabled || cfg.imRelayPkgs.isEmpty()) return@registerHook chain.proceed()
-                    val intent = chain.args.getOrNull(intentIdx) as? Intent ?: return@registerHook chain.proceed()
-                    val action = intent.action ?: return@registerHook chain.proceed()
-                    if (!PolicyEngine.isPushDelegateBroadcastAction(action)) return@registerHook chain.proceed()
+            val candidateClasses = listOf(
+                // Android 14 / 15 / 16 / 17 moved broadcastIntentLocked into BroadcastController
+                "com.android.server.am.BroadcastController",
+                // Android 12 / 13 kept broadcastIntentLocked directly on ActivityManagerService
+                "com.android.server.am.ActivityManagerService"
+            )
+            var hooked = 0
+            var matchedClassLabel = ""
 
-                    val targetPkg = intent.`package` ?: intent.component?.packageName ?: return@registerHook chain.proceed()
-                    if (targetPkg == PolicyEngine.SELF_PACKAGE) return@registerHook chain.proceed()
-                    val rawUserId = (chain.args.getOrNull(userIdx) as? Int) ?: 0
-                    val target = if (rawUserId >= 0) {
-                        UserPkg(rawUserId, targetPkg).takeIf { it in cfg.imRelayPkgs }
-                    } else {
-                        cfg.imRelayPkgs.firstOrNull { it.packageName == targetPkg }
-                    } ?: return@registerHook chain.proceed()
-
-                    // Skip delegation if target IM app is already running/foreground (zero duplicate notifications)
-                    if (cfg.imRelaySkipIfRunning && isTargetAppRunning(target)) {
-                        return@registerHook chain.proceed()
-                    }
-
-                    val extrasMap = extractIntentExtrasSafely(intent)
-                    val parsed = PolicyEngine.parsePushPayload(targetPkg, extrasMap)
-                    val shouldWakeApp = cfg.imRelayWakeAppOnPush || (cfg.imRelayWakeOnCall && parsed.isCallSignal)
-
-                    if (!shouldWakeApp) {
-                        // Zero-wake Thanox delegation: post native notification via Noctis, do NOT wake frozen IM app!
-                        if (cfg.imRelayKeepNotification || cfg.notificationRecorderEnabled) {
-                            statusWriter.recordNotification(targetPkg, target.userId, parsed.title, parsed.content)
-                        }
-                        statusWriter.recordEvent(
-                            RuntimeStatusWriter.EVENT_IM_RELAY,
-                            target.toKey(),
-                            "delegate:${parsed.title.take(24)} (${action.substringAfterLast('.')})"
-                        )
-                        dispatchDelegatedPush(target, parsed, cfg.imRelayShowContent)
-                        return@registerHook 0 // ActivityManager.BROADCAST_SUCCESS
-                    } else {
-                        // FCMFix wake mode (or voice/video call): unfreeze target + force include stopped packages
-                        unfreezeIfNeeded(target, if (parsed.isCallSignal) "im_call_wake" else "im_fcm_wake")
-                        intent.flags = (intent.flags or Intent.FLAG_INCLUDE_STOPPED_PACKAGES) and
-                            Intent.FLAG_EXCLUDE_STOPPED_PACKAGES.inv()
-                        statusWriter.recordEvent(
-                            RuntimeStatusWriter.EVENT_IM_RELAY,
-                            target.toKey(),
-                            if (parsed.isCallSignal) "call_wake:${parsed.content.take(24)}" else "fcm_wake:${action.substringAfterLast('.')}"
-                        )
-                        return@registerHook chain.proceed()
-                    }
+            for (clsName in candidateClasses) {
+                val clazz = runCatching { Class.forName(clsName, false, classLoader) }.getOrNull() ?: continue
+                val methods = clazz.declaredMethods.filter { m ->
+                    (m.name == "broadcastIntentLocked" || m.name == "broadcastIntentLockedTraced") &&
+                        m.parameterTypes.any { it == Intent::class.java }
                 }
+                if (methods.isEmpty()) continue
+                if (matchedClassLabel.isEmpty()) matchedClassLabel = clsName.substringAfterLast('.')
+                methods.forEach { method ->
+                    val intentIdx = method.parameterTypes.indexOfFirst { it == Intent::class.java }
+                    val userIdx = method.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
+                    registerHook(method) { chain ->
+                        if (pushDelegateGuard.get() == true) return@registerHook chain.proceed()
+                        val cfg = config
+                        if (!cfg.imRelayEnabled || cfg.imRelayPkgs.isEmpty()) return@registerHook chain.proceed()
+                        val intent = chain.args.getOrNull(intentIdx) as? Intent ?: return@registerHook chain.proceed()
+                        val action = intent.action ?: return@registerHook chain.proceed()
+                        if (!PolicyEngine.isPushDelegateBroadcastAction(action)) return@registerHook chain.proceed()
+
+                        val targetPkg = intent.`package` ?: intent.component?.packageName ?: return@registerHook chain.proceed()
+                        if (targetPkg == PolicyEngine.SELF_PACKAGE) return@registerHook chain.proceed()
+                        val rawUserId = (chain.args.getOrNull(userIdx) as? Int) ?: -1
+                        val target = if (rawUserId in 0..1000) {
+                            UserPkg(rawUserId, targetPkg).takeIf { it in cfg.imRelayPkgs }
+                                ?: cfg.imRelayPkgs.firstOrNull { it.packageName == targetPkg }
+                        } else {
+                            cfg.imRelayPkgs.firstOrNull { it.packageName == targetPkg }
+                        } ?: return@registerHook chain.proceed()
+
+                        // Skip delegation if target IM app is already running/foreground (zero duplicate notifications)
+                        if (cfg.imRelaySkipIfRunning && isTargetAppRunning(target)) {
+                            return@registerHook chain.proceed()
+                        }
+
+                        val extrasMap = extractIntentExtrasSafely(intent)
+                        val parsed = PolicyEngine.parsePushPayload(targetPkg, extrasMap)
+                        val shouldWakeApp = cfg.imRelayWakeAppOnPush || (cfg.imRelayWakeOnCall && parsed.isCallSignal)
+
+                        if (!shouldWakeApp) {
+                            // Zero-wake Thanox delegation: post native notification via Noctis, do NOT wake frozen IM app!
+                            if (cfg.imRelayKeepNotification || cfg.notificationRecorderEnabled) {
+                                statusWriter.recordNotification(targetPkg, target.userId, parsed.title, parsed.content)
+                            }
+                            statusWriter.recordEvent(
+                                RuntimeStatusWriter.EVENT_IM_RELAY,
+                                target.toKey(),
+                                "delegate:${parsed.title.take(24)} (${action.substringAfterLast('.')})"
+                            )
+                            dispatchDelegatedPush(target, parsed, cfg.imRelayShowContent)
+                            return@registerHook 0 // ActivityManager.BROADCAST_SUCCESS
+                        } else {
+                            // FCMFix wake mode (or voice/video call): unfreeze target + force include stopped packages
+                            unfreezeIfNeeded(target, if (parsed.isCallSignal) "im_call_wake" else "im_fcm_wake")
+                            intent.flags = (intent.flags or Intent.FLAG_INCLUDE_STOPPED_PACKAGES) and
+                                Intent.FLAG_EXCLUDE_STOPPED_PACKAGES.inv()
+                            statusWriter.recordEvent(
+                                RuntimeStatusWriter.EVENT_IM_RELAY,
+                                target.toKey(),
+                                if (parsed.isCallSignal) "call_wake:${parsed.content.take(24)}" else "fcm_wake:${action.substringAfterLast('.')}"
+                            )
+                            pushDelegateGuard.set(true)
+                            return@registerHook try {
+                                chain.proceed()
+                            } finally {
+                                pushDelegateGuard.set(false)
+                            }
+                        }
+                    }
+                    hooked++
+                }
+                // Prefer BroadcastController on Android 14-17 without double-hooking AMS wrapper
+                if (hooked > 0) break
             }
-            statusWriter.recordHook(hookName, "OK(${methods.size})")
+            statusWriter.recordHook(
+                hookName,
+                if (hooked > 0) "OK($matchedClassLabel:$hooked)" else "NOT_FOUND"
+            )
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)

@@ -133,12 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **彻底重写虚拟相册过滤层（改 Hook `SQLiteQueryBuilder.appendWhereStandalone`）**：
-            - 根除 Android 14–16 `MediaProvider` 修改用户 `QUERY_ARG_SQL_SELECTION` 引发的 `SecurityException` 与微信 `GROUP BY` 冲突；
-            - 过滤条件直接注入 `MediaProvider` 内部受信任的 `mWhereClause`，原生支持 `relative_path`、`_data`、`_id`、`_display_name`、`owner_package_name`，完美兼容微信与第三方 TG；
-            - 兼容多用户 URI（`content://0@media/...`、`content://999@media/...`）；
-            - 「挑选照片临时放行」改用系统文件/媒体选择器（`OpenMultipleDocuments`），拿回真实 MediaStore `_id` 与真实文件名（彻底解决合成路径 `/.transforms/synthetic/picker/535.jpg` 匹配不到的问题）。
-          - **近期亮点**：权限管理（AppOps）全面修复、防摇一摇真传感器静音（`sensorservice`）、自定义优化模板、第三方图标包支持与无外框图标、应用锁取消直返桌面。
+          - **修复 Android 14 / 15 / 16 / 17「国内 IM 推送代收（实验性）」Hook 失效问题**：
+            - Android 14+ 将 `broadcastIntentLocked` 从 `ActivityManagerService` 迁移到了 `com.android.server.am.BroadcastController`（及 `broadcastIntentLockedTraced`），导致此前在 Android 17 上 `AMS.pushDelegate` 返回 `NOT_FOUND`；
+            - 现已优先 Hook `BroadcastController.broadcastIntentLocked` / `broadcastIntentLockedTraced`（并保留 Android 12–13 `AMS` 回退），同步修复多参数 `userId` 解析，并在「国内 IM 代收」页顶部新增实时 Hook 与拦截次数诊断卡。
+          - **虚拟相册 `SQLiteQueryBuilder` 过滤层（已合入）**：直接通过 `qb.appendWhereStandalone` 注入 `MediaProvider` 内部受信任 `mWhereClause`，零 `SecurityException`、兼容微信 `GROUP BY`、支持真实 MediaStore ID 与文件名临时放行。
+          - **其他近期亮点**：权限管理（AppOps）修复、防摇一摇真传感器静音、自定义优化模板、第三方图标包、应用锁取消直返桌面。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

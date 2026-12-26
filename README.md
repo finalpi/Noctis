@@ -1,13 +1,13 @@
 # Noctis (v0.1.1)
 
-面向 Android 12–17（实机验证：Android 16 / SDK 36 / LSPosed API 101/102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、灭霸式国内 IM 推送代收、一键优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
+面向 Android 12–17（实机验证：Android 16–17 / LSPosed API 101/102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、全局虚拟相册、推送代收（实验性）、自定义优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
 
 ## 核心亮点（v0.1.0）
 - **纯 LSP 零 Root 架构**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，通过 `system_server` Binder IPC（严格校验调用方 UID）零 Root 接管全部能力；未重启前自动优雅降级至可选 Root 回退。
 - **全量统一 Material 3 简洁界面**：贴边底栏（无遮挡）、概览/冻结/进程/工具四大分区职责清晰，全量 20+ 子页面统一卡片、搜索栏、分段切换与单手 `ModalBottomSheet` 策略面板，勾选不跳动、连续多选零丢失。
 - **默认挂起模式（SUSPEND 暗色图标）+ 点开秒醒**：冻结保留桌面图标并变暗、同步强停后台进程；拦截 `LauncherApps` 与系统暂停弹窗，点击暗色图标无缝解挂拉起。
 - **冻结分组与依赖自动解冻**：支持冻结分组（一键冻/解整组与联动唤醒）及依赖绑定，一键自动识别 `ReVanced / Vanced → microG / GmsCore`，打开主应用自动先解冻依赖且主应用活跃/播音时不误冻依赖。
-- **灭霸式国内 IM 推送代收（Push Delegate）**：在 `AMS.broadcastIntentLocked` 提前截获 FCM / MiPush / HMS / OPPO / vivo / Flyme 推送，默认免唤醒解析载荷并由 Noctis 代发原生聚合通知（点击秒醒跳转、打开自动清除），可选 FCMFix 强推唤醒与语音/视频来电自动唤醒。
+- **国内 IM 推送代收（实验性，可能漏推或丢消息）**：在 `BroadcastController` / `AMS.broadcastIntentLocked` 提前截获 FCM / MiPush / HMS / OPPO / vivo / Flyme 推送，默认免唤醒解析载荷并由 Noctis 代发原生聚合通知（点击秒醒跳转、打开自动清除），可选强推唤醒与语音/视频来电自动唤醒。
 - **一键优化模板 & AI 可编辑配置**：内置 6 套自动匹配本机已装应用的优化方案，支持一键导出「已装应用清单 + `noctis_template_v1` 规范」交由任意 AI 定制，并支持粘贴 JSON（自动剥离 Markdown 代码块）与 `.json` 文件导入导出。
 
 ## 其它核心功能一览

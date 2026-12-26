@@ -274,8 +274,8 @@ fun ToolboxScreen(
             tint = ext.amber,
             tiles = listOf(
                 ToolTile(
-                    title = "国内 IM 代收",
-                    subtitle = if (cfg.imRelayEnabled && cfg.imRelayPkgs.isNotEmpty()) "${cfg.imRelayPkgs.size} 个代收中" else "推送唤醒与脉冲拉取",
+                    title = "国内 IM 代收（实验）",
+                    subtitle = if (cfg.imRelayEnabled && cfg.imRelayPkgs.isNotEmpty()) "${cfg.imRelayPkgs.size} 个代收中 · 可能丢消息" else "实验性功能，可能丢消息",
                     keywords = "微信 qq 钉钉 飞书 企业微信 im 代收 推送 push relay",
                     icon = Icons.Outlined.MarkChatUnread
                 ) { onNavigate(FeatureRoute.IM_RELAY) },

@@ -1274,7 +1274,7 @@ private fun buildTemplateSummaryLines(tpl: OptimizationTemplate): List<String> =
     if (tpl.launchOtherBlock.isNotEmpty()) add("静默禁止跳其他应用：${tpl.launchOtherBlock.size} 个应用")
     if (tpl.taskBlur.isNotEmpty()) add("多任务卡片防窥：${tpl.taskBlur.size} 个应用")
     if (tpl.appLock.isNotEmpty()) add("应用锁：${tpl.appLock.size} 个应用")
-    if (tpl.imRelay.isNotEmpty()) add("灭霸式推送代收：${tpl.imRelay.size} 个 IM 应用")
+    if (tpl.imRelay.isNotEmpty()) add("推送代收（实验性，可能丢消息）：${tpl.imRelay.size} 个 IM 应用")
     if (tpl.resident.isNotEmpty()) add("后台保护白名单：${tpl.resident.size} 个应用")
     if (tpl.dependencies.isNotEmpty()) add("自动解冻依赖关联：${tpl.dependencies.size} 组")
     if (tpl.freezeGroups.isNotEmpty()) add("冻结分组：${tpl.freezeGroups.size} 个")

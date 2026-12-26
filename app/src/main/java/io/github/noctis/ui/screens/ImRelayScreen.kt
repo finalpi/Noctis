@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -77,8 +78,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * 灭霸式国内 IM 推送代收（Push Delegate）：
- * 1. Hook system_server AMS.broadcastIntentLocked，在系统丢弃冻结/强停应用广播前截获 FCM/MiPush/HMS 等推送载荷
+ * 国内 IM 推送代收（实验性，可能漏推或丢消息）：
+ * 1. Hook system_server BroadcastController / AMS.broadcastIntentLocked，截获 FCM/MiPush/HMS 等推送载荷
  * 2. 免唤醒代发模式（默认）：不启动原 IM 进程，直接解析推送内容并由 Noctis 代发原生通知，点击通知秒醒并跳转
  * 3. FCMFix 强推模式：收到推送或语音/视频来电时自动解冻并注入 FLAG_INCLUDE_STOPPED_PACKAGES 唤醒原应用
  */
@@ -256,11 +257,52 @@ fun ImRelayScreen(
                     }
                 }
 
+                item(key = "im_hook_diag") {
+                    val hookStatus = state.runtimeStatus?.hooks?.get("AMS.pushDelegate").orEmpty()
+                    val hookOk = hookStatus.startsWith("OK")
+                    val delegatedCount = state.runtimeStatus?.events?.count { it.type == "IM_RELAY" } ?: 0
+                    NoctisCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 16.dp,
+                        containerColor = if (hookOk) ext.emerald.copy(alpha = 0.10f)
+                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (hookOk) "推送代收内核已就绪" else "推送代收 Hook 未激活",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hookOk) ext.emerald else ext.rose
+                                )
+                                NoctisPillBadge(
+                                    text = if (hookOk) "已拦截 $delegatedCount 次" else hookStatus.ifBlank { "等待重启" },
+                                    tint = if (hookOk) ext.emerald else ext.amber
+                                )
+                            }
+                            Text(
+                                text = if (hookOk) {
+                                    "Hook: $hookStatus · 需先冻结/强停目标 IM 后台，断开原长连接后才会走 FCM 代收"
+                                } else {
+                                    "状态: ${hookStatus.ifBlank { "未连接" }}（请更新并重启一次以激活 Android 14–17 BroadcastController Hook）"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 item(key = "im_header") {
                     NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                         NoctisSwitchRow(
-                            title = "启用推送代收（灭霸原理）",
-                            subtitle = "在 system_server 截获 FCM / MiPush / HMS 推送广播，冻结态免唤醒代发系统通知",
+                            title = "启用推送代收（实验性）",
+                            subtitle = "实验性功能，可能存在漏推或丢消息；在系统层截获 FCM / 厂商推送广播并免唤醒代发通知",
                             checked = cfg.imRelayEnabled,
                             onCheckedChange = { v -> vm.updateConfig { it.copy(imRelayEnabled = v) } }
                         )

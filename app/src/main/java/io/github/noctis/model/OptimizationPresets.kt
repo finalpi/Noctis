@@ -255,9 +255,9 @@ object OptimizationPresets {
         ),
         OptimizationPreset(
             id = "domestic_im_delegate",
-            title = "国内 IM 极客省电 + 推送代收",
-            subtitle = "为微信/QQ/钉钉/飞书等开启灭霸式免唤醒推送代收，熄屏挂起省电、来电自动唤醒",
-            tags = listOf("灭霸代收", "免唤醒", "来电唤醒"),
+            title = "国内 IM 省电 + 推送代收（实验性）",
+            subtitle = "实验性功能（可能漏推或丢消息）：为微信/QQ/钉钉/飞书等开启免唤醒推送代收，熄屏挂起省电、来电自动唤醒",
+            tags = listOf("实验性", "推送代收", "免唤醒"),
             defaultActions = linkedSetOf(
                 TemplateRuleAction.SMART_FREEZE,
                 TemplateRuleAction.IM_RELAY
@@ -795,7 +795,7 @@ object OptimizationPresets {
               "sensorOffOnStart": ["启动时关传感器防摇一摇开屏广告的包名"],
               "launchOtherAsk": ["跳转其他应用时弹窗询问的包名"],
               "taskBlur": ["多任务卡片模糊防窥的金融/聊天包名"],
-              "imRelay": ["开启灭霸式免唤醒推送代收的国内 IM 包名"],
+              "imRelay": ["开启推送代收（实验性，可能丢消息）的国内 IM 包名"],
               "dependencies": {
                 "主应用包名(如 ReVanced)": ["依赖框架包名(如 microG)"]
               },
