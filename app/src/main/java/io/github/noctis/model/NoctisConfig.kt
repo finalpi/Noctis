@@ -4,10 +4,10 @@ data class NoctisConfig(
     // 0. One-Key Boost (一键加速)
     val oneKeyBoostFreezeAppEnabled: Boolean = false,
 
-    // 1. Smart Freeze (智能冻结)
+    // 1. Smart Freeze (智能冻结 - 默认挂起暗色图标模式，支持分组与依赖自动解冻)
     val smartFreezeScreenOffEnabled: Boolean = true,
     val smartFreezeDelaySeconds: Int = 0,
-    val freezeMethod: FreezeMethod = FreezeMethod.DISABLE,
+    val freezeMethod: FreezeMethod = FreezeMethod.SUSPEND,
     val enableOnLaunchEnabled: Boolean = true,
     val enableOnLaunchByDefault: Boolean = true,
     val smartFreezeShowTips: Boolean = false,
@@ -17,6 +17,8 @@ data class NoctisConfig(
     val smartFreezeOnTaskRemovedEnabled: Boolean = false,
     val smartFreezePkgs: Set<UserPkg> = emptySet(),
     val enableOnLaunchPkgs: Set<UserPkg> = emptySet(),
+    val freezeGroups: List<FreezeGroup> = emptyList(),
+    val freezeDependencies: Map<UserPkg, Set<UserPkg>> = emptyMap(),
 
     // 2. BG Restrict (后台运行 - 4 skip conditions)
     val bgRestrictScreenOffEnabled: Boolean = true,
@@ -127,9 +129,25 @@ data class NoctisConfig(
     val lightOnNotificationPkgs: Set<UserPkg> = emptySet(),
     val audioFocusHistoryEnabled: Boolean = true,
 
+    // 20. Domestic IM Push Delegate (灭霸式 FCM / 厂商推送代收)
+    val imRelayEnabled: Boolean = false,
+    val imRelayPkgs: Set<UserPkg> = emptySet(),
+    val imRelayPushWakeEnabled: Boolean = true,
+    val imRelayShowContent: Boolean = true,
+    val imRelaySkipIfRunning: Boolean = true,
+    val imRelayWakeAppOnPush: Boolean = false,
+    val imRelayWakeOnCall: Boolean = true,
+    val imRelayPulseEnabled: Boolean = false,
+    val imRelayPulseIntervalMinutes: Int = 15,
+    val imRelayWakeWindowSeconds: Int = 20,
+    val imRelayPulseOnScreenOff: Boolean = true,
+    val imRelayKeepNotification: Boolean = true,
+
     val updatedAtMs: Long = 0L
 ) {
-    fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> = enableOnLaunchPkgs + smartFreezePkgs
+    fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =
+        enableOnLaunchPkgs + smartFreezePkgs + freezeDependencies.values.flatten() +
+            freezeGroups.flatMap { it.packages } + imRelayPkgs
 
     /** Backwards-compatible view for any caller checking sensor-off packages */
     fun sensorOffPkgSet(): Set<UserPkg> =
@@ -162,13 +180,214 @@ object PolicyEngine {
         "android.intent.action.TIME_TICK"
     )
 
+    private val PUSH_ACTION_KEYWORDS = listOf(
+        "mipush", "xiaomi.push", "huawei.push", "hms.push", "heytap.mcs", "coloros.mcs",
+        "vivo.push", "meizu.flyme.push", "c2dm", "firebase.messaging", "agoo", "accs", "push.receive"
+    )
+
+    private val PUSH_COMPONENT_KEYWORDS = listOf(
+        "pushservice", "mipush", "xmpush", "hmsmessage", "mcsservice", "vivopush",
+        "heytap", "agoo", "accs", "notifyservice", "messagereceiver", "fcm", "gcmlistener"
+    )
+
     fun isProtectedCorePackage(pkg: String): Boolean = pkg in NEVER_TOUCH_PACKAGES
 
     fun shouldUnfreezeOnLaunch(config: NoctisConfig, target: UserPkg): Boolean {
         if (!config.enableOnLaunchEnabled) return false
         if (isProtectedCorePackage(target.packageName)) return false
-        return target in config.smartFreezePkgs || target in config.enableOnLaunchPkgs
+        if (target in config.smartFreezePkgs || target in config.enableOnLaunchPkgs) return true
+        if (target in config.freezeDependencies || config.freezeDependencies.values.any { target in it }) return true
+        if (config.freezeGroups.any { target in it.packages }) return true
+        if (config.imRelayEnabled && target in config.imRelayPkgs) return true
+        return false
     }
+
+    /**
+     * Resolves all companion packages that must be unfrozen together when [target] is launched/unfrozen:
+     * 1. Directed dependencies in [NoctisConfig.freezeDependencies] (transitively up to depth 4, cycle-safe)
+     * 2. Sibling members of any [FreezeGroup] containing [target] with autoUnfreezeTogether=true
+     */
+    fun dependenciesToUnfreezeWith(config: NoctisConfig, target: UserPkg): Set<UserPkg> {
+        val result = linkedSetOf<UserPkg>()
+        val queue = ArrayDeque<Pair<UserPkg, Int>>()
+        queue.add(target to 0)
+        val visited = hashSetOf(target)
+
+        while (queue.isNotEmpty()) {
+            val (cur, depth) = queue.removeFirst()
+            if (depth >= 4) continue
+            val direct = config.freezeDependencies[cur].orEmpty()
+            val groupSiblings = config.freezeGroups
+                .asSequence()
+                .filter { it.autoUnfreezeTogether && cur in it.packages }
+                .flatMap { it.packages.asSequence() }
+                .filter { it != cur }
+                .toList()
+            for (dep in (direct + groupSiblings)) {
+                if (isProtectedCorePackage(dep.packageName)) continue
+                if (visited.add(dep)) {
+                    result += dep
+                    queue.add(dep to (depth + 1))
+                }
+            }
+        }
+        return result
+    }
+
+    /**
+     * Auto-detects well-known ReVanced / Vanced -> microG / GmsCore dependency pairs among installed apps.
+     */
+    fun autoDetectFreezeDependencies(installed: Collection<UserPkg>): Map<UserPkg, Set<UserPkg>> {
+        val byUser = installed.groupBy { it.userId }
+        val detected = linkedMapOf<UserPkg, MutableSet<UserPkg>>()
+        for ((_, pkgs) in byUser) {
+            val revancedGms = pkgs.firstOrNull { it.packageName == "app.revanced.android.gms" }
+            val vancedMicroG = pkgs.firstOrNull { it.packageName == "com.mgoogle.android.gms" }
+            val microgGeneric = pkgs.firstOrNull { it.packageName == "org.microg.gms" }
+            val preferredGms = revancedGms ?: vancedMicroG ?: microgGeneric ?: continue
+
+            for (up in pkgs) {
+                val p = up.packageName.lowercase()
+                if (up == preferredGms || up.packageName in DomesticImPresets.MICROG_PACKAGES) continue
+                val isRevancedOrVanced =
+                    p.startsWith("app.revanced.") ||
+                        p.startsWith("app.rvx.") ||
+                        p.contains(".vanced.") ||
+                        p.contains("revanced")
+                if (isRevancedOrVanced) {
+                    val dep = when {
+                        p.contains(".vanced.") && vancedMicroG != null -> vancedMicroG
+                        revancedGms != null -> revancedGms
+                        else -> preferredGms
+                    }
+                    detected.getOrPut(up) { linkedSetOf() } += dep
+                }
+            }
+        }
+        return detected
+    }
+
+    private val PUSH_DELEGATE_BROADCAST_ACTIONS = setOf(
+        "com.google.android.c2dm.intent.RECEIVE",
+        "com.google.firebase.MESSAGING_EVENT",
+        "com.xiaomi.mipush.RECEIVE_MESSAGE",
+        "com.xiaomi.mipush.MESSAGE_ARRIVED",
+        "com.huawei.push.action.MESSAGING_EVENT",
+        "com.huawei.android.push.intent.RECEIVE",
+        "com.heytap.mcs.action.RECEIVE_MCS_MESSAGE",
+        "com.coloros.mcs.action.RECEIVE_MCS_MESSAGE",
+        "com.vivo.pushclient.action.RECEIVE",
+        "com.meizu.flyme.push.intent.MESSAGE",
+        "org.agoo.android.intent.action.RECEIVE"
+    )
+
+    private val CALL_SIGNAL_KEYWORDS = listOf(
+        "语音通话", "视频通话", "邀请你语音", "邀请你视频", "来电", "voip", "incoming call", "audio call", "video call"
+    )
+
+    data class ParsedPushMessage(
+        val title: String,
+        val content: String,
+        val badgeCount: Int = 1,
+        val isCallSignal: Boolean = false
+    )
+
+    fun isPushDelegateBroadcastAction(action: String?): Boolean {
+        if (action.isNullOrEmpty()) return false
+        return action in PUSH_DELEGATE_BROADCAST_ACTIONS
+    }
+
+    /**
+     * Parses FCM / GCM / Vendor Push broadcast extras (especially WeChat `alert` / `from` / `badge`,
+     * QQ, and standard Firebase `gcm.notification.*` payloads) without waking up the target app.
+     */
+    fun parsePushPayload(pkg: String, extras: Map<String, String>): ParsedPushMessage {
+        fun firstNonBlank(vararg keys: String): String {
+            for (k in keys) {
+                val v = extras[k]?.trim()
+                if (!v.isNullOrEmpty()) return v
+            }
+            return ""
+        }
+
+        val rawAlert = firstNonBlank(
+            "alert",
+            "gcm.notification.body",
+            "body",
+            "content",
+            "msg",
+            "message",
+            "summary",
+            "ticker",
+            "desc",
+            "text"
+        )
+        val rawTitle = firstNonBlank(
+            "gcm.notification.title",
+            "title",
+            "sender",
+            "from_name",
+            "nickname"
+        )
+        val badge = firstNonBlank("badge", "unread", "count").toIntOrNull()?.coerceIn(1, 99) ?: 1
+
+        val defaultAppTitle = DomesticImPresets.IM_PACKAGES[pkg] ?: pkg.substringAfterLast('.')
+        var title = rawTitle.ifBlank { defaultAppTitle }
+        var content = rawAlert
+
+        // WeChat FCM payload often encodes "Sender: Message" inside `alert`
+        if (pkg == "com.tencent.mm" && rawTitle.isBlank() && rawAlert.isNotBlank()) {
+            val colonIdx = rawAlert.indexOf(':').takeIf { it in 1..24 }
+                ?: rawAlert.indexOf('：').takeIf { it in 1..24 }
+            if (colonIdx != null) {
+                title = "$defaultAppTitle · ${rawAlert.substring(0, colonIdx).trim()}"
+                content = rawAlert.substring(colonIdx + 1).trim().ifBlank { rawAlert }
+            }
+        }
+
+        if (content.isBlank()) {
+            content = if (badge > 1) "收到 $badge 条新消息" else "收到一条新消息"
+        }
+
+        val combinedLower = (rawTitle + " " + rawAlert + " " + extras["msgtype"].orEmpty() + " " + extras["type"].orEmpty()).lowercase()
+        val isCall = CALL_SIGNAL_KEYWORDS.any { it in combinedLower }
+
+        return ParsedPushMessage(
+            title = title.take(64),
+            content = content.take(200),
+            badgeCount = badge,
+            isCallSignal = isCall
+        )
+    }
+
+    /**
+     * Identifies vendor push / FCM / domestic IM push channel broadcasts or services.
+     */
+    fun isPushWakeSignal(action: String?, componentName: String?): Boolean {
+        val act = action?.lowercase().orEmpty()
+        if (act.isNotEmpty() && PUSH_ACTION_KEYWORDS.any { it in act }) return true
+        val comp = componentName?.lowercase().orEmpty()
+        if (comp.isNotEmpty() && PUSH_COMPONENT_KEYWORDS.any { it in comp }) return true
+        return false
+    }
+
+    fun shouldExemptForImRelay(
+        config: NoctisConfig,
+        target: UserPkg,
+        action: String?,
+        componentName: String?
+    ): Boolean {
+        if (!config.imRelayEnabled || !config.imRelayPushWakeEnabled) return false
+        if (target !in config.imRelayPkgs) return false
+        return isPushWakeSignal(action, componentName)
+    }
+
+    fun shouldWakeForImRelayPush(
+        config: NoctisConfig,
+        target: UserPkg,
+        action: String?,
+        componentName: String?
+    ): Boolean = shouldExemptForImRelay(config, target, action, componentName)
 
     /**
      * Pure decision helper for ComputerEngine.queryIntentActivitiesInternal Smart Wake:
@@ -208,6 +427,18 @@ object PolicyEngine {
         activeNotificationPkgs: Set<UserPkg> = emptySet()
     ): List<UserPkg> {
         if (!config.smartFreezeScreenOffEnabled) return emptyList()
+        val keptActive = linkedSetOf<UserPkg>()
+        if (config.smartFreezeSkipForeground && foreground != null) keptActive += foreground
+        if (config.smartFreezeSkipAudio) keptActive += audioFocusPkgs
+        if (config.smartFreezeSkipNotification) keptActive += activeNotificationPkgs
+        keptActive += config.residentPkgs
+
+        // Protect transitive dependencies of any app that is staying active (e.g. microG while ReVanced plays audio)
+        val protectedDeps = hashSetOf<UserPkg>()
+        for (active in keptActive) {
+            protectedDeps += dependenciesToUnfreezeWith(config, active)
+        }
+
         return config.smartFreezePkgs
             .asSequence()
             .filterNot { isProtectedCorePackage(it.packageName) }
@@ -215,6 +446,7 @@ object PolicyEngine {
             .filterNot { config.smartFreezeSkipForeground && foreground != null && it == foreground }
             .filterNot { config.smartFreezeSkipAudio && it in audioFocusPkgs }
             .filterNot { config.smartFreezeSkipNotification && it in activeNotificationPkgs }
+            .filterNot { it in protectedDeps }
             .sorted()
             .toList()
     }
@@ -347,6 +579,7 @@ object PolicyEngine {
         if (callerUid == receivingUid) return false
         if (foreground != null && target == foreground) return false
         if (action != null && action in EXEMPT_PUSH_ACTIONS) return false
+        if (shouldExemptForImRelay(config, target, action, componentName)) return false
 
         // Custom start rules take precedence (e.g. "ALLOW com.pkg/com.pkg.Service" or "BLOCK com.pkg/*")
         if (config.startRules.isNotEmpty()) {

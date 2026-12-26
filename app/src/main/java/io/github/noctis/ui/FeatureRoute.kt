@@ -36,12 +36,14 @@ enum class FeatureRoute(val title: String) {
     RESIDENT("后台保护"),
     SHORTCUT_CLEANER("净化快捷方式"),
 
-    // 通知中心 (3)
+    // 通知中心 (4)
+    IM_RELAY("国内 IM 代收"),
     LIGHT_ON_NOTIFICATION("息屏通知亮屏"),
     NOTIFICATION_RECORDER("通知记录"),
     AUDIO_FOCUS_HISTORY("音频焦点历史"),
 
     // 系统与诊断
+    OPTIMIZE_PRESETS("一键优化与配置模板"),
     LOGS("内核日志与诊断")
 }
 

@@ -1,6 +1,8 @@
 package io.github.noctis
 
 import io.github.noctis.model.AppLockMethod
+import io.github.noctis.model.FreezeGroup
+import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.LaunchOtherAppRule
@@ -323,5 +325,87 @@ class PolicyDecisionTest {
                 explicitPkg = null
             )
         )
+    }
+
+    @Test
+    fun defaultFreezeMethodIsSuspendAndDependenciesAutoUnfreezeAndStayProtected() {
+        assertEquals(FreezeMethod.SUSPEND, NoctisConfig().freezeMethod)
+
+        val ytRevanced = UserPkg(0, "app.revanced.android.youtube")
+        val microG = UserPkg(0, "app.revanced.android.gms")
+        val ytMusic = UserPkg(0, "app.revanced.android.apps.youtube.music")
+
+        // Auto-detect ReVanced -> microG pairs
+        val detected = PolicyEngine.autoDetectFreezeDependencies(listOf(ytRevanced, ytMusic, microG, wechat0))
+        assertEquals(setOf(microG), detected[ytRevanced])
+        assertEquals(setOf(microG), detected[ytMusic])
+        assertNull(detected[wechat0])
+
+        val cfg = NoctisConfig(
+            smartFreezeScreenOffEnabled = true,
+            smartFreezeSkipAudio = true,
+            smartFreezePkgs = setOf(ytRevanced, microG, taobao),
+            freezeDependencies = mapOf(ytRevanced to setOf(microG)),
+            freezeGroups = listOf(FreezeGroup("g1", "影音", setOf(ytRevanced, ytMusic), autoUnfreezeTogether = true))
+        )
+
+        // Transitive dependencies + group siblings resolve without cycles
+        val deps = PolicyEngine.dependenciesToUnfreezeWith(cfg, ytRevanced)
+        assertTrue(microG in deps)
+        assertTrue(ytMusic in deps)
+        assertFalse(ytRevanced in deps)
+
+        // While ytRevanced is playing audio, microG must NOT be frozen on screen off
+        val screenOffTargets = PolicyEngine.packagesToFreezeOnScreenOff(
+            config = cfg,
+            foreground = null,
+            audioFocusPkgs = setOf(ytRevanced)
+        )
+        assertEquals(listOf(taobao), screenOffTargets)
+    }
+
+    @Test
+    fun domesticImRelayExemptsVendorPushAndTriggersPushWake() {
+        val qq = UserPkg(0, "com.tencent.mobileqq")
+        val cfg = NoctisConfig(
+            startBlockerEnabled = true,
+            startBlockPkgs = setOf(wechat0, qq),
+            imRelayEnabled = true,
+            imRelayPushWakeEnabled = true,
+            imRelayPkgs = setOf(wechat0)
+        )
+
+        // MiPush / HMS / Heytap / PushService for WeChat are exempted from StartBlock & trigger wake
+        assertTrue(PolicyEngine.shouldWakeForImRelayPush(cfg, wechat0, "com.xiaomi.mipush.RECEIVE_MESSAGE", null))
+        assertTrue(PolicyEngine.shouldWakeForImRelayPush(cfg, wechat0, null, "com.huawei.hms.push.HmsMessageService"))
+        assertFalse(PolicyEngine.shouldBlockBackgroundStart(cfg, wechat0, 10100, 10200, taobao, "com.xiaomi.mipush.RECEIVE_MESSAGE"))
+
+        // Non-push random wakeup for WeChat is still blocked
+        assertFalse(PolicyEngine.shouldWakeForImRelayPush(cfg, wechat0, "com.tencent.mm.RANDOM_AD_WAKE", ".AdService"))
+        assertTrue(PolicyEngine.shouldBlockBackgroundStart(cfg, wechat0, 10100, 10200, taobao, "com.tencent.mm.RANDOM_AD_WAKE"))
+
+        // Non-relay app (QQ not in imRelayPkgs) does NOT wake
+        assertFalse(PolicyEngine.shouldWakeForImRelayPush(cfg, qq, "com.xiaomi.mipush.RECEIVE_MESSAGE", null))
+
+        // Thanox-style broadcast action matching & payload parsing
+        assertTrue(PolicyEngine.isPushDelegateBroadcastAction("com.google.android.c2dm.intent.RECEIVE"))
+        assertTrue(PolicyEngine.isPushDelegateBroadcastAction("com.xiaomi.mipush.RECEIVE_MESSAGE"))
+        assertFalse(PolicyEngine.isPushDelegateBroadcastAction("android.intent.action.SCREEN_OFF"))
+
+        // WeChat FCM payload parsing ("Sender: Message")
+        val wxParsed = PolicyEngine.parsePushPayload("com.tencent.mm", mapOf("alert" to "张三: 今晚一起吃饭吗", "badge" to "2"))
+        assertEquals("微信 · 张三", wxParsed.title)
+        assertEquals("今晚一起吃饭吗", wxParsed.content)
+        assertEquals(2, wxParsed.badgeCount)
+        assertFalse(wxParsed.isCallSignal)
+
+        // WeChat incoming voice/video call detection
+        val wxCall = PolicyEngine.parsePushPayload("com.tencent.mm", mapOf("alert" to "李四邀请你语音通话"))
+        assertTrue(wxCall.isCallSignal)
+
+        // Encrypted / empty FCM payload fallback
+        val emptyParsed = PolicyEngine.parsePushPayload("com.tencent.mobileqq", emptyMap())
+        assertEquals("QQ", emptyParsed.title)
+        assertEquals("收到一条新消息", emptyParsed.content)
     }
 }

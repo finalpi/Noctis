@@ -10,6 +10,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,9 +30,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LabelImportant
+import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Settings
@@ -39,8 +42,7 @@ import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -74,10 +76,12 @@ import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisDivider
+import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
-import io.github.noctis.ui.theme.bounceClick
+import io.github.noctis.ui.theme.NoctisTogglePill
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -89,13 +93,12 @@ private enum class ProcessFilterScope(val label: String) {
 }
 
 /**
- * Process Management Screen:
- * - Real-time CPU %, RAM, and Swap usage strip with smooth numeric & bar transitions
- * - Material 3 Pull-to-Refresh + gliding Segmented Pill scope & sort controls
- * - Collapsible 3-group list: 正在运行 / 后台缓存 / 未运行
- * - Per-app memory + live CPU % badges + quick Force-Stop + tap to inspect processes & services
+ * Clean Process Management Screen:
+ * - Single header card with live RAM/CPU/Swap + inline Boost button (NO colliding FAB!)
+ * - Single search bar + sort pill + ONE segmented scope switcher (NO two stacked segmented bars!)
+ * - Clean, breathable app rows with crisp tabular RAM/CPU metrics
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProcessManageScreen(
     state: MainUiState,
@@ -113,12 +116,11 @@ fun ProcessManageScreen(
 
     LaunchedEffect(state.loadingProcesses) {
         if (!state.loadingProcesses && isPullRefreshing) {
-            delay(200)
+            delay(180)
             isPullRefreshing = false
         }
     }
 
-    // Initial fresh snapshot + live 2s CPU % polling while screen is open
     LaunchedEffect(Unit) {
         vm.refreshProcessSnapshot(showLoading = state.runningApps.isEmpty() && state.cachedApps.isEmpty())
         delay(1200)
@@ -171,7 +173,6 @@ fun ProcessManageScreen(
 
     val ov = state.systemOverview
     val ext = LocalNoctisColors.current
-    val bottomInset = LocalNoctisBottomInset.current
     val animatedRam by animateFloatAsState(
         targetValue = (ov.memUsedPercent / 100f).coerceIn(0f, 1f),
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 240f),
@@ -188,99 +189,121 @@ fun ProcessManageScreen(
         label = "proc_ram_num"
     )
 
-    Box(Modifier.fillMaxSize()) {
-        PullToRefreshBox(
-            isRefreshing = isPullRefreshing,
-            onRefresh = {
-                isPullRefreshing = true
-                vm.refreshProcessSnapshot(showLoading = true)
-            },
-            modifier = Modifier.fillMaxSize()
+    PullToRefreshBox(
+        isRefreshing = isPullRefreshing,
+        onRefresh = {
+            isPullRefreshing = true
+            vm.refreshProcessSnapshot(showLoading = true)
+        },
+        modifier = Modifier.fillMaxSize()
+    ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 84.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                // Live CPU / RAM / Swap summary header
-                item(key = "proc_header") {
-                    NoctisCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 22.dp
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 1. Live System Summary + Inline Boost Button
+            item(key = "proc_header") {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "内存 $animatedRamNum%",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (animatedRamNum >= 85) ext.rose else MaterialTheme.colorScheme.onSurface
+                                    )
                                     NoctisPillBadge(
                                         text = "CPU $animatedCpuNum%",
-                                        tint = if (animatedCpuNum >= 70) ext.rose else ext.frost
-                                    )
-                                    Text(
-                                        "活跃 ${filteredRunning.size} · 缓存 ${filteredCached.size}",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = if (animatedCpuNum >= 70) ext.rose else MaterialTheme.colorScheme.primary
                                     )
                                 }
                                 Text(
-                                    "$animatedRamNum%",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (animatedRamNum >= 85) ext.rose else ext.frost
+                                    text = "活跃 ${filteredRunning.size} · 缓存 ${filteredCached.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { animatedRam },
-                                color = if (ov.memUsedPercent >= 85) ext.rose else ext.frost,
-                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                strokeCap = StrokeCap.Round,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(50))
+                            FilledTonalButton(
+                                onClick = { vm.runOneKeyBoost() },
+                                enabled = !state.busy,
+                                shape = RoundedCornerShape(14.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Outlined.RocketLaunch, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("一键加速", maxLines = 1)
+                            }
+                        }
+
+                        LinearProgressIndicator(
+                            progress = { animatedRam },
+                            color = if (ov.memUsedPercent >= 85) ext.rose else MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            strokeCap = StrokeCap.Round,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                "已用 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            if (ov.swapEnabled) {
                                 Text(
-                                    "内存 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                                    "Swap ${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (ov.swapEnabled) {
-                                    Text(
-                                        "Swap ${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
                             }
                         }
                     }
                 }
+            }
 
-                // Search + Gliding Segmented Scope & Sort controls
-                item(key = "proc_search") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 2. Search + Sort Pill + Single Scope SegmentedControl
+            item(key = "proc_search") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         NoctisSearchBar(
                             query = query,
                             onQueryChange = { query = it },
-                            placeholder = "搜索运行中的应用或包名"
+                            placeholder = "搜索运行中的应用或包名",
+                            modifier = Modifier.weight(1f)
                         )
-                        NoctisSegmentedControl(
-                            items = ProcessFilterScope.entries.map { it.label },
-                            selectedIndex = filterScope.ordinal,
-                            onSelect = { idx -> filterScope = ProcessFilterScope.entries[idx] }
-                        )
-                        NoctisSegmentedControl(
-                            items = listOf("按内存占用排序", "按实时 CPU 排序"),
-                            selectedIndex = if (sortByCpu) 1 else 0,
-                            onSelect = { idx -> sortByCpu = idx == 1 }
+                        NoctisTogglePill(
+                            label = if (sortByCpu) "CPU" else "内存",
+                            selected = sortByCpu,
+                            icon = Icons.AutoMirrored.Outlined.Sort,
+                            onClick = { sortByCpu = !sortByCpu }
                         )
                     }
+                    NoctisSegmentedControl(
+                        items = ProcessFilterScope.entries.map { it.label },
+                        selectedIndex = filterScope.ordinal,
+                        onSelect = { idx -> filterScope = ProcessFilterScope.entries[idx] }
+                    )
                 }
+            }
 
-            // Group 1: 正在运行 (Active / Foreground / Service / Perceptible)
+            // Group 1: 正在运行
             if (filteredRunning.isNotEmpty()) {
                 item(key = "hdr_running") {
                     CollapsibleGroupHeader(
@@ -304,7 +327,7 @@ fun ProcessManageScreen(
                 }
             }
 
-            // Group 2: 后台缓存 (Cached)
+            // Group 2: 后台缓存
             if (filteredCached.isNotEmpty()) {
                 item(key = "hdr_cached") {
                     CollapsibleGroupHeader(
@@ -328,64 +351,56 @@ fun ProcessManageScreen(
                 }
             }
 
-                // Group 3: 未运行
-                if (notRunningApps.isNotEmpty()) {
-                    item(key = "hdr_not_running") {
-                        CollapsibleGroupHeader(
-                            title = "未运行 · ${notRunningApps.size}",
-                            expanded = expandNotRunning,
-                            onToggle = { expandNotRunning = !expandNotRunning }
-                        )
-                    }
-                    if (expandNotRunning) {
-                        items(notRunningApps, key = { "nr_${it.userPkg.toKey()}" }) { app ->
-                            NoctisCard(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateItem(),
-                                cornerRadius = 18.dp,
-                                onClick = { onOpenAppDetail(app) }
-                            ) {
-                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
-                                            if (app.isFrozen) NoctisPillBadge("已冻结", ext.frost)
-                                        }
-                                        Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Group 3: 未运行
+            if (notRunningApps.isNotEmpty()) {
+                item(key = "hdr_not_running") {
+                    CollapsibleGroupHeader(
+                        title = "未运行 · ${notRunningApps.size}",
+                        expanded = expandNotRunning,
+                        onToggle = { expandNotRunning = !expandNotRunning }
+                    )
+                }
+                if (expandNotRunning) {
+                    items(notRunningApps, key = { "nr_${it.userPkg.toKey()}" }) { app ->
+                        NoctisCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
+                            cornerRadius = 16.dp,
+                            onClick = { onOpenAppDetail(app) }
+                        ) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
+                                        if (app.isFrozen) NoctisPillBadge("已冻结", ext.frost)
                                     }
+                                    Text(
+                                        app.userPkg.packageName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
-                    item {
-                        Text(
-                            "当前筛选范围内暂无运行中应用（请确认已在 LSPosed 启用 Noctis 并重启手机，或切换为「全部」）。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
+                item(key = "proc_empty") {
+                    NoctisEmptyState(
+                        title = "当前筛选范围内暂无运行中应用",
+                        subtitle = "请确认已在 LSPosed 启用 Noctis 并重启手机，或切换筛选为「全部」",
+                        icon = Icons.Outlined.Memory
+                    )
                 }
             }
-        }
-
-        // FAB: One-Key Safe Boost (always positioned cleanly above the floating dock)
-        FloatingActionButton(
-            onClick = { vm.runOneKeyBoost() },
-            containerColor = MaterialTheme.colorScheme.primaryContainer,
-            contentColor = MaterialTheme.colorScheme.primary,
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 16.dp, bottom = bottomInset + 14.dp)
-        ) {
-            Icon(Icons.Outlined.RocketLaunch, contentDescription = "一键加速")
         }
     }
 }
@@ -401,28 +416,28 @@ private fun CollapsibleGroupHeader(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "grp_chevron"
     )
-    Surface(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .bounceClick(scaleDown = 0.985f, onClick = onToggle),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Icon(
+            imageVector = Icons.Outlined.ExpandMore,
+            contentDescription = if (expanded) "收起" else "展开",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Icon(
-                imageVector = Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起" else "展开",
-                modifier = Modifier.rotate(rot)
-            )
-        }
+                .size(20.dp)
+                .rotate(rot)
+        )
     }
 }
 
@@ -436,19 +451,19 @@ private fun RunningAppRowCard(
     val ext = LocalNoctisColors.current
     NoctisCard(
         modifier = modifier.fillMaxWidth(),
-        cornerRadius = 18.dp,
+        cornerRadius = 16.dp,
         onClick = onClick
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 42.dp)
+            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 40.dp)
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
                         text = group.label,
                         style = MaterialTheme.typography.bodyLarge,
@@ -458,40 +473,38 @@ private fun RunningAppRowCard(
                     )
                     if (group.userPkg.userId != 0) NoctisPillBadge("双开${group.userPkg.userId}", ext.amber)
                     if (group.isPlayingAudio) {
-                        Icon(Icons.Outlined.MusicNote, contentDescription = "正在播放音频", tint = ext.rose, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Outlined.MusicNote, contentDescription = "正在播放音频", tint = ext.rose, modifier = Modifier.size(15.dp))
                     }
                 }
-                val psSummary = if (group.serviceCount > 0) {
-                    "${group.processCount} 进程 · ${group.serviceCount} 服务"
-                } else {
-                    "${group.processCount} 进程"
+                val parts = buildList {
+                    add("${group.processCount} 进程")
+                    if (group.serviceCount > 0) add("${group.serviceCount} 服务")
+                    if (group.totalCpuPercent >= 0.1f) {
+                        add(String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent))
+                    }
+                    if (group.maxRunningSeconds > 0L) {
+                        add(RootProcessController.formatDurationSeconds(group.maxRunningSeconds))
+                    }
                 }
-                val timePart = if (group.maxRunningSeconds > 0L) {
-                    " · ${RootProcessController.formatDurationSeconds(group.maxRunningSeconds)}"
-                } else ""
                 Text(
-                    text = psSummary + timePart,
+                    text = parts.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (group.totalCpuPercent >= 10f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(6.dp))
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                NoctisPillBadge(RootProcessController.formatMemKb(group.totalMemKb), ext.frost)
-                val cpuText = if (group.totalCpuPercent >= 0.1f) {
-                    String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent)
-                } else {
-                    "CPU 0%"
-                }
-                NoctisPillBadge(
-                    text = cpuText,
-                    tint = if (group.totalCpuPercent >= 5f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = RootProcessController.formatMemKb(group.totalMemKb),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (group.totalMemKb >= 300_000L) ext.amber else MaterialTheme.colorScheme.primary
+            )
             IconButton(onClick = onStopClick) {
-                Icon(Icons.Outlined.StopCircle, contentDescription = "强行停止", tint = ext.rose)
+                Icon(Icons.Outlined.StopCircle, contentDescription = "强行停止", tint = ext.rose, modifier = Modifier.size(21.dp))
             }
         }
     }
@@ -499,9 +512,8 @@ private fun RunningAppRowCard(
 
 /**
  * Running App Detail Screen:
- * Shows every child process (exact kernel PSS/SwapPss/RSS + live CPU % + Kill single process)
- * and every running Service inside each process (Stop single service / Copy component)
- * plus a full-width "强行停止" button.
+ * Shows each child process (PSS/SwapPss/RSS + CPU % + Kill) and running Services,
+ * with consistent NoctisCard styling and equal-width buttons.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -512,6 +524,8 @@ fun RunningAppDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     val key = state.selectedRunningAppKey
     val group = remember(state.runningApps, state.cachedApps, key) {
         if (key == null) null
@@ -532,10 +546,10 @@ fun RunningAppDetailScreen(
             Column(
                 modifier = Modifier.align(Alignment.Center),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("该应用所有进程已停止", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(onClick = onBack) { Text("返回进程管理") }
+                OutlinedButton(onClick = onBack, shape = RoundedCornerShape(14.dp)) { Text("返回进程管理") }
             }
         }
         return
@@ -554,19 +568,25 @@ fun RunningAppDetailScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomInset + 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // App summary card
         item {
-            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 46.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
                             Text(group.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text("${group.userPkg.packageName} (User ${group.userPkg.userId})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "${group.userPkg.packageName} · User ${group.userPkg.userId}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (managedApp != null) {
                             IconButton(onClick = { onOpenAppDetail(managedApp) }) {
@@ -574,24 +594,20 @@ fun RunningAppDetailScreen(
                             }
                         }
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MiniTag("总占用 ${RootProcessController.formatMemKb(totalExactPss)}")
-                        MiniTag(String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent))
-                        MiniTag("${group.processCount} 进程 / ${group.serviceCount} 服务")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NoctisPillBadge("总占用 ${RootProcessController.formatMemKb(totalExactPss)}", ext.frost)
+                        NoctisPillBadge(String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent), if (group.totalCpuPercent >= 5f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant)
+                        NoctisPillBadge("${group.processCount} 进程 / ${group.serviceCount} 服务", MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
-        // Each process card + its nested running services
+        // Process cards
         items(group.processes, key = { it.pid }) { proc ->
             val exact = state.exactDetailMem[proc.pid]
-            NoctisCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 20.dp
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    // Process header
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         if (proc.isMain) {
                             Icon(Icons.AutoMirrored.Outlined.LabelImportant, contentDescription = "主进程", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
@@ -602,61 +618,73 @@ fun RunningAppDetailScreen(
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Spacer(Modifier.width(6.dp))
-                        Text("PID: ${proc.pid}", style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "PID ${proc.pid}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Spacer(Modifier.weight(1f))
-                        MiniTag(if (proc.isCached) "缓存 (${proc.procState})" else "运行中 (${proc.procState})")
+                        NoctisPillBadge(
+                            text = if (proc.isCached) "缓存" else "运行中",
+                            tint = if (proc.isCached) MaterialTheme.colorScheme.onSurfaceVariant else ext.emerald
+                        )
                     }
 
-                    Text(proc.processName, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+                    Text(proc.processName, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
 
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (exact != null) {
-                            MiniTag("PSS ${RootProcessController.formatMemKb(exact.pssKb)}")
-                            if (exact.swapPssKb > 0L) MiniTag("Swap ${RootProcessController.formatMemKb(exact.swapPssKb)}")
-                            MiniTag("RSS ${RootProcessController.formatMemKb(exact.rssKb)}")
+                            NoctisPillBadge("PSS ${RootProcessController.formatMemKb(exact.pssKb)}", ext.frost)
+                            if (exact.swapPssKb > 0L) NoctisPillBadge("Swap ${RootProcessController.formatMemKb(exact.swapPssKb)}", ext.violet)
+                            NoctisPillBadge("RSS ${RootProcessController.formatMemKb(exact.rssKb)}", MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            MiniTag("内存 ${RootProcessController.formatMemKb(proc.memKb)}")
+                            NoctisPillBadge("内存 ${RootProcessController.formatMemKb(proc.memKb)}", ext.frost)
                         }
-                        MiniTag(String.format(Locale.US, "CPU %.1f%%", proc.cpuPercent))
+                        NoctisPillBadge(String.format(Locale.US, "CPU %.1f%%", proc.cpuPercent), MaterialTheme.colorScheme.onSurfaceVariant)
                         if (proc.runningSeconds > 0L) {
-                            MiniTag("已运行 ${RootProcessController.formatDurationSeconds(proc.runningSeconds)}")
+                            NoctisPillBadge("已运行 ${RootProcessController.formatDurationSeconds(proc.runningSeconds)}", MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { copyText("Process", proc.processName) }) {
-                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("复制进程名")
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { copyText("Process", proc.processName) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("复制进程名", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { vm.killSingleProcess(proc.pid, proc.processName) },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.rose),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Outlined.Close, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("结束此进程")
+                            Icon(Icons.Outlined.Close, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("结束进程", maxLines = 1)
                         }
                     }
 
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    NoctisDivider()
 
-                    // Services inside this process
                     Text(
-                        text = if (proc.services.isNotEmpty()) "正在运行的服务 (${proc.services.size})" else "无正在运行的服务",
+                        text = if (proc.services.isNotEmpty()) "运行中的服务 (${proc.services.size})" else "无运行中的服务",
                         style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     proc.services.forEach { svc ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -666,9 +694,10 @@ fun RunningAppDetailScreen(
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        if (svc.isForeground) MiniTag("前台服务")
+                                        if (svc.isForeground) NoctisPillBadge("前台", ext.emerald)
                                     }
                                     Text(
                                         svc.componentShort,
@@ -678,15 +707,12 @@ fun RunningAppDetailScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    if (svc.createTimeText.isNotBlank()) {
-                                        Text("创建于 ${svc.createTimeText}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
                                 }
                                 IconButton(onClick = { copyText("Service", svc.componentShort) }) {
-                                    Icon(Icons.Outlined.ContentCopy, "复制服务名", Modifier.size(18.dp))
+                                    Icon(Icons.Outlined.ContentCopy, "复制服务名", Modifier.size(17.dp))
                                 }
                                 IconButton(onClick = { vm.stopSingleService(svc) }) {
-                                    Icon(Icons.Outlined.StopCircle, "停止此服务", tint = MaterialTheme.colorScheme.error)
+                                    Icon(Icons.Outlined.StopCircle, "停止此服务", tint = ext.rose, modifier = Modifier.size(19.dp))
                                 }
                             }
                         }
@@ -697,16 +723,19 @@ fun RunningAppDetailScreen(
 
         // Bottom full-width Force-Stop button
         item {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             Button(
                 onClick = {
                     vm.forceStopRunningApp(group.userPkg, group.label) { onBack() }
                 },
                 enabled = !state.busy,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ext.rose),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
-                Icon(Icons.Outlined.StopCircle, null)
+                Icon(Icons.Outlined.StopCircle, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("强行停止 ${group.label}")
             }

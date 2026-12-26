@@ -18,11 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.theme.LocalNoctisBottomInset
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisDivider
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSectionHeader
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,23 +53,26 @@ fun LogsScreen(
     vm: MainViewModel
 ) {
     val context = LocalContext.current
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     val status = state.runtimeStatus
     val timeFmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomInset + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(
                     onClick = { vm.refreshRuntimeStatusOnly() },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
+                    Icon(Icons.Outlined.Refresh, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("刷新内核状态")
+                    Text("刷新内核状态", maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = {
@@ -72,33 +80,41 @@ fun LogsScreen(
                         cm.setPrimaryClip(ClipData.newPlainText("NoctisConfig", vm.exportConfigJson()))
                         Toast.makeText(context, "已复制配置 JSON 到剪贴板", Toast.LENGTH_SHORT).show()
                     },
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(18.dp))
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(17.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("复制配置 JSON")
+                    Text("复制配置 JSON", maxLines = 1)
                 }
             }
         }
 
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("system_server 诊断摘要", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        MiniTag(
-                            if (state.lspEngineActive) "纯 LSP 零 Root · IPC 直连"
-                            else if (state.rootAvailable) "Root 回退模式"
-                            else "待重启激活"
+                        NoctisPillBadge(
+                            text = if (state.lspEngineActive) "纯 LSP · IPC 直连" else if (state.rootAvailable) "Root 回退" else "待激活",
+                            tint = if (state.lspEngineActive) ext.emerald else if (state.rootAvailable) ext.frost else ext.amber
                         )
                     }
                     if (status == null) {
+                        val xs = state.xposedState
                         Text(
-                            text = "尚未连接到 system_server 内核 IPC。\n纯 LSP 模式无需授予 Root 权限：请先在 LSPosed 中启用「Noctis」（作用域已锁定为系统框架 system）并重启一次手机；重启后所有 29 项功能与实时诊断将通过系统级 Binder IPC 零 Root 接管。",
+                            text = buildString {
+                                appendLine("尚未连接到 system_server 内核 IPC。")
+                                appendLine("• LSPosed 服务：${if (xs.connected) "已连接 (${xs.frameworkName} ${xs.frameworkVersion}, API ${xs.apiVersion})" else "未连接"}")
+                                appendLine("• 模块作用域：${if (xs.scope.isNotEmpty()) xs.scope.joinToString(", ") else "空"}")
+                                appendLine("• system_server 注入状态：${if (xs.runningSystemServer) "已加载到 system_server" else "未检测到 system_server 进程"}")
+                                appendLine("• IPC Ping 结果：${state.ipcPing.lastError.ifBlank { "无响应" }}")
+                                append("• Root 回退：${if (state.rootAvailable) "可用" else "未授权"}")
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -106,26 +122,29 @@ fun LogsScreen(
                         val pidNote = if (state.ipcPing.systemServerPid > 0) " · PID ${state.ipcPing.systemServerPid}" else ""
                         Text(
                             text = "框架：${status.frameworkName} ${status.frameworkVersion} (API ${status.apiVersion}) · SDK ${status.sdkInt}$pidNote\n" +
-                                "运行模式：${if (state.lspEngineActive) "纯 LSP Binder IPC（零 Root）" else "文件读取"} · 配置源：${status.configSource}\n" +
+                                "模式：${if (state.lspEngineActive) "纯 LSP Binder IPC" else "文件读取"} · 配置源：${status.configSource}\n" +
                                 "启动于 ${timeFmt.format(Date(status.bootTimeMs))}",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MiniTag("解冻 ${status.unfreezeCount}")
-                            MiniTag("冻结 ${status.freezeCount}")
-                            MiniTag("强停 ${status.forceStopCount}")
-                            MiniTag("自启拦截 ${status.startBlockedCount}")
-                            MiniTag("唤醒锁 ${status.wakelockBlockedCount}")
-                            MiniTag("跳应用拦截 ${status.launchOtherBlockedCount}")
-                            MiniTag("应用锁 ${status.appLockInterceptCount}")
-                            MiniTag("移花接木 ${status.trampolineCount}")
-                            MiniTag("防删改 ${status.preventProtectCount}")
-                            MiniTag("隐私提醒 ${status.privacyRemindCount}")
-                            MiniTag("快捷净化 ${status.shortcutFilterCount}")
-                            MiniTag("情景触发 ${status.profileTriggerCount}")
-                            MiniTag("乖巧 ${status.standbyCount}")
+                        NoctisDivider()
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            NoctisPillBadge("解冻 ${status.unfreezeCount}", ext.frost)
+                            NoctisPillBadge("冻结 ${status.freezeCount}", ext.frost)
+                            NoctisPillBadge("强停 ${status.forceStopCount}", ext.rose)
+                            NoctisPillBadge("自启拦截 ${status.startBlockedCount}", ext.amber)
+                            NoctisPillBadge("唤醒锁 ${status.wakelockBlockedCount}", ext.amber)
+                            NoctisPillBadge("跳应用 ${status.launchOtherBlockedCount}", ext.violet)
+                            NoctisPillBadge("应用锁 ${status.appLockInterceptCount}", ext.emerald)
+                            NoctisPillBadge("移花接木 ${status.trampolineCount}", ext.violet)
+                            NoctisPillBadge("防删改 ${status.preventProtectCount}", ext.emerald)
+                            NoctisPillBadge("隐私提醒 ${status.privacyRemindCount}", ext.amber)
+                            NoctisPillBadge("快捷净化 ${status.shortcutFilterCount}", ext.frost)
+                            NoctisPillBadge("情景触发 ${status.profileTriggerCount}", ext.violet)
+                            NoctisPillBadge("乖巧 ${status.standbyCount}", ext.teal)
                         }
-                        Text("已挂载切点", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        NoctisDivider()
+                        Text("已挂载切点", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         status.hooks.forEach { (hookName, hookState) ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -136,11 +155,8 @@ fun LogsScreen(
                                 Text(
                                     text = hookState,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (hookState.startsWith("OK")) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.error
-                                    }
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (hookState.startsWith("OK")) ext.emerald else ext.rose
                                 )
                             }
                         }
@@ -151,21 +167,15 @@ fun LogsScreen(
 
         if (status != null && status.events.isNotEmpty()) {
             item {
-                Text(
-                    "最近内核事件（最新 ${status.events.size} 条）",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
+                NoctisSectionHeader("最近内核事件 (${status.events.size})")
             }
             items(status.events) { ev ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "[${ev.type}] ${ev.target}",
@@ -174,7 +184,7 @@ fun LogsScreen(
                             )
                             Text(
                                 text = timeFmt.format(Date(ev.timestampMs)),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }

@@ -10,7 +10,10 @@ import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.BuiltinProfileTemplates
+import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.OptimizationPresets
+import io.github.noctis.model.OptimizationTemplate
 import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.LaunchOtherAppRule
 import io.github.noctis.model.PinHasher
@@ -29,6 +32,7 @@ import io.github.noctis.root.AppOpEntry
 import io.github.noctis.root.BoostResult
 import io.github.noctis.root.ComponentType
 import io.github.noctis.root.ExactProcessMem
+import io.github.noctis.root.FreezeBatchResult
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.root.RecentUsageItem
 import io.github.noctis.root.RootAdvancedController
@@ -44,10 +48,13 @@ import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.service.XposedConnectionState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.SecureRandom
@@ -93,9 +100,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = ConfigRepository(application)
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    private val pendingConfigSaves = Channel<NoctisConfig>(Channel.CONFLATED)
 
     init {
         XposedBridgeClient.init()
+        viewModelScope.launch(Dispatchers.IO) {
+            for (cfgToSave in pendingConfigSaves) {
+                // Coalesce rapid consecutive switch toggles without blocking UI or spawning parallel saves
+                delay(120)
+                val latest = pendingConfigSaves.tryReceive().getOrNull() ?: cfgToSave
+                runCatching {
+                    repo.save(latest, mirrorToSystemViaRoot = _uiState.value.rootAvailable)
+                }
+            }
+        }
         viewModelScope.launch {
             XposedBridgeClient.state.collect { xState ->
                 _uiState.update { it.copy(xposedState = xState) }
@@ -448,12 +466,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateConfig(transform: (NoctisConfig) -> NoctisConfig) {
-        val updated = transform(_uiState.value.config)
-        _uiState.update { it.copy(config = updated) }
-        viewModelScope.launch(Dispatchers.IO) {
-            val saved = repo.save(updated, mirrorToSystemViaRoot = _uiState.value.rootAvailable)
-            _uiState.update { it.copy(config = saved.config) }
-        }
+        val updated = _uiState.updateAndGet { cur ->
+            val next = transform(cur.config)
+            val ts = maxOf(System.currentTimeMillis(), cur.config.updatedAtMs + 1L)
+            cur.copy(config = next.copy(updatedAtMs = ts))
+        }.config
+        // Immediately persist to SharedPreferences so an instant refresh never loses changes
+        repo.saveLocalImmediate(updated)
+        pendingConfigSaves.trySend(updated)
     }
 
     fun togglePkgRule(kind: PkgSetRuleKind, target: UserPkg) {
@@ -496,6 +516,193 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleSmartFreeze(target: UserPkg) = togglePkgRule(PkgSetRuleKind.SMART_FREEZE, target)
+
+    // --- Freeze Groups & Dependency Auto-Unfreeze ---
+    fun saveFreezeGroup(group: FreezeGroup, alsoAddToFreezeList: Boolean = true) {
+        updateConfig { cfg ->
+            val updatedList = if (cfg.freezeGroups.any { it.id == group.id }) {
+                cfg.freezeGroups.map { if (it.id == group.id) group else it }
+            } else {
+                cfg.freezeGroups + group
+            }
+            val nextFreeze = if (alsoAddToFreezeList) cfg.smartFreezePkgs + group.packages else cfg.smartFreezePkgs
+            val nextWake = if (alsoAddToFreezeList && cfg.enableOnLaunchByDefault) cfg.enableOnLaunchPkgs + group.packages else cfg.enableOnLaunchPkgs
+            cfg.copy(
+                freezeGroups = updatedList,
+                smartFreezePkgs = nextFreeze,
+                enableOnLaunchPkgs = nextWake
+            )
+        }
+        _uiState.update { it.copy(message = "已保存分组「${group.name}」(${group.packages.size} 个应用)") }
+    }
+
+    fun deleteFreezeGroup(groupId: String) {
+        updateConfig { cfg -> cfg.copy(freezeGroups = cfg.freezeGroups.filterNot { it.id == groupId }) }
+    }
+
+    fun setAppDependencies(mainApp: UserPkg, deps: Set<UserPkg>, alsoAddToFreezeList: Boolean = true) {
+        val cleanDeps = deps - mainApp
+        updateConfig { cfg ->
+            val nextMap = cfg.freezeDependencies.toMutableMap()
+            if (cleanDeps.isEmpty()) nextMap.remove(mainApp) else nextMap[mainApp] = cleanDeps
+            val allInvolved = if (alsoAddToFreezeList && cleanDeps.isNotEmpty()) cleanDeps + mainApp else emptySet()
+            cfg.copy(
+                freezeDependencies = nextMap,
+                smartFreezePkgs = cfg.smartFreezePkgs + allInvolved,
+                enableOnLaunchPkgs = if (cfg.enableOnLaunchByDefault) cfg.enableOnLaunchPkgs + allInvolved else cfg.enableOnLaunchPkgs
+            )
+        }
+        _uiState.update {
+            it.copy(
+                message = if (cleanDeps.isEmpty()) "已移除该应用的依赖关联" else "已关联 ${cleanDeps.size} 个依赖，启动时自动解冻"
+            )
+        }
+    }
+
+    fun autoDetectFreezeDependencies() {
+        val installed = _uiState.value.apps.map { it.userPkg }
+        val detected = PolicyEngine.autoDetectFreezeDependencies(installed)
+        if (detected.isEmpty()) {
+            _uiState.update { it.copy(message = "未检测到 ReVanced / Vanced 与 microG 套件，可手动添加依赖") }
+            return
+        }
+        updateConfig { cfg ->
+            val merged = cfg.freezeDependencies.toMutableMap()
+            val allPkgs = linkedSetOf<UserPkg>()
+            for ((main, deps) in detected) {
+                merged[main] = (merged[main].orEmpty()) + deps
+                allPkgs += main
+                allPkgs += deps
+            }
+            cfg.copy(
+                freezeDependencies = merged,
+                smartFreezePkgs = cfg.smartFreezePkgs + allPkgs,
+                enableOnLaunchPkgs = if (cfg.enableOnLaunchByDefault) cfg.enableOnLaunchPkgs + allPkgs else cfg.enableOnLaunchPkgs
+            )
+        }
+        _uiState.update { it.copy(message = "已自动关联 ${detected.size} 组 ReVanced / microG 依赖") }
+    }
+
+    fun freezeGroupNow(group: FreezeGroup) {
+        if (group.packages.isEmpty()) return
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val res = withContext(Dispatchers.IO) {
+                val method = _uiState.value.config.freezeMethod
+                if (st.lspEngineActive) {
+                    SystemRpcClient.freezeActiveOnly(ctx, group.packages, method)
+                        ?: FreezeBatchResult(0, 0, group.packages.size)
+                } else {
+                    RootAppController.freezeActiveOnly(group.packages, method, ctx)
+                }
+            }
+            refreshAppsQuietly()
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    message = if (res.frozenCount > 0) "分组「${group.name}」已冻结 ${res.frozenCount} 个应用" else "分组「${group.name}」内应用均已冻结"
+                )
+            }
+        }
+    }
+
+    fun unfreezeGroupNow(group: FreezeGroup) {
+        if (group.packages.isEmpty()) return
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val count = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.unfreezeAll(ctx, group.packages) ?: 0
+                } else {
+                    RootAppController.unfreezeAll(group.packages)
+                }
+            }
+            refreshAppsQuietly()
+            _uiState.update { it.copy(busy = false, message = "分组「${group.name}」已解冻 $count 个应用") }
+        }
+    }
+
+    // --- One-Click Optimization Presets & AI/JSON Config Import/Export ---
+    fun applyOptimizationTemplate(template: OptimizationTemplate, overrideMode: String? = null) {
+        val effective = if (overrideMode != null) template.copy(mode = overrideMode) else template
+        updateConfig { cfg -> OptimizationPresets.applyTemplate(cfg, effective) }
+        val modeLabel = if (effective.mode.equals("replace", ignoreCase = true)) "覆盖应用" else "合并应用"
+        _uiState.update {
+            it.copy(message = "已$modeLabel「${effective.name}」（共 ${effective.totalRuleEntries} 项规则）")
+        }
+    }
+
+    fun applyImportedFullConfig(newConfig: NoctisConfig) {
+        updateConfig { newConfig }
+        _uiState.update { it.copy(message = "已完整恢复 Noctis 配置") }
+    }
+
+    fun exportReadableTemplateJson(): String =
+        OptimizationPresets.exportCurrentAsReadableTemplate(_uiState.value.config)
+
+    fun buildAiOptimizationPrompt(): String {
+        val st = _uiState.value
+        val thirdParty = st.apps
+            .filter { !it.isSystem }
+            .sortedWith(compareBy<ManagedAppInfo> { it.userPkg.userId }.thenBy { it.label.lowercase() })
+            .map { it.label to it.userPkg }
+        return OptimizationPresets.buildAiCustomizationPrompt(thirdParty, st.config)
+    }
+
+    // --- Domestic IM Local Smart Push Relay ---
+    fun toggleImRelayPkg(target: UserPkg) {
+        updateConfig { cfg ->
+            val adding = target !in cfg.imRelayPkgs
+            val nextSet = if (adding) cfg.imRelayPkgs + target else cfg.imRelayPkgs - target
+            cfg.copy(
+                imRelayEnabled = if (adding) true else cfg.imRelayEnabled,
+                imRelayPkgs = nextSet
+            )
+        }
+    }
+
+    fun triggerImRelayPulseNow() {
+        val st = _uiState.value
+        val cfg = st.config
+        if (cfg.imRelayPkgs.isEmpty()) {
+            _uiState.update { it.copy(message = "请先勾选至少一个需要代收的 IM 应用") }
+            return
+        }
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val woken = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.triggerImRelayPulseNow(ctx) ?: 0
+                } else {
+                    RootAppController.unfreezeAll(cfg.imRelayPkgs)
+                }
+            }
+            refreshAppsQuietly()
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    message = if (woken > 0) "已唤醒 $woken 个 IM 拉取消息，${cfg.imRelayWakeWindowSeconds} 秒后自动休眠" else "所选 IM 当前均处于活跃状态，无需唤醒"
+                )
+            }
+        }
+    }
 
     // --- Sensor Off (3-mode: live LSP AppOps/SensorService hook + optional Root sensorservice) ---
     fun setSensorOffMode(target: UserPkg, mode: SensorOffMode) {

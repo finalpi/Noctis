@@ -39,7 +39,8 @@ data class SystemIpcPingInfo(
     val apiVersion: Int = 0,
     val sdkInt: Int = 0,
     val systemServerPid: Int = 0,
-    val systemReady: Boolean = false
+    val systemReady: Boolean = false,
+    val lastError: String = ""
 )
 
 /**
@@ -69,19 +70,37 @@ object SystemRpcClient {
     }
 
     fun ping(context: Context): SystemIpcPingInfo {
-        val res = call(context, NoctisRpcProtocol.CMD_PING)
-        val info = if (res != null && res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
+        var failureReason = ""
+        val raw = try {
+            context.applicationContext.contentResolver.call(
+                settingsUri,
+                NoctisRpcProtocol.METHOD_NOCTIS_RPC,
+                NoctisRpcProtocol.CMD_PING,
+                Bundle.EMPTY
+            )
+        } catch (t: Throwable) {
+            failureReason = "${t.javaClass.simpleName}: ${t.message ?: "unknown"}"
+            null
+        }
+        val info = if (raw != null && raw.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
             SystemIpcPingInfo(
-                active = res.getBoolean(NoctisRpcProtocol.KEY_ACTIVE, false),
-                frameworkName = res.getString(NoctisRpcProtocol.KEY_FRAMEWORK_NAME).orEmpty(),
-                frameworkVersion = res.getString(NoctisRpcProtocol.KEY_FRAMEWORK_VERSION).orEmpty(),
-                apiVersion = res.getInt(NoctisRpcProtocol.KEY_API_VERSION, 0),
-                sdkInt = res.getInt(NoctisRpcProtocol.KEY_SDK_INT, 0),
-                systemServerPid = res.getInt(NoctisRpcProtocol.KEY_PID, 0),
-                systemReady = res.getBoolean(NoctisRpcProtocol.KEY_SYSTEM_READY, false)
+                active = raw.getBoolean(NoctisRpcProtocol.KEY_ACTIVE, false),
+                frameworkName = raw.getString(NoctisRpcProtocol.KEY_FRAMEWORK_NAME).orEmpty(),
+                frameworkVersion = raw.getString(NoctisRpcProtocol.KEY_FRAMEWORK_VERSION).orEmpty(),
+                apiVersion = raw.getInt(NoctisRpcProtocol.KEY_API_VERSION, 0),
+                sdkInt = raw.getInt(NoctisRpcProtocol.KEY_SDK_INT, 0),
+                systemServerPid = raw.getInt(NoctisRpcProtocol.KEY_PID, 0),
+                systemReady = raw.getBoolean(NoctisRpcProtocol.KEY_SYSTEM_READY, false),
+                lastError = ""
             )
         } else {
-            SystemIpcPingInfo()
+            val err = when {
+                failureReason.isNotBlank() -> failureReason
+                raw == null -> "IPC 未被 system_server 拦截（返回 null）"
+                raw.containsKey(NoctisRpcProtocol.KEY_ERROR) -> "IPC 返回错误: ${raw.getString(NoctisRpcProtocol.KEY_ERROR)}"
+                else -> "IPC 返回异常 Bundle (keys=${raw.keySet().joinToString()})"
+            }
+            SystemIpcPingInfo(lastError = err)
         }
         lastPing = info
         return info
@@ -598,6 +617,12 @@ object SystemRpcClient {
             putString(NoctisRpcProtocol.KEY_PKG, proxyPackageName)
         }) ?: return null
         return res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
+    }
+
+    fun triggerImRelayPulseNow(context: Context): Int? {
+        val res = call(context, NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        return res.getInt(NoctisRpcProtocol.KEY_COUNT, 0)
     }
 
     private fun parseOverview(o: JSONObject): SystemOverviewStats = SystemOverviewStats(

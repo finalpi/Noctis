@@ -45,12 +45,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -72,9 +75,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -85,18 +90,16 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Bottom clearance inset for the floating overlay dock + system gesture bar.
- * Scrollable primary screens use this as their LazyColumn bottom contentPadding
- * so items flow smoothly underneath the floating dock and clear it cleanly at the end.
+ * Extra bottom clearance inset for scrollable content (e.g. gesture bar on sub-pages).
  */
 val LocalNoctisBottomInset = compositionLocalOf { 0.dp }
 
 /**
- * Tactile spring scale micro-interaction on press (inspired by iOS / Nothing OS / Material 3 Expressive).
+ * Tactile spring scale micro-interaction on press.
  */
 fun Modifier.bounceClick(
     enabled: Boolean = true,
-    scaleDown: Float = 0.965f,
+    scaleDown: Float = 0.97f,
     haptic: Boolean = false,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -127,13 +130,14 @@ fun Modifier.bounceClick(
 }
 
 /**
- * Unified elevated Bento card with crisp 0.75dp hairline border in dark mode.
+ * Unified clean card with crisp 0.75dp hairline border and consistent geometry.
  */
 @Composable
 fun NoctisCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
+    cornerRadius: Dp = 18.dp,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    borderColor: Color? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -142,7 +146,7 @@ fun NoctisCard(
     val cardMod = if (onClick != null) {
         modifier
             .clip(shape)
-            .bounceClick(onClick = onClick)
+            .clickable(onClick = onClick)
     } else {
         modifier
     }
@@ -150,10 +154,298 @@ fun NoctisCard(
         modifier = cardMod,
         shape = shape,
         color = containerColor,
-        border = BorderStroke(0.75.dp, ext.cardBorder),
-        shadowElevation = if (ext.isDark) 0.dp else 1.5.dp
+        border = BorderStroke(0.75.dp, borderColor ?: ext.cardBorder),
+        shadowElevation = if (ext.isDark) 0.dp else 0.5.dp
     ) {
         Column(content = content)
+    }
+}
+
+/**
+ * Subtle hairline divider aligned with Noctis cards.
+ */
+@Composable
+fun NoctisDivider(
+    modifier: Modifier = Modifier,
+    insetStart: Dp = 0.dp
+) {
+    HorizontalDivider(
+        modifier = modifier.padding(start = insetStart),
+        thickness = 0.6.dp,
+        color = LocalNoctisColors.current.subtleDivider
+    )
+}
+
+/**
+ * Clean switch setting row for use inside NoctisCard or BottomSheets.
+ */
+@Composable
+fun NoctisSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * Clean navigation/action row with optional icon, summary value, and chevron.
+ */
+@Composable
+fun NoctisActionRow(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    trailingText: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color = MaterialTheme.colorScheme.primary,
+    showChevron: Boolean = true
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(iconTint.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = iconTint, modifier = Modifier.size(18.dp))
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (showChevron) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Compact toggle pill button matching NoctisSearchBar height (44.dp),
+ * used for "系统" or "排序" next to the search bar.
+ */
+@Composable
+fun NoctisTogglePill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    val ext = LocalNoctisColors.current
+    val haptic = LocalHapticFeedback.current
+    Surface(
+        modifier = modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+        shape = RoundedCornerShape(22.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(
+            0.7.dp,
+            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else ext.cardBorder
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * Equal-width single-row compact mode selector for per-app mode selection (2 to 4 options).
+ * Prevents messy uneven FlowRow wrapping on app cards.
+ */
+@Composable
+fun NoctisInlineOptionRow(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (options.isEmpty()) return
+    val ext = LocalNoctisColors.current
+    val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
+
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        options.forEachIndexed { idx, label ->
+            val selected = idx == safeIndex
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { if (!selected) onSelect(idx) },
+                shape = RoundedCornerShape(10.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    0.6.dp,
+                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else ext.cardBorder
+                )
+            ) {
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean centered empty state message with optional icon.
+ */
+@Composable
+fun NoctisEmptyState(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 36.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (icon != null) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+        if (!subtitle.isNullOrBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 
@@ -168,17 +460,17 @@ fun StaggeredEntrance(
 ) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (index > 0) delay(index * 32L)
+        if (index > 0) delay(index * 28L)
         shown = true
     }
     val alpha by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "stagger_alpha"
     )
     val offsetY by animateFloatAsState(
-        targetValue = if (shown) 0f else 18f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 420f),
+        targetValue = if (shown) 0f else 14f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 440f),
         label = "stagger_y"
     )
     Box(
@@ -192,8 +484,7 @@ fun StaggeredEntrance(
 }
 
 /**
- * Animated 240-degree circular gauge with seam-free rotated sweep gradient, soft outer glow halo,
- * bright endpoint highlight dot, and synchronized rolling numeric readout.
+ * Animated 240-degree circular gauge with seam-free rotated sweep gradient.
  */
 @Composable
 fun AnimatedArcGauge(
@@ -203,25 +494,22 @@ fun AnimatedArcGauge(
     accentColor: Color = MaterialTheme.colorScheme.primary,
     numericValue: Int? = null,
     valueSuffix: String = "%",
-    size: Dp = 94.dp,
-    strokeWidth: Dp = 9.dp
+    size: Dp = 90.dp,
+    strokeWidth: Dp = 8.5.dp
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = spring(
-            dampingRatio = 0.82f,
-            stiffness = 210f
-        ),
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 220f),
         label = "arc_gauge"
     )
     val animatedAccent by animateColorAsState(
         targetValue = accentColor,
-        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        animationSpec = tween(320, easing = FastOutSlowInEasing),
         label = "arc_color"
     )
     val animatedNumber by animateIntAsState(
         targetValue = numericValue ?: 0,
-        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        animationSpec = tween(380, easing = FastOutSlowInEasing),
         label = "arc_number"
     )
     val displayValue = if (numericValue != null) "$animatedNumber$valueSuffix" else centerValue
@@ -236,9 +524,7 @@ fun AnimatedArcGauge(
             val sweepTotal = 240f
             val activeSweep = sweepTotal * animatedProgress
 
-            // Rotate coordinate space so angle 0° aligns cleanly with 150° arc start -> ZERO sweepGradient seam!
             rotate(degrees = 150f, pivot = center) {
-                // Background track
                 drawArc(
                     color = trackColor,
                     startAngle = 0f,
@@ -250,23 +536,20 @@ fun AnimatedArcGauge(
                 )
 
                 if (activeSweep > 0.8f) {
-                    // Soft ambient glow halo behind the active sweep
                     drawArc(
-                        color = animatedAccent.copy(alpha = 0.16f),
+                        color = animatedAccent.copy(alpha = 0.14f),
                         startAngle = 0f,
                         sweepAngle = activeSweep,
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
-                        style = Stroke(width = strokePx * 1.85f, cap = StrokeCap.Round)
+                        style = Stroke(width = strokePx * 1.75f, cap = StrokeCap.Round)
                     )
 
-                    // Crisp seam-free active gradient sweep
                     drawArc(
                         brush = Brush.sweepGradient(
-                            0.0f to animatedAccent.copy(alpha = 0.52f),
-                            0.35f to animatedAccent.copy(alpha = 0.90f),
-                            0.68f to animatedAccent,
+                            0.0f to animatedAccent.copy(alpha = 0.55f),
+                            0.45f to animatedAccent.copy(alpha = 0.92f),
                             1.0f to animatedAccent
                         ),
                         startAngle = 0f,
@@ -277,7 +560,6 @@ fun AnimatedArcGauge(
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
 
-                    // Subtle glowing tip highlight dot at the active sweep endpoint
                     val radius = arcSize.width / 2f
                     val endRad = activeSweep * (PI.toFloat() / 180f)
                     val tipOffset = Offset(
@@ -286,7 +568,7 @@ fun AnimatedArcGauge(
                     )
                     drawCircle(
                         color = Color.White.copy(alpha = 0.85f),
-                        radius = strokePx * 0.24f,
+                        radius = strokePx * 0.22f,
                         center = tipOffset
                     )
                 }
@@ -297,7 +579,7 @@ fun AnimatedArcGauge(
                 text = displayValue,
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontWeight = FontWeight.Bold,
-                    fontSize = 19.sp,
+                    fontSize = 18.sp,
                     fontFeatureSettings = "tnum"
                 ),
                 color = MaterialTheme.colorScheme.onSurface
@@ -312,7 +594,7 @@ fun AnimatedArcGauge(
 }
 
 /**
- * Unified spring-gliding segmented pill selector (iOS / Nothing OS style).
+ * Unified spring-gliding segmented pill selector. Use at most ONE per screen.
  */
 @Composable
 fun NoctisSegmentedControl(
@@ -329,8 +611,8 @@ fun NoctisSegmentedControl(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp),
-        shape = RoundedCornerShape(16.dp),
+            .height(38.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(0.6.dp, ext.cardBorder)
     ) {
@@ -342,22 +624,18 @@ fun NoctisSegmentedControl(
             val segmentWidth = maxWidth / items.size
             val indicatorOffset by animateDpAsState(
                 targetValue = segmentWidth * safeIndex,
-                animationSpec = spring(
-                    dampingRatio = 0.80f,
-                    stiffness = 460f
-                ),
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
                 label = "segment_slide"
             )
 
-            // Gliding indicator capsule
             Surface(
                 modifier = Modifier
                     .offset(x = indicatorOffset)
                     .width(segmentWidth)
                     .fillMaxHeight(),
-                shape = RoundedCornerShape(13.dp),
+                shape = RoundedCornerShape(11.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
             ) {}
 
             Row(modifier = Modifier.fillMaxSize()) {
@@ -365,14 +643,14 @@ fun NoctisSegmentedControl(
                     val selected = index == safeIndex
                     val textColor by animateColorAsState(
                         targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(180),
+                        animationSpec = tween(160),
                         label = "segment_text"
                     )
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(RoundedCornerShape(11.dp))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -387,7 +665,7 @@ fun NoctisSegmentedControl(
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                 fontFeatureSettings = "tnum"
                             ),
                             color = textColor,
@@ -454,7 +732,7 @@ fun BreathingStatusDot(
 }
 
 /**
- * Shimmering Bento Skeleton displayed during initial cold-start data load.
+ * Shimmering skeleton displayed during initial cold-start data load.
  */
 @Composable
 fun NoctisHomeSkeleton(modifier: Modifier = Modifier) {
@@ -479,42 +757,44 @@ fun NoctisHomeSkeleton(modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(178.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(brush)
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(brush)
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(102.dp)
+                .height(172.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(brush)
         )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(brush)
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(52.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(brush)
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(186.dp)
-                .clip(RoundedCornerShape(24.dp))
+                .height(164.dp)
+                .clip(RoundedCornerShape(20.dp))
                 .background(brush)
         )
     }
 }
 
 /**
- * Sleek pill search bar replacing bulky OutlinedTextField across all screens.
+ * Unified sleek pill search bar used across every screen.
  */
 @Composable
 fun NoctisSearchBar(
@@ -530,8 +810,8 @@ fun NoctisSearchBar(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp),
-        shape = RoundedCornerShape(23.dp),
+            .height(44.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(0.6.dp, ext.cardBorder)
     ) {
@@ -545,7 +825,7 @@ fun NoctisSearchBar(
                 imageVector = Icons.Outlined.Search,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(10.dp))
             Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -578,13 +858,13 @@ fun NoctisSearchBar(
             ) {
                 IconButton(
                     onClick = { onQueryChange("") },
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "清除",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -604,7 +884,7 @@ fun NoctisPillBadge(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(50),
-        color = tint.copy(alpha = 0.16f)
+        color = tint.copy(alpha = 0.14f)
     ) {
         Text(
             text = text,
@@ -639,7 +919,7 @@ fun NoctisSectionHeader(
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         if (!trailingText.isNullOrBlank() && onTrailingClick != null) {

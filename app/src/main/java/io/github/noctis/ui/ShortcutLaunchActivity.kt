@@ -8,6 +8,7 @@ import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
+import io.github.noctis.service.ImPushDelegateReceiver
 import io.github.noctis.service.SystemRpcClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ class ShortcutLaunchActivity : Activity() {
                     return
                 }
                 CoroutineScope(Dispatchers.IO).launch {
+                    ImPushDelegateReceiver.clearDelegatedNotification(applicationContext, pkg, userId)
                     val target = UserPkg(userId, pkg)
                     val ok = SystemRpcClient.unfreezeAndLaunch(applicationContext, target)
                         ?: RootAppController.unfreezeAndLaunch(applicationContext, target)

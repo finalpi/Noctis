@@ -1,19 +1,18 @@
-# Noctis (v4.0.3)
+# Noctis (v0.1.0)
 
-面向 Android 12–17（实机验证：Nothing Phone A024 / Android 16 / SDK 36 / LSPosed v2.2.0 API 102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结、独立代理应用、进程监控、隐私防护与情景自动化框架（无订阅限制，R8 压缩后约 ~2.97 MB）。
+面向 Android 12–17（实机验证：Android 16 / SDK 36 / LSPosed API 101/102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、灭霸式国内 IM 推送代收、一键优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
 
-## 纯 LSP 零 Root 架构（v4.0.x）
-- **零 Root、零 `su` 子进程、极速响应**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，无需给 Noctis 授予 KernelSU/Magisk Root 权限。
-- **`system_server` 系统级 Binder IPC 通道**：`SystemServerIpc` 在 `system_server` 内挂载严格鉴权（`Binder.getCallingUid()` 仅放行 `io.github.noctis` 与系统自身）的零 Root 通道，全部 29 项功能、进程管理、精确内存 `PSS/Swap/RSS`、实时 CPU %、单进程/单服务停止、一键加速、智能冻结抽屉、桌面微件、下拉磁贴、AppOps/组件管理、经典双开与旧配置迁移均走原生内存/Binder IPC（毫秒级耗时，无 shell 启动开销）。
-- **优雅降级**：若刚安装尚未重启，自动回退至可选 Root 通道，重启后无缝切入纯 LSP 零 Root 模式（检测到纯 LSP IPC 激活后不再触发任何 `su` 探测）。
+## 核心亮点（v0.1.0）
+- **纯 LSP 零 Root 架构**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，通过 `system_server` Binder IPC（严格校验调用方 UID）零 Root 接管全部能力；未重启前自动优雅降级至可选 Root 回退。
+- **全量统一 Material 3 简洁界面**：贴边底栏（无遮挡）、概览/冻结/进程/工具四大分区职责清晰，全量 20+ 子页面统一卡片、搜索栏、分段切换与单手 `ModalBottomSheet` 策略面板，勾选不跳动、连续多选零丢失。
+- **默认挂起模式（SUSPEND 暗色图标）+ 点开秒醒**：冻结保留桌面图标并变暗、同步强停后台进程；拦截 `LauncherApps` 与系统暂停弹窗，点击暗色图标无缝解挂拉起。
+- **冻结分组与依赖自动解冻**：支持冻结分组（一键冻/解整组与联动唤醒）及依赖绑定，一键自动识别 `ReVanced / Vanced → microG / GmsCore`，打开主应用自动先解冻依赖且主应用活跃/播音时不误冻依赖。
+- **灭霸式国内 IM 推送代收（Push Delegate）**：在 `AMS.broadcastIntentLocked` 提前截获 FCM / MiPush / HMS / OPPO / vivo / Flyme 推送，默认免唤醒解析载荷并由 Noctis 代发原生聚合通知（点击秒醒跳转、打开自动清除），可选 FCMFix 强推唤醒与语音/视频来电自动唤醒。
+- **一键优化模板 & AI 可编辑配置**：内置 6 套自动匹配本机已装应用的优化方案，支持一键导出「已装应用清单 + `noctis_template_v1` 规范」交由任意 AI 定制，并支持粘贴 JSON（自动剥离 Markdown 代码块）与 `.json` 文件导入导出。
 
-## 核心功能一览（桌面微件 + 下拉磁贴 + 实时仪表盘 + 4 大分组 29 项功能）
+## 其它核心功能一览
 
-### 旗舰级 UI 与微动效（v4.0.3）
-- **Obsidian & Frost 视觉与单屏驾驶舱**：Edge-to-Edge 全面屏沉浸适配，首页收敛为一屏稳态驾驶舱（内置发光 240° 内存圆弧仪表盘、平滑滚动 CPU/内存读数、Material 3 下拉刷新与错峰轻浮入场）。
-- **液态滑块真悬浮底栏**：`总览 / 冻结 / 进程 / 工具` 四栏弹簧滑动胶囊 + 底部微渐变遮罩 + 方向感知 Tab 转场，工具箱内置 29 项功能中文关键词实时检索；高频配置与代理管理统一采用单手友好的 `ModalBottomSheet`。
-
-### 独立代理应用 & 完整智能唤醒（v4.0.3）
+### 独立代理应用 & 完整智能唤醒
 - **独立桌面代理应用（`io.github.noctis.proxy.*`）**：无需 Root，直接通过纯 Kotlin APK v2 签名器与 `system_server` `PackageInstaller` IPC 静默生成并安装轻量代理应用（约 4.8 KB，默认命名如「微信代理 / 微信代理(双开)」，支持自定义名称、雪花微标与原位改名更新），冻结本体后桌面、抽屉与 Tasker 均可直接秒醒拉起。
 - **全链路智能唤醒**：在 `ActivityStarter.resolveActivity`、`LauncherApps.startShortcut`、`ComputerEngine.queryIntentActivitiesInternal`（预检支付/登录 Scheme、系统分享面板，同时严格屏蔽桌面查询防止冻结图标回显）与前台调用方 `ActiveServices.startServiceLocked / bindServiceLocked` 四重联动，跨应用跳转、支付、分享均能按需瞬时解冻目标应用。
 

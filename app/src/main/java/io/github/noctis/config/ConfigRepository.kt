@@ -12,6 +12,11 @@ class ConfigRepository(context: Context) {
     private val localPrefs = appContext
         .getSharedPreferences(ConfigCodec.PREF_GROUP, Context.MODE_PRIVATE)
 
+    fun saveLocalImmediate(config: NoctisConfig) {
+        val json = ConfigCodec.encodeConfig(config)
+        localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json).apply()
+    }
+
     fun load(rootFallback: Boolean = false): NoctisConfig {
         val ipcCfg = SystemRpcClient.getConfig(appContext)
         val remoteJson = XposedBridgeClient.readRemoteConfig()
@@ -19,13 +24,13 @@ class ConfigRepository(context: Context) {
         val remoteCfg = if (!remoteJson.isNullOrBlank()) ConfigCodec.decodeConfig(remoteJson) else null
         val localCfg = if (!localJson.isNullOrBlank()) ConfigCodec.decodeConfig(localJson) else null
 
-        val best = listOfNotNull(ipcCfg, remoteCfg, localCfg).maxByOrNull { it.updatedAtMs }
+        // Prefer localCfg -> remoteCfg -> ipcCfg on timestamp tie:
+        // If APK was updated before a reboot, old system_server may strip newly-added fields while keeping updatedAtMs.
+        val best = listOfNotNull(localCfg, remoteCfg, ipcCfg).maxByOrNull { it.updatedAtMs }
         if (best != null) {
-            // Keep localPrefs hydrated from system_server IPC if newer
             if (ipcCfg != null && (localCfg == null || ipcCfg.updatedAtMs > localCfg.updatedAtMs)) {
                 localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, ConfigCodec.encodeConfig(ipcCfg)).apply()
             } else if (ipcCfg != null && best.updatedAtMs > ipcCfg.updatedAtMs) {
-                // Hydrate system_server IPC with newer local/remote config saved before reboot
                 SystemRpcClient.saveConfig(appContext, ConfigCodec.encodeConfig(best))
             }
             return best
@@ -43,7 +48,7 @@ class ConfigRepository(context: Context) {
     }
 
     fun save(config: NoctisConfig, mirrorToSystemViaRoot: Boolean): SaveResult {
-        val stamped = config.copy(updatedAtMs = System.currentTimeMillis())
+        val stamped = if (config.updatedAtMs > 0L) config else config.copy(updatedAtMs = System.currentTimeMillis())
         val json = ConfigCodec.encodeConfig(stamped)
         localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json).apply()
         val syncedIpc = SystemRpcClient.saveConfig(appContext, json)

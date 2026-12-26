@@ -258,6 +258,7 @@ class RuntimeStatusWriter(
         const val EVENT_SHORTCUT = "SHORTCUT"
         const val EVENT_PROFILE = "PROFILE"
         const val EVENT_STANDBY = "STANDBY"
+        const val EVENT_IM_RELAY = "IM_RELAY"
         const val EVENT_SYSTEM = "SYSTEM"
     }
 }

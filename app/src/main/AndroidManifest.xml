@@ -7,6 +7,7 @@
         tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
@@ -121,6 +122,16 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_quick_control_info" />
         </receiver>
+        <receiver
+            android:name=".service.ImPushDelegateReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="io.github.noctis.ACTION_DELEGATE_PUSH" />
+                <action android:name="io.github.noctis.ACTION_CLEAR_DELEGATE_PUSH" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="io.github.noctis.fileprovider"

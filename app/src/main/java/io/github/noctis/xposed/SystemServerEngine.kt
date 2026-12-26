@@ -11,6 +11,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.util.Log
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.FreezeMethod
@@ -57,6 +58,7 @@ class SystemServerEngine(
 
     private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
     private val reentrantResolveGuard = ThreadLocal.withInitial { false }
+    private val pushDelegateGuard = ThreadLocal.withInitial { false }
 
     /** Maps "userId:pkg" -> unlock expiry ms for AppLock */
     private val appLockUnlockedUntil = ConcurrentHashMap<String, Long>()
@@ -129,8 +131,9 @@ class SystemServerEngine(
             statusWriter.recordEvent(
                 RuntimeStatusWriter.EVENT_SYSTEM,
                 "config",
-                "Updated ($source): freeze=${newCfg.smartFreezePkgs.size}, bg=${newCfg.bgRestrictPkgs.size}"
+                "Updated ($source): freeze=${newCfg.smartFreezePkgs.size}, bg=${newCfg.bgRestrictPkgs.size}, im=${newCfg.imRelayPkgs.size}"
             )
+            rescheduleImRelayPulse()
         },
         amsProvider = { amsInstance },
         atmsProvider = { atmsInstance },
@@ -138,6 +141,7 @@ class SystemServerEngine(
         mediaFocusProvider = { mediaFocusControl },
         onUnlockToken = ::applyUnlockToken,
         onLaunchAllowToken = ::applyLaunchAllowToken,
+        onTriggerImRelayPulse = ::triggerImRelayPulseNow,
         registerHook = ::registerHook
     )
 
@@ -163,6 +167,8 @@ class SystemServerEngine(
     private val screenOffFreezeRunnable = Runnable { performScreenOffFreeze() }
     private val screenOffCleanRunnable = Runnable { performScreenOffBgClean() }
     private val screenOffStandbyRunnable = Runnable { performScreenOffStandby() }
+    private val imRelayPulseRunnable = Runnable { performScheduledImRelayPulse() }
+    private val imRelayRefreezeTasks = ConcurrentHashMap<String, Runnable>()
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         when (key) {
@@ -270,6 +276,7 @@ class SystemServerEngine(
                     "config",
                     "Reloaded ($reason): freeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size}, standby=${config.smartStandbyPkgs.size}"
                 )
+                rescheduleImRelayPulse()
             }
         }.onFailure {
             xposed.log(Log.WARN, TAG, "Failed to reload RemotePreferences", it)
@@ -311,6 +318,7 @@ class SystemServerEngine(
         hookLauncherAppsStartShortcut()
         hookAtmsRemoveTask()
         hookMediaFocusControl()
+        hookAmsBroadcastPushDelegate()
         hookIntentFirewallBroadcastOnly()
         hookActiveServicesStartAndBind()
         hookContentProviderStartBlocker()
@@ -396,6 +404,7 @@ class SystemServerEngine(
             xposed.log(Log.WARN, TAG, "onSystemReady: systemContext is null; BroadcastReceiver not registered")
         }
         handler.post { statusWriter.flushNow() }
+        rescheduleImRelayPulse()
     }
 
     /**
@@ -463,6 +472,10 @@ class SystemServerEngine(
         if (cfg.profileEnabled) {
             profileExecutor.dispatch(ProfileTrigger.APP_STOPPED, prev.packageName, prev.userId)
         }
+        // 4. IM Push Delegate: auto-clear delegated notification when user opens the IM app
+        if (cfg.imRelayEnabled && current in cfg.imRelayPkgs) {
+            dispatchClearDelegatedPush(current)
+        }
     }
 
     private fun hookActivityStarterResolve() {
@@ -482,6 +495,28 @@ class SystemServerEngine(
                     val intent = bridge.readField(req, "intent") as? Intent ?: return@registerHook chain.proceed()
                     val rawUserId = (bridge.readField(req, "userId") as? Int) ?: 0
                     val userId = if (rawUserId < 0) 0 else rawUserId
+
+                    // 0. 挂起模式 (SUSPEND) 无缝唤醒：拦截系统 "应用已暂停" 弹窗，直接解挂并启动目标应用
+                    val compNameStr = intent.component?.className.orEmpty()
+                    if (cfg.enableOnLaunchEnabled &&
+                        (compNameStr.contains("SuspendedAppActivity") || intent.action == "android.intent.action.SHOW_SUSPENDED_APP_DETAILS")
+                    ) {
+                        val suspendedPkg = intent.getStringExtra("com.android.internal.app.extra.PACKAGE_NAME")
+                            ?: intent.getStringExtra(Intent.EXTRA_PACKAGE_NAME)
+                        if (!suspendedPkg.isNullOrBlank()) {
+                            val suspendedTarget = UserPkg(userId, suspendedPkg)
+                            if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, suspendedTarget)) {
+                                unfreezeIfNeeded(suspendedTarget, "suspend_tap_wake")
+                                val launchIntent = systemContext?.packageManager?.getLaunchIntentForPackage(suspendedPkg)
+                                if (launchIntent?.component != null) {
+                                    intent.component = launchIntent.component
+                                    intent.action = Intent.ACTION_MAIN
+                                    intent.addCategory(Intent.CATEGORY_LAUNCHER)
+                                    intent.setPackage(suspendedPkg)
+                                }
+                            }
+                        }
+                    }
 
                     // 1. 移花接木
                     val comp = intent.component
@@ -758,12 +793,8 @@ class SystemServerEngine(
         val hookName = "LauncherApps.startShortcut"
         runCatching {
             val clazz = Class.forName("com.android.server.pm.LauncherAppsService\$LauncherAppsImpl", false, classLoader)
-            val methods = clazz.declaredMethods.filter { it.name == "startShortcut" }
-            if (methods.isEmpty()) {
-                statusWriter.recordHook(hookName, "NOT_FOUND")
-                return
-            }
-            methods.forEach { method ->
+            var hooked = 0
+            clazz.declaredMethods.filter { it.name == "startShortcut" }.forEach { method ->
                 registerHook(method) { chain ->
                     val cfg = config
                     if (cfg.enableOnLaunchEnabled && chain.args.size >= 7) {
@@ -778,8 +809,33 @@ class SystemServerEngine(
                     }
                     chain.proceed()
                 }
+                hooked++
             }
-            statusWriter.recordHook(hookName, "OK(${methods.size})")
+            // Seamless SUSPEND desktop icon tap: unsuspend + wake dependencies BEFORE LauncherApps checks suspended state
+            clazz.declaredMethods.filter { it.name == "startActivityAsUser" || it.name == "startMainActivity" }.forEach { method ->
+                registerHook(method) { chain ->
+                    val cfg = config
+                    if (cfg.enableOnLaunchEnabled) {
+                        val comp = chain.args.firstOrNull { it is ComponentName } as? ComponentName
+                        val pkg = comp?.packageName
+                        val userHandle = chain.args.firstOrNull { it is android.os.UserHandle } as? android.os.UserHandle
+                        val userId = if (userHandle != null) {
+                            runCatching {
+                                userHandle.javaClass.getMethod("getIdentifier").invoke(userHandle) as? Int
+                            }.getOrNull()?.takeIf { it >= 0 } ?: 0
+                        } else 0
+                        if (!pkg.isNullOrBlank()) {
+                            val target = UserPkg(userId, pkg)
+                            if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                                unfreezeIfNeeded(target, "launcher_icon_tap")
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+                hooked++
+            }
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
@@ -878,6 +934,157 @@ class SystemServerEngine(
     }
 
     /**
+     * Thanox-style Push Delegate (灭霸式 FCM / 厂商推送免唤醒代收):
+     * Hooks AMS.broadcastIntentLocked BEFORE Android filters out force-stopped/frozen/suspended apps!
+     * - Zero-wake mode (default): parses FCM/MiPush/HMS payload extras, forwards to Noctis ImPushDelegateReceiver
+     *   to post a native notification, and consumes the broadcast so WeChat/QQ never wakes up in background.
+     * - FCMFix wake mode (or incoming voice/video call): unfreezes target + injects FLAG_INCLUDE_STOPPED_PACKAGES.
+     */
+    private fun hookAmsBroadcastPushDelegate() {
+        val hookName = "AMS.pushDelegate"
+        runCatching {
+            val amsClass = Class.forName("com.android.server.am.ActivityManagerService", false, classLoader)
+            val methods = amsClass.declaredMethods.filter { m ->
+                m.name == "broadcastIntentLocked" && m.parameterTypes.any { it == Intent::class.java }
+            }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                val intentIdx = method.parameterTypes.indexOfFirst { it == Intent::class.java }
+                val userIdx = method.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
+                registerHook(method) { chain ->
+                    if (pushDelegateGuard.get() == true) return@registerHook chain.proceed()
+                    val cfg = config
+                    if (!cfg.imRelayEnabled || cfg.imRelayPkgs.isEmpty()) return@registerHook chain.proceed()
+                    val intent = chain.args.getOrNull(intentIdx) as? Intent ?: return@registerHook chain.proceed()
+                    val action = intent.action ?: return@registerHook chain.proceed()
+                    if (!PolicyEngine.isPushDelegateBroadcastAction(action)) return@registerHook chain.proceed()
+
+                    val targetPkg = intent.`package` ?: intent.component?.packageName ?: return@registerHook chain.proceed()
+                    if (targetPkg == PolicyEngine.SELF_PACKAGE) return@registerHook chain.proceed()
+                    val rawUserId = (chain.args.getOrNull(userIdx) as? Int) ?: 0
+                    val target = if (rawUserId >= 0) {
+                        UserPkg(rawUserId, targetPkg).takeIf { it in cfg.imRelayPkgs }
+                    } else {
+                        cfg.imRelayPkgs.firstOrNull { it.packageName == targetPkg }
+                    } ?: return@registerHook chain.proceed()
+
+                    // Skip delegation if target IM app is already running/foreground (zero duplicate notifications)
+                    if (cfg.imRelaySkipIfRunning && isTargetAppRunning(target)) {
+                        return@registerHook chain.proceed()
+                    }
+
+                    val extrasMap = extractIntentExtrasSafely(intent)
+                    val parsed = PolicyEngine.parsePushPayload(targetPkg, extrasMap)
+                    val shouldWakeApp = cfg.imRelayWakeAppOnPush || (cfg.imRelayWakeOnCall && parsed.isCallSignal)
+
+                    if (!shouldWakeApp) {
+                        // Zero-wake Thanox delegation: post native notification via Noctis, do NOT wake frozen IM app!
+                        if (cfg.imRelayKeepNotification || cfg.notificationRecorderEnabled) {
+                            statusWriter.recordNotification(targetPkg, target.userId, parsed.title, parsed.content)
+                        }
+                        statusWriter.recordEvent(
+                            RuntimeStatusWriter.EVENT_IM_RELAY,
+                            target.toKey(),
+                            "delegate:${parsed.title.take(24)} (${action.substringAfterLast('.')})"
+                        )
+                        dispatchDelegatedPush(target, parsed, cfg.imRelayShowContent)
+                        return@registerHook 0 // ActivityManager.BROADCAST_SUCCESS
+                    } else {
+                        // FCMFix wake mode (or voice/video call): unfreeze target + force include stopped packages
+                        unfreezeIfNeeded(target, if (parsed.isCallSignal) "im_call_wake" else "im_fcm_wake")
+                        intent.flags = (intent.flags or Intent.FLAG_INCLUDE_STOPPED_PACKAGES) and
+                            Intent.FLAG_EXCLUDE_STOPPED_PACKAGES.inv()
+                        statusWriter.recordEvent(
+                            RuntimeStatusWriter.EVENT_IM_RELAY,
+                            target.toKey(),
+                            if (parsed.isCallSignal) "call_wake:${parsed.content.take(24)}" else "fcm_wake:${action.substringAfterLast('.')}"
+                        )
+                        return@registerHook chain.proceed()
+                    }
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun isTargetAppRunning(target: UserPkg): Boolean {
+        if (lastResumedPkg == target) return true
+        val ams = amsInstance ?: return false
+        for (proc in bridge.getRunningAppProcesses(ams)) {
+            val uid = proc.uid / 100000
+            if (uid != target.userId) continue
+            if (proc.processName?.substringBefore(':') == target.packageName) return true
+            if (proc.pkgList?.any { it == target.packageName } == true) return true
+        }
+        return false
+    }
+
+    private fun extractIntentExtrasSafely(intent: Intent): Map<String, String> {
+        val out = linkedMapOf<String, String>()
+        runCatching {
+            val bundle = intent.extras ?: return out
+            for (key in bundle.keySet()) {
+                val value = runCatching {
+                    @Suppress("DEPRECATION")
+                    bundle.get(key)?.toString()
+                }.getOrNull()
+                if (!value.isNullOrBlank()) {
+                    out[key] = value.take(240)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun dispatchDelegatedPush(target: UserPkg, parsed: PolicyEngine.ParsedPushMessage, showContent: Boolean) {
+        val handler = workerHandler ?: return
+        handler.post {
+            val ctx = systemContext ?: return@post
+            val relayIntent = Intent("io.github.noctis.ACTION_DELEGATE_PUSH").apply {
+                component = ComponentName(PolicyEngine.SELF_PACKAGE, "io.github.noctis.service.ImPushDelegateReceiver")
+                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND)
+                putExtra("target_pkg", target.packageName)
+                putExtra("user_id", target.userId)
+                putExtra("title", parsed.title)
+                putExtra("content", parsed.content)
+                putExtra("show_content", showContent)
+                putExtra("badge_count", parsed.badgeCount)
+            }
+            pushDelegateGuard.set(true)
+            try {
+                runCatching { ctx.sendBroadcast(relayIntent) }
+            } finally {
+                pushDelegateGuard.set(false)
+            }
+        }
+    }
+
+    private fun dispatchClearDelegatedPush(target: UserPkg) {
+        val handler = workerHandler ?: return
+        handler.post {
+            val ctx = systemContext ?: return@post
+            val clearIntent = Intent("io.github.noctis.ACTION_CLEAR_DELEGATE_PUSH").apply {
+                component = ComponentName(PolicyEngine.SELF_PACKAGE, "io.github.noctis.service.ImPushDelegateReceiver")
+                addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+                putExtra("target_pkg", target.packageName)
+                putExtra("user_id", target.userId)
+            }
+            pushDelegateGuard.set(true)
+            try {
+                runCatching { ctx.sendBroadcast(clearIntent) }
+            } finally {
+                pushDelegateGuard.set(false)
+            }
+        }
+    }
+
+    /**
      * Only intercept checkBroadcast in IntentFirewall (NOT checkService,
      * which throws SecurityException on bindService). Services are safely handled by ActiveServices hooks.
      */
@@ -892,7 +1099,9 @@ class SystemServerEngine(
             }
             registerHook(m) { chain ->
                 val cfg = config
-                if (!cfg.startBlockerEnabled || cfg.startBlockPkgs.isEmpty()) return@registerHook chain.proceed()
+                val needStartBlock = cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()
+                val needImWake = cfg.imRelayEnabled && cfg.imRelayPushWakeEnabled && cfg.imRelayPkgs.isNotEmpty()
+                if (!needStartBlock && !needImWake) return@registerHook chain.proceed()
                 val args = chain.args
                 if (args.size >= 5) {
                     val intent = args[0] as? Intent
@@ -903,9 +1112,14 @@ class SystemServerEngine(
                         val pkgs = bridge.getPackagesForUid(receivingUid)
                         val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
                         val action = intent?.action
+                        val compName = intent?.component?.className
                         for (pkg in pkgs) {
                             val target = UserPkg(userId, pkg)
-                            if (PolicyEngine.shouldBlockBackgroundStart(cfg, target, callerUid, receivingUid, fg, action, isService = false)) {
+                            if (needImWake && PolicyEngine.shouldWakeForImRelayPush(cfg, target, action, compName)) {
+                                wakeImRelayTarget(target, "im_broadcast:${action?.substringAfterLast('.') ?: "push"}")
+                                continue
+                            }
+                            if (needStartBlock && PolicyEngine.shouldBlockBackgroundStart(cfg, target, callerUid, receivingUid, fg, action, compName, isService = false)) {
                                 statusWriter.recordStartBlocked(pkg, userId, "uid=$callerUid", "broadcast", action ?: "null")
                                 return@registerHook false
                             }
@@ -944,9 +1158,16 @@ class SystemServerEngine(
                     val userId = (chain.args.getOrNull(8) as? Int)?.let { if (it < 0) 0 else it } ?: 0
                     val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
 
+                    // IM Relay Push Wake: if a push service/channel targets a frozen IM app, temporarily wake it
+                    val target = UserPkg(userId, targetPkg)
+                    if (cfg.imRelayEnabled && cfg.imRelayPushWakeEnabled &&
+                        PolicyEngine.shouldWakeForImRelayPush(cfg, target, intent.action, intent.component?.className)
+                    ) {
+                        wakeImRelayTarget(target, "im_service:${intent.component?.shortClassName ?: (intent.action ?: "push")}")
+                    }
+
                     // Smart Wake: ONLY if the currently visible foreground app explicitly calls a frozen enableOnLaunch service
                     if (cfg.enableOnLaunchEnabled && targetPkg != callingPkg && fg != null && fg.packageName == callingPkg) {
-                        val target = UserPkg(userId, targetPkg)
                         if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
                             unfreezeIfNeeded(target, "fg_service_start:$callingPkg")
                         }
@@ -1148,9 +1369,7 @@ class SystemServerEngine(
                 bridge.setPackageSuspended(target.packageName, true, target.userId)
         }
         if (changed) {
-            if (method == FreezeMethod.DISABLE) {
-                amsInstance?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
-            }
+            amsInstance?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
             statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
             if (config.smartFreezeShowTips) {
                 bridge.showSystemToast(systemContext, "已冻结 ${target.packageName}")
@@ -1213,6 +1432,14 @@ class SystemServerEngine(
     }
 
     private fun unfreezeIfNeeded(target: UserPkg, reason: String): Boolean {
+        val deps = PolicyEngine.dependenciesToUnfreezeWith(config, target)
+        for (dep in deps) {
+            unfreezeSingleDirect(dep, "dep_of:${target.packageName}")
+        }
+        return unfreezeSingleDirect(target, reason)
+    }
+
+    private fun unfreezeSingleDirect(target: UserPkg, reason: String): Boolean {
         var unfrozen = false
         if (bridge.isPackageDisabled(target.packageName, target.userId)) {
             if (bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, target.userId)) {
@@ -1231,6 +1458,78 @@ class SystemServerEngine(
             }
         }
         return unfrozen
+    }
+
+    // --- Domestic IM Local Smart Push Relay ---
+    private fun rescheduleImRelayPulse() {
+        val handler = workerHandler ?: return
+        handler.removeCallbacks(imRelayPulseRunnable)
+        val cfg = config
+        if (cfg.imRelayEnabled && cfg.imRelayPulseEnabled && cfg.imRelayPkgs.isNotEmpty()) {
+            val intervalMs = cfg.imRelayPulseIntervalMinutes.coerceIn(5, 180) * 60_000L
+            handler.postDelayed(imRelayPulseRunnable, intervalMs)
+        }
+    }
+
+    private fun performScheduledImRelayPulse() {
+        val cfg = config
+        if (!cfg.imRelayEnabled || !cfg.imRelayPulseEnabled || cfg.imRelayPkgs.isEmpty()) return
+        val interactive = runCatching {
+            systemContext?.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        }.getOrDefault(true)
+        if (interactive || cfg.imRelayPulseOnScreenOff) {
+            triggerImRelayPulseNow()
+        }
+        rescheduleImRelayPulse()
+    }
+
+    private fun triggerImRelayPulseNow(): Int {
+        val cfg = config
+        if (cfg.imRelayPkgs.isEmpty()) return 0
+        val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+        var woken = 0
+        for (target in cfg.imRelayPkgs) {
+            if (PolicyEngine.isProtectedCorePackage(target.packageName)) continue
+            if (fg == target) continue
+            val isFrozen = bridge.isPackageDisabled(target.packageName, target.userId) ||
+                bridge.isPackageSuspended(target.packageName, target.userId)
+            if (isFrozen) {
+                if (wakeImRelayTarget(target, "im_pulse")) woken++
+            }
+        }
+        if (woken > 0) {
+            statusWriter.recordEvent(RuntimeStatusWriter.EVENT_IM_RELAY, "pulse", "woken $woken IM apps for ${cfg.imRelayWakeWindowSeconds}s")
+        }
+        return woken
+    }
+
+    private fun wakeImRelayTarget(target: UserPkg, reason: String): Boolean {
+        val cfg = config
+        val wasFrozen = bridge.isPackageDisabled(target.packageName, target.userId) ||
+            bridge.isPackageSuspended(target.packageName, target.userId)
+        if (!wasFrozen) return false
+        val unfrozen = unfreezeIfNeeded(target, reason)
+        if (!unfrozen) return false
+
+        val handler = workerHandler ?: return true
+        val key = target.toKey()
+        imRelayRefreezeTasks.remove(key)?.let { handler.removeCallbacks(it) }
+        val refreezeDelayMs = cfg.imRelayWakeWindowSeconds.coerceIn(10, 120) * 1000L
+        val task = Runnable {
+            imRelayRefreezeTasks.remove(key)
+            val curCfg = config
+            val fgNow = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
+            if (fgNow == target) return@Runnable
+            if (target in curCfg.residentPkgs) return@Runnable
+            val audio = bridge.getActiveAudioFocusPackages(mediaFocusControl)
+            if (curCfg.smartFreezeSkipAudio && target in audio) return@Runnable
+            if (target in curCfg.smartFreezePkgs || target in curCfg.imRelayPkgs) {
+                freezeSingleInternal(target, curCfg.freezeMethod, "im_relay_sleep")
+            }
+        }
+        imRelayRefreezeTasks[key] = task
+        handler.postDelayed(task, refreezeDelayMs)
+        return true
     }
 
     private fun refreshConfigIfSystemFileNewer() {

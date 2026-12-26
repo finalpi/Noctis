@@ -77,6 +77,7 @@ object NoctisRpcProtocol {
     const val CMD_SCAN_LEGACY_CONFIG = "scan_legacy_config"
     const val CMD_INSTALL_PROXY_APK = "install_proxy_apk"
     const val CMD_UNINSTALL_PROXY_APK = "uninstall_proxy_apk"
+    const val CMD_IM_RELAY_PULSE_NOW = "im_relay_pulse_now"
 
     data class ExtractedCall(val cmd: String, val extrasIndex: Int)
 

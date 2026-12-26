@@ -1,0 +1,651 @@
+package io.github.noctis.model
+
+import io.github.noctis.config.ConfigCodec
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Curated one-click optimization presets and AI-friendly declarative JSON template codec.
+ * Supports:
+ * 1. Built-in curated presets matched dynamically against actually installed packages
+ * 2. Human / AI editable `noctis_template_v1` JSON (with automatic markdown fence stripping + merge/replace)
+ * 3. Full NoctisConfig JSON backup/restore interoperability
+ */
+data class OptimizationPreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val tags: List<String>,
+    val buildTemplate: (installed: Collection<UserPkg>) -> OptimizationTemplate
+)
+
+data class OptimizationTemplate(
+    val name: String = "自定义优化方案",
+    val mode: String = "merge", // "merge" or "replace"
+    val freezeMethod: FreezeMethod? = null,
+    val smartFreezeScreenOffEnabled: Boolean? = null,
+    val smartFreezeDelaySeconds: Int? = null,
+    val bgRestrictScreenOffEnabled: Boolean? = null,
+    val startBlockerEnabled: Boolean? = null,
+    val cleanOnTaskRemovedEnabled: Boolean? = null,
+    val smartStandbyEnabled: Boolean? = null,
+    val sensorOffEnabled: Boolean? = null,
+    val launchOtherAppEnabled: Boolean? = null,
+    val taskBlurEnabled: Boolean? = null,
+    val opsReminderEnabled: Boolean? = null,
+    val imRelayEnabled: Boolean? = null,
+    val imRelayWakeAppOnPush: Boolean? = null,
+    val imRelayShowContent: Boolean? = null,
+    val imRelaySkipIfRunning: Boolean? = null,
+    val imRelayWakeOnCall: Boolean? = null,
+    val smartFreeze: Set<UserPkg> = emptySet(),
+    val bgRestrict: Set<UserPkg> = emptySet(),
+    val startBlock: Set<UserPkg> = emptySet(),
+    val taskClean: Set<UserPkg> = emptySet(),
+    val smartStandby: Set<UserPkg> = emptySet(),
+    val resident: Set<UserPkg> = emptySet(),
+    val sensorOffOnStart: Set<UserPkg> = emptySet(),
+    val sensorOffAlways: Set<UserPkg> = emptySet(),
+    val launchOtherAsk: Set<UserPkg> = emptySet(),
+    val launchOtherBlock: Set<UserPkg> = emptySet(),
+    val taskBlur: Set<UserPkg> = emptySet(),
+    val appLock: Set<UserPkg> = emptySet(),
+    val imRelay: Set<UserPkg> = emptySet(),
+    val dependencies: Map<UserPkg, Set<UserPkg>> = emptyMap(),
+    val freezeGroups: List<FreezeGroup> = emptyList()
+) {
+    val totalRuleEntries: Int
+        get() = smartFreeze.size + bgRestrict.size + startBlock.size + taskClean.size +
+            smartStandby.size + resident.size + sensorOffOnStart.size + sensorOffAlways.size +
+            launchOtherAsk.size + launchOtherBlock.size + taskBlur.size + appLock.size +
+            imRelay.size + dependencies.size + freezeGroups.size
+
+    fun allReferencedPackages(): Set<UserPkg> = linkedSetOf<UserPkg>().apply {
+        addAll(smartFreeze)
+        addAll(bgRestrict)
+        addAll(startBlock)
+        addAll(taskClean)
+        addAll(smartStandby)
+        addAll(resident)
+        addAll(sensorOffOnStart)
+        addAll(sensorOffAlways)
+        addAll(launchOtherAsk)
+        addAll(launchOtherBlock)
+        addAll(taskBlur)
+        addAll(appLock)
+        addAll(imRelay)
+        addAll(dependencies.keys)
+        dependencies.values.forEach { addAll(it) }
+        freezeGroups.forEach { addAll(it.packages) }
+    }
+}
+
+sealed class ParsedImportPlan {
+    data class FromTemplate(val template: OptimizationTemplate) : ParsedImportPlan()
+    data class FromFullConfig(val config: NoctisConfig) : ParsedImportPlan()
+}
+
+object OptimizationPresets {
+
+    private val CN_SHOPPING_LIFESTYLE = setOf(
+        "com.taobao.taobao",
+        "com.tmall.wireless",
+        "com.taobao.idlefish",
+        "com.jingdong.app.mall",
+        "com.xunmeng.pinduoduo",
+        "com.sankuai.meituan",
+        "me.ele",
+        "com.dianping.v1",
+        "com.shizhuang.duapp",
+        "com.achievo.vipshop",
+        "com.suning.mobile.ebuy",
+        "ctrip.android.view",
+        "com.Qunar",
+        "com.taobao.trip",
+        "com.sdu.didi.psnger",
+        "com.didapinche.booking",
+        "com.autonavi.minimap",
+        "com.baidu.BaiduMap",
+        "com.baidu.searchbox",
+        "com.baidu.netdisk",
+        "com.cainiao.wireless",
+        "com.sf.activity"
+    )
+
+    private val CN_MEDIA_CONTENT = setOf(
+        "com.ss.android.ugc.aweme",
+        "com.ss.android.ugc.aweme.lite",
+        "com.smile.gifmaker",
+        "com.kuaishou.nebula",
+        "com.xingin.xhs",
+        "com.zhihu.android",
+        "com.sina.weibo",
+        "com.weico.international",
+        "tv.danmaku.bili",
+        "com.bilibili.app.in",
+        "com.qiyi.video",
+        "com.youku.phone",
+        "com.tencent.qqlive",
+        "com.hunantv.imgo.activity",
+        "com.netease.cloudmusic",
+        "com.tencent.qqmusic",
+        "com.kugou.android",
+        "com.ximalaya.ting.android",
+        "com.ss.android.article.news",
+        "com.dragon.read",
+        "com.qidian.QDReader",
+        "com.coolapk.market",
+        "com.douban.frodo",
+        "com.hupu.games"
+    )
+
+    private val CN_FINANCE_PRIVACY = setOf(
+        "com.eg.android.AlipayGphone",
+        "com.unionpay",
+        "cmb.pb",
+        "com.icbc",
+        "com.chinamworld.main",
+        "com.android.bankabc",
+        "com.chinamworld.bocmbci",
+        "com.bankcomm.Bankcomm",
+        "com.pingan.paces.ccms",
+        "com.tencent.mm",
+        "com.tencent.mobileqq",
+        "keepass2android.keepass2android",
+        "com.x8bit.bitwarden",
+        "com.kunzisoft.keepass.free"
+    )
+
+    private val SHAKE_AD_OFFENDERS: Set<String> =
+        CN_SHOPPING_LIFESTYLE + CN_MEDIA_CONTENT + setOf(
+            "com.eg.android.AlipayGphone",
+            "com.unionpay",
+            "com.tencent.news",
+            "com.netease.newsreader.activity",
+            "com.sina.news",
+            "com.moji.mjweather",
+            "com.umetrip.android.msky.app",
+            "com.MobileTicket"
+        )
+
+    private val HEAVY_SUSPEND_CANDIDATES: Set<String> =
+        CN_SHOPPING_LIFESTYLE + setOf(
+            "com.qiyi.video",
+            "com.youku.phone",
+            "com.tencent.qqlive",
+            "com.hunantv.imgo.activity",
+            "com.baidu.netdisk",
+            "com.ximalaya.ting.android",
+            "com.dragon.read",
+            "com.MobileTicket",
+            "com.umetrip.android.msky.app"
+        )
+
+    private val BLOAT_TAME_CANDIDATES: Set<String> =
+        CN_SHOPPING_LIFESTYLE + CN_MEDIA_CONTENT
+
+    fun allPresets(): List<OptimizationPreset> = listOf(
+        OptimizationPreset(
+            id = "cn_bloat_tame",
+            title = "国产全家桶综合治理（推荐）",
+            subtitle = "批量屏蔽摇一摇开屏广告、拦截后台自启链式唤醒、熄屏清理后台并拦截互跳广告",
+            tags = listOf("防摇一摇", "拦自启", "限后台", "防互跳"),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in BLOAT_TAME_CANDIDATES }.toSet()
+                val shoppingOnly = installed.filter { it.packageName in CN_SHOPPING_LIFESTYLE }.toSet()
+                OptimizationTemplate(
+                    name = "国产全家桶综合治理",
+                    mode = "merge",
+                    bgRestrictScreenOffEnabled = true,
+                    startBlockerEnabled = true,
+                    sensorOffEnabled = true,
+                    launchOtherAppEnabled = shoppingOnly.isNotEmpty(),
+                    bgRestrict = matched,
+                    startBlock = matched,
+                    sensorOffOnStart = matched,
+                    launchOtherAsk = shoppingOnly
+                )
+            }
+        ),
+        OptimizationPreset(
+            id = "anti_shake_ads",
+            title = "摇一摇开屏广告一键屏蔽",
+            subtitle = "为已装常见开屏广告应用开启「启动时关闭传感器」，不影响应用内正常功能",
+            tags = listOf("传感器", "零副作用"),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in SHAKE_AD_OFFENDERS }.toSet()
+                OptimizationTemplate(
+                    name = "摇一摇开屏广告一键屏蔽",
+                    mode = "merge",
+                    sensorOffEnabled = true,
+                    sensorOffOnStart = matched
+                )
+            }
+        ),
+        OptimizationPreset(
+            id = "heavy_apps_suspend",
+            title = "低频重度 App 挂起冻结",
+            subtitle = "将购物、出行、视频、网盘等低频毒瘤设为挂起（暗色图标），熄屏自动挂起、点开秒醒",
+            tags = listOf("挂起暗色图标", "熄屏即冻"),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in HEAVY_SUSPEND_CANDIDATES }.toSet()
+                OptimizationTemplate(
+                    name = "低频重度 App 挂起冻结",
+                    mode = "merge",
+                    freezeMethod = FreezeMethod.SUSPEND,
+                    smartFreezeScreenOffEnabled = true,
+                    smartFreeze = matched,
+                    bgRestrict = matched
+                )
+            }
+        ),
+        OptimizationPreset(
+            id = "domestic_im_delegate",
+            title = "国内 IM 极客省电 + 推送代收",
+            subtitle = "为微信/QQ/钉钉/飞书等开启灭霸式免唤醒推送代收，熄屏挂起省电、来电自动唤醒",
+            tags = listOf("灭霸代收", "免唤醒", "来电唤醒"),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in DomesticImPresets.IM_PACKAGES }.toSet()
+                OptimizationTemplate(
+                    name = "国内 IM 极客省电 + 推送代收",
+                    mode = "merge",
+                    freezeMethod = FreezeMethod.SUSPEND,
+                    smartFreezeScreenOffEnabled = true,
+                    imRelayEnabled = true,
+                    imRelayWakeAppOnPush = false,
+                    imRelayShowContent = true,
+                    imRelaySkipIfRunning = true,
+                    imRelayWakeOnCall = true,
+                    smartFreeze = matched,
+                    imRelay = matched
+                )
+            }
+        ),
+        OptimizationPreset(
+            id = "revanced_suite",
+            title = "ReVanced / Vanced 套件依赖联动",
+            subtitle = "自动识别 ReVanced 与 microG / GmsCore，建立依赖与分组，打开主应用自动解冻框架",
+            tags = listOf("自动依赖", "分组联动"),
+            buildTemplate = { installed ->
+                val deps = PolicyEngine.autoDetectFreezeDependencies(installed)
+                val allPkgs = linkedSetOf<UserPkg>().apply {
+                    addAll(deps.keys)
+                    deps.values.forEach { addAll(it) }
+                }
+                val groups = if (allPkgs.size >= 2) {
+                    listOf(FreezeGroup("fg_revanced_auto", "ReVanced 套件", allPkgs, autoUnfreezeTogether = true))
+                } else emptyList()
+                OptimizationTemplate(
+                    name = "ReVanced 套件依赖联动",
+                    mode = "merge",
+                    freezeMethod = FreezeMethod.SUSPEND,
+                    smartFreeze = allPkgs,
+                    dependencies = deps,
+                    freezeGroups = groups
+                )
+            }
+        ),
+        OptimizationPreset(
+            id = "privacy_hardening",
+            title = "金融与隐私加固方案",
+            subtitle = "为银行/支付/密码/聊天应用开启多任务卡片遮罩防窥，并开启相机/剪贴板敏感调用提醒",
+            tags = listOf("卡片防窥", "隐私提醒"),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in CN_FINANCE_PRIVACY }.toSet()
+                OptimizationTemplate(
+                    name = "金融与隐私加固方案",
+                    mode = "merge",
+                    taskBlurEnabled = true,
+                    opsReminderEnabled = true,
+                    taskBlur = matched
+                )
+            }
+        )
+    )
+
+    /**
+     * Applies an [OptimizationTemplate] onto [current], safely skipping core packages & resident whitelist.
+     */
+    fun applyTemplate(current: NoctisConfig, tpl: OptimizationTemplate): NoctisConfig {
+        val replace = tpl.mode.equals("replace", ignoreCase = true)
+        val resident = if (replace) tpl.resident else current.residentPkgs + tpl.resident
+
+        fun sanitize(set: Set<UserPkg>): Set<UserPkg> =
+            set.filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) || it in resident }.toSet()
+
+        val nextSmartFreeze = sanitize(if (replace) tpl.smartFreeze else current.smartFreezePkgs + tpl.smartFreeze)
+        val nextEnableOnLaunch = if (replace) {
+            nextSmartFreeze
+        } else {
+            current.enableOnLaunchPkgs + sanitize(tpl.smartFreeze)
+        }
+        val nextBgRestrict = sanitize(if (replace) tpl.bgRestrict else current.bgRestrictPkgs + tpl.bgRestrict)
+        val nextStartBlock = sanitize(if (replace) tpl.startBlock else current.startBlockPkgs + tpl.startBlock)
+        val nextTaskClean = sanitize(if (replace) tpl.taskClean else current.taskRemovalCleanPkgs + tpl.taskClean)
+        val nextStandby = sanitize(if (replace) tpl.smartStandby else current.smartStandbyPkgs + tpl.smartStandby)
+        val nextTaskBlur = if (replace) tpl.taskBlur else current.taskBlurPkgs + tpl.taskBlur
+        val nextAppLock = if (replace) tpl.appLock else current.appLockPkgs + tpl.appLock
+        val nextImRelay = if (replace) tpl.imRelay else current.imRelayPkgs + tpl.imRelay
+
+        val nextSensors = if (replace) linkedMapOf() else current.sensorOffModes.toMutableMap()
+        sanitize(tpl.sensorOffOnStart).forEach { nextSensors[it] = SensorOffMode.ON_START }
+        sanitize(tpl.sensorOffAlways).forEach { nextSensors[it] = SensorOffMode.ALWAYS }
+
+        val nextLaunchOther = if (replace) linkedMapOf() else current.launchOtherAppRules.toMutableMap()
+        sanitize(tpl.launchOtherAsk).forEach { up ->
+            val existingTargets = nextLaunchOther[up]?.allowedTargets.orEmpty()
+            nextLaunchOther[up] = LaunchOtherAppRule(LaunchOtherAppMode.ASK, existingTargets)
+        }
+        sanitize(tpl.launchOtherBlock).forEach { up ->
+            nextLaunchOther[up] = LaunchOtherAppRule(LaunchOtherAppMode.BLOCK_ALL, emptySet())
+        }
+
+        val nextDeps = if (replace) linkedMapOf() else current.freezeDependencies.toMutableMap()
+        tpl.dependencies.forEach { (main, deps) ->
+            val clean = deps.filterNot { it == main || PolicyEngine.isProtectedCorePackage(it.packageName) }.toSet()
+            if (clean.isNotEmpty()) {
+                nextDeps[main] = if (replace) clean else (nextDeps[main].orEmpty() + clean)
+            }
+        }
+
+        val nextGroups = if (replace) {
+            tpl.freezeGroups
+        } else {
+            val byName = current.freezeGroups.associateBy { it.name }.toMutableMap()
+            tpl.freezeGroups.forEach { incoming ->
+                val existing = byName[incoming.name]
+                byName[incoming.name] = if (existing != null) {
+                    existing.copy(
+                        packages = existing.packages + incoming.packages,
+                        autoUnfreezeTogether = incoming.autoUnfreezeTogether
+                    )
+                } else incoming
+            }
+            byName.values.toList()
+        }
+
+        return current.copy(
+            freezeMethod = tpl.freezeMethod ?: current.freezeMethod,
+            smartFreezeScreenOffEnabled = tpl.smartFreezeScreenOffEnabled ?: current.smartFreezeScreenOffEnabled,
+            smartFreezeDelaySeconds = tpl.smartFreezeDelaySeconds ?: current.smartFreezeDelaySeconds,
+            smartFreezePkgs = nextSmartFreeze,
+            enableOnLaunchPkgs = nextEnableOnLaunch,
+            freezeDependencies = nextDeps,
+            freezeGroups = nextGroups,
+            bgRestrictScreenOffEnabled = tpl.bgRestrictScreenOffEnabled ?: current.bgRestrictScreenOffEnabled,
+            bgRestrictPkgs = nextBgRestrict,
+            cleanOnTaskRemovedEnabled = tpl.cleanOnTaskRemovedEnabled ?: current.cleanOnTaskRemovedEnabled,
+            taskRemovalCleanPkgs = nextTaskClean,
+            startBlockerEnabled = tpl.startBlockerEnabled ?: current.startBlockerEnabled,
+            startBlockPkgs = nextStartBlock,
+            residentPkgs = resident,
+            smartStandbyEnabled = tpl.smartStandbyEnabled ?: current.smartStandbyEnabled,
+            smartStandbyPkgs = nextStandby,
+            sensorOffEnabled = tpl.sensorOffEnabled ?: current.sensorOffEnabled,
+            sensorOffModes = nextSensors,
+            launchOtherAppEnabled = tpl.launchOtherAppEnabled ?: current.launchOtherAppEnabled,
+            launchOtherAppRules = nextLaunchOther,
+            taskBlurEnabled = tpl.taskBlurEnabled ?: current.taskBlurEnabled,
+            taskBlurPkgs = nextTaskBlur,
+            appLockPkgs = nextAppLock,
+            opsReminderEnabled = tpl.opsReminderEnabled ?: current.opsReminderEnabled,
+            imRelayEnabled = tpl.imRelayEnabled ?: current.imRelayEnabled,
+            imRelayWakeAppOnPush = tpl.imRelayWakeAppOnPush ?: current.imRelayWakeAppOnPush,
+            imRelayShowContent = tpl.imRelayShowContent ?: current.imRelayShowContent,
+            imRelaySkipIfRunning = tpl.imRelaySkipIfRunning ?: current.imRelaySkipIfRunning,
+            imRelayWakeOnCall = tpl.imRelayWakeOnCall ?: current.imRelayWakeOnCall,
+            imRelayPkgs = nextImRelay
+        )
+    }
+
+    /**
+     * Exports the current [NoctisConfig] into a clean, readable `noctis_template_v1` JSON
+     * that users or AI assistants can inspect and edit directly.
+     */
+    fun exportCurrentAsReadableTemplate(config: NoctisConfig, name: String = "我的 Noctis 优化配置"): String {
+        val root = JSONObject()
+        root.put("format", "noctis_template_v1")
+        root.put("name", name)
+        root.put("mode", "merge")
+        root.put("settings", JSONObject().apply {
+            put("freezeMethod", config.freezeMethod.name)
+            put("smartFreezeScreenOffEnabled", config.smartFreezeScreenOffEnabled)
+            put("smartFreezeDelaySeconds", config.smartFreezeDelaySeconds)
+            put("bgRestrictScreenOffEnabled", config.bgRestrictScreenOffEnabled)
+            put("startBlockerEnabled", config.startBlockerEnabled)
+            put("cleanOnTaskRemovedEnabled", config.cleanOnTaskRemovedEnabled)
+            put("smartStandbyEnabled", config.smartStandbyEnabled)
+            put("sensorOffEnabled", config.sensorOffEnabled)
+            put("launchOtherAppEnabled", config.launchOtherAppEnabled)
+            put("taskBlurEnabled", config.taskBlurEnabled)
+            put("opsReminderEnabled", config.opsReminderEnabled)
+            put("imRelayEnabled", config.imRelayEnabled)
+            put("imRelayWakeAppOnPush", config.imRelayWakeAppOnPush)
+            put("imRelayShowContent", config.imRelayShowContent)
+            put("imRelaySkipIfRunning", config.imRelaySkipIfRunning)
+            put("imRelayWakeOnCall", config.imRelayWakeOnCall)
+        })
+        fun putPkgs(key: String, set: Set<UserPkg>) {
+            val arr = JSONArray()
+            set.sorted().forEach { up ->
+                arr.put(if (up.userId == 0) up.packageName else up.toKey())
+            }
+            root.put(key, arr)
+        }
+        putPkgs("smartFreeze", config.smartFreezePkgs)
+        putPkgs("bgRestrict", config.bgRestrictPkgs)
+        putPkgs("startBlock", config.startBlockPkgs)
+        putPkgs("taskClean", config.taskRemovalCleanPkgs)
+        putPkgs("smartStandby", config.smartStandbyPkgs)
+        putPkgs("resident", config.residentPkgs)
+        putPkgs("sensorOffOnStart", config.sensorOffModes.filterValues { it == SensorOffMode.ON_START }.keys)
+        putPkgs("sensorOffAlways", config.sensorOffModes.filterValues { it == SensorOffMode.ALWAYS }.keys)
+        putPkgs("launchOtherAsk", config.launchOtherAppRules.filterValues { it.mode == LaunchOtherAppMode.ASK }.keys)
+        putPkgs("launchOtherBlock", config.launchOtherAppRules.filterValues { it.mode == LaunchOtherAppMode.BLOCK_ALL }.keys)
+        putPkgs("taskBlur", config.taskBlurPkgs)
+        putPkgs("appLock", config.appLockPkgs)
+        putPkgs("imRelay", config.imRelayPkgs)
+
+        val depObj = JSONObject()
+        config.freezeDependencies.forEach { (k, deps) ->
+            if (deps.isNotEmpty()) {
+                val arr = JSONArray()
+                deps.sorted().forEach { d -> arr.put(if (d.userId == 0) d.packageName else d.toKey()) }
+                depObj.put(if (k.userId == 0) k.packageName else k.toKey(), arr)
+            }
+        }
+        root.put("dependencies", depObj)
+
+        val grpArr = JSONArray()
+        config.freezeGroups.forEach { g ->
+            grpArr.put(JSONObject().apply {
+                put("name", g.name)
+                put("autoUnfreeze", g.autoUnfreezeTogether)
+                val arr = JSONArray()
+                g.packages.sorted().forEach { p -> arr.put(if (p.userId == 0) p.packageName else p.toKey()) }
+                put("packages", arr)
+            })
+        }
+        root.put("freezeGroups", grpArr)
+        return root.toString(2)
+    }
+
+    /**
+     * Parses either a `noctis_template_v1` AI/human template OR a full `ConfigCodec` JSON.
+     * Automatically strips Markdown code fences (```json ... ```) and surrounding AI prose!
+     */
+    fun parseImportJson(rawText: String): Result<ParsedImportPlan> {
+        val cleaned = extractJsonObject(rawText)
+            ?: return Result.failure(IllegalArgumentException("未识别到有效的 JSON 对象（请检查大括号是否完整）"))
+        return runCatching {
+            val obj = JSONObject(cleaned)
+            val isTemplate = obj.optString("format").equals("noctis_template_v1", ignoreCase = true) ||
+                obj.has("smartFreeze") ||
+                obj.has("bgRestrict") ||
+                obj.has("startBlock") ||
+                obj.has("sensorOffOnStart") ||
+                obj.has("imRelay") ||
+                obj.has("dependencies")
+
+            if (!isTemplate && (obj.has("schemaVersion") || obj.has("smartFreezePkgs") || obj.has("bgRestrictPkgs"))) {
+                return@runCatching ParsedImportPlan.FromFullConfig(ConfigCodec.decodeConfig(cleaned))
+            }
+
+            val s = obj.optJSONObject("settings") ?: obj
+            fun optBoolOrNull(key: String): Boolean? = if (s.has(key)) s.optBoolean(key) else null
+            fun optIntOrNull(key: String): Int? = if (s.has(key)) s.optInt(key) else null
+            fun readPkgs(key: String): Set<UserPkg> {
+                val arr = obj.optJSONArray(key) ?: return emptySet()
+                val out = linkedSetOf<UserPkg>()
+                for (i in 0 until arr.length()) {
+                    UserPkg.parse(arr.optString(i))?.let { out += it }
+                }
+                return out
+            }
+
+            val deps = linkedMapOf<UserPkg, Set<UserPkg>>()
+            obj.optJSONObject("dependencies")?.let { dObj ->
+                val keys = dObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val main = UserPkg.parse(k) ?: continue
+                    val arr = dObj.optJSONArray(k) ?: continue
+                    val set = linkedSetOf<UserPkg>()
+                    for (i in 0 until arr.length()) UserPkg.parse(arr.optString(i))?.let { set += it }
+                    if (set.isNotEmpty()) deps[main] = set
+                }
+            }
+
+            val groups = mutableListOf<FreezeGroup>()
+            obj.optJSONArray("freezeGroups")?.let { gArr ->
+                for (i in 0 until gArr.length()) {
+                    val gObj = gArr.optJSONObject(i) ?: continue
+                    val name = gObj.optString("name", "导入分组 ${i + 1}").ifBlank { "导入分组 ${i + 1}" }
+                    val auto = gObj.optBoolean("autoUnfreeze", true)
+                    val pArr = gObj.optJSONArray("packages") ?: gObj.optJSONArray("pkgs") ?: JSONArray()
+                    val pkgs = linkedSetOf<UserPkg>()
+                    for (j in 0 until pArr.length()) UserPkg.parse(pArr.optString(j))?.let { pkgs += it }
+                    if (pkgs.isNotEmpty()) {
+                        groups += FreezeGroup(
+                            id = "fg_imp_${System.currentTimeMillis()}_$i",
+                            name = name,
+                            packages = pkgs,
+                            autoUnfreezeTogether = auto
+                        )
+                    }
+                }
+            }
+
+            val tpl = OptimizationTemplate(
+                name = obj.optString("name", "导入的优化方案").ifBlank { "导入的优化方案" },
+                mode = obj.optString("mode", "merge").ifBlank { "merge" },
+                freezeMethod = if (s.has("freezeMethod")) FreezeMethod.fromName(s.optString("freezeMethod")) else null,
+                smartFreezeScreenOffEnabled = optBoolOrNull("smartFreezeScreenOffEnabled"),
+                smartFreezeDelaySeconds = optIntOrNull("smartFreezeDelaySeconds")?.coerceAtLeast(0),
+                bgRestrictScreenOffEnabled = optBoolOrNull("bgRestrictScreenOffEnabled"),
+                startBlockerEnabled = optBoolOrNull("startBlockerEnabled"),
+                cleanOnTaskRemovedEnabled = optBoolOrNull("cleanOnTaskRemovedEnabled"),
+                smartStandbyEnabled = optBoolOrNull("smartStandbyEnabled"),
+                sensorOffEnabled = optBoolOrNull("sensorOffEnabled"),
+                launchOtherAppEnabled = optBoolOrNull("launchOtherAppEnabled"),
+                taskBlurEnabled = optBoolOrNull("taskBlurEnabled"),
+                opsReminderEnabled = optBoolOrNull("opsReminderEnabled"),
+                imRelayEnabled = optBoolOrNull("imRelayEnabled"),
+                imRelayWakeAppOnPush = optBoolOrNull("imRelayWakeAppOnPush"),
+                imRelayShowContent = optBoolOrNull("imRelayShowContent"),
+                imRelaySkipIfRunning = optBoolOrNull("imRelaySkipIfRunning"),
+                imRelayWakeOnCall = optBoolOrNull("imRelayWakeOnCall"),
+                smartFreeze = readPkgs("smartFreeze"),
+                bgRestrict = readPkgs("bgRestrict"),
+                startBlock = readPkgs("startBlock"),
+                taskClean = readPkgs("taskClean"),
+                smartStandby = readPkgs("smartStandby"),
+                resident = readPkgs("resident"),
+                sensorOffOnStart = readPkgs("sensorOffOnStart"),
+                sensorOffAlways = readPkgs("sensorOffAlways"),
+                launchOtherAsk = readPkgs("launchOtherAsk"),
+                launchOtherBlock = readPkgs("launchOtherBlock"),
+                taskBlur = readPkgs("taskBlur"),
+                appLock = readPkgs("appLock"),
+                imRelay = readPkgs("imRelay"),
+                dependencies = deps,
+                freezeGroups = groups
+            )
+            ParsedImportPlan.FromTemplate(tpl)
+        }
+    }
+
+    /**
+     * Generates a ready-to-paste prompt for any AI (ChatGPT / Claude / Gemini) containing
+     * the exact Noctis JSON template spec + the user's actually installed third-party apps.
+     */
+    fun buildAiCustomizationPrompt(
+        installedThirdParty: List<Pair<String, UserPkg>>, // (label, userPkg)
+        currentConfig: NoctisConfig
+    ): String = buildString {
+        appendLine("你是 Android 省电与隐私优化专家。请根据我手机上已安装的应用清单，帮我生成一份 Noctis 优化配置（严格输出纯 JSON，不要多余解释，方便我直接粘贴导入 Noctis）。")
+        appendLine()
+        appendLine("### JSON 格式规范（noctis_template_v1）")
+        appendLine("```json")
+        appendLine(
+            """
+            {
+              "format": "noctis_template_v1",
+              "name": "AI 定制省电优化方案",
+              "mode": "merge",
+              "settings": {
+                "freezeMethod": "SUSPEND",
+                "smartFreezeScreenOffEnabled": true,
+                "bgRestrictScreenOffEnabled": true,
+                "startBlockerEnabled": true,
+                "sensorOffEnabled": true,
+                "launchOtherAppEnabled": true,
+                "taskBlurEnabled": true,
+                "imRelayEnabled": true,
+                "imRelayWakeAppOnPush": false
+              },
+              "smartFreeze": ["低频/耗电应用包名（双开用 999:包名）"],
+              "bgRestrict": ["熄屏强停的后台限制应用包名"],
+              "startBlock": ["禁止后台关联自启的应用包名"],
+              "smartStandby": ["切后台优雅休眠的乖巧模式包名"],
+              "resident": ["需要常驻保护的白名单（如代理/输入法/密码库）"],
+              "sensorOffOnStart": ["启动时关传感器防摇一摇开屏广告的包名"],
+              "launchOtherAsk": ["跳转其他应用时弹窗询问的包名"],
+              "taskBlur": ["多任务卡片模糊防窥的金融/聊天包名"],
+              "imRelay": ["开启灭霸式免唤醒推送代收的国内 IM 包名"],
+              "dependencies": {
+                "主应用包名(如 ReVanced)": ["依赖框架包名(如 microG)"]
+              },
+              "freezeGroups": [
+                { "name": "分组名", "autoUnfreeze": true, "packages": ["包名1", "包名2"] }
+              ]
+            }
+            """.trimIndent()
+        )
+        appendLine("```")
+        appendLine()
+        appendLine("### 优化原则")
+        appendLine("1. 只使用下方清单里真实存在的包名；双开应用请保留 `999:包名` 前缀。")
+        appendLine("2. 代理工具、输入法、密码管理器、核心工具放 `resident`，不要放进 `smartFreeze`。")
+        appendLine("3. 购物/外卖/视频/内容类国内 App 重点加入 `sensorOffOnStart`、`startBlock`、`bgRestrict`、`launchOtherAsk`。")
+        appendLine("4. 国内 IM（微信/QQ/钉钉/飞书等）可放 `imRelay` + `smartFreeze`，ReVanced 与 microG 用 `dependencies` 关联。")
+        appendLine()
+        appendLine("### 当前已配置概览")
+        appendLine("- 智能冻结: ${currentConfig.smartFreezePkgs.size} | 后台限制: ${currentConfig.bgRestrictPkgs.size} | 自启拦截: ${currentConfig.startBlockPkgs.size} | 推送代收: ${currentConfig.imRelayPkgs.size}")
+        appendLine()
+        appendLine("### 我手机上已安装的第三方应用（共 ${installedThirdParty.size} 个）")
+        installedThirdParty.forEach { (label, up) ->
+            val key = if (up.userId == 0) up.packageName else up.toKey()
+            appendLine("- $label ($key)")
+        }
+    }
+
+    private fun extractJsonObject(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start < 0 || end <= start) return null
+        return trimmed.substring(start, end + 1)
+    }
+}

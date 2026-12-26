@@ -3,6 +3,7 @@ package io.github.noctis.config
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
+import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.LaunchOtherAppMode
@@ -53,6 +54,22 @@ object ConfigCodec {
         obj.put("smartFreezeOnTaskRemovedEnabled", config.smartFreezeOnTaskRemovedEnabled)
         obj.put("smartFreezePkgs", encodePkgSet(config.smartFreezePkgs))
         obj.put("enableOnLaunchPkgs", encodePkgSet(config.enableOnLaunchPkgs))
+        val grpArr = JSONArray()
+        config.freezeGroups.forEach { g ->
+            grpArr.put(
+                JSONObject()
+                    .put("id", g.id)
+                    .put("name", g.name)
+                    .put("pkgs", encodePkgSet(g.packages))
+                    .put("autoUnfreeze", g.autoUnfreezeTogether)
+            )
+        }
+        obj.put("freezeGroups", grpArr)
+        val depObj = JSONObject()
+        config.freezeDependencies.forEach { (k, deps) ->
+            if (deps.isNotEmpty()) depObj.put(k.toKey(), encodePkgSet(deps))
+        }
+        obj.put("freezeDependencies", depObj)
 
         obj.put("bgRestrictScreenOffEnabled", config.bgRestrictScreenOffEnabled)
         obj.put("bgRestrictDelaySeconds", config.bgRestrictDelaySeconds.coerceAtLeast(0))
@@ -203,6 +220,19 @@ object ConfigCodec {
         obj.put("lightOnNotificationPkgs", encodePkgSet(config.lightOnNotificationPkgs))
         obj.put("audioFocusHistoryEnabled", config.audioFocusHistoryEnabled)
 
+        obj.put("imRelayEnabled", config.imRelayEnabled)
+        obj.put("imRelayPkgs", encodePkgSet(config.imRelayPkgs))
+        obj.put("imRelayPushWakeEnabled", config.imRelayPushWakeEnabled)
+        obj.put("imRelayShowContent", config.imRelayShowContent)
+        obj.put("imRelaySkipIfRunning", config.imRelaySkipIfRunning)
+        obj.put("imRelayWakeAppOnPush", config.imRelayWakeAppOnPush)
+        obj.put("imRelayWakeOnCall", config.imRelayWakeOnCall)
+        obj.put("imRelayPulseEnabled", config.imRelayPulseEnabled)
+        obj.put("imRelayPulseIntervalMinutes", config.imRelayPulseIntervalMinutes.coerceIn(5, 180))
+        obj.put("imRelayWakeWindowSeconds", config.imRelayWakeWindowSeconds.coerceIn(10, 120))
+        obj.put("imRelayPulseOnScreenOff", config.imRelayPulseOnScreenOff)
+        obj.put("imRelayKeepNotification", config.imRelayKeepNotification)
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -316,11 +346,35 @@ object ConfigCodec {
                 }
             }
 
+            val freezeGroups = mutableListOf<FreezeGroup>()
+            obj.optJSONArray("freezeGroups")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    freezeGroups += FreezeGroup(
+                        id = it.optString("id", "fg_$i"),
+                        name = it.optString("name", "分组"),
+                        packages = decodePkgSet(it.optJSONArray("pkgs")),
+                        autoUnfreezeTogether = it.optBoolean("autoUnfreeze", true)
+                    )
+                }
+            }
+
+            val freezeDeps = linkedMapOf<UserPkg, Set<UserPkg>>()
+            obj.optJSONObject("freezeDependencies")?.let { dObj ->
+                val keys = dObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val up = UserPkg.parse(k) ?: continue
+                    val deps = decodePkgSet(dObj.optJSONArray(k))
+                    if (deps.isNotEmpty()) freezeDeps[up] = deps
+                }
+            }
+
             NoctisConfig(
                 oneKeyBoostFreezeAppEnabled = obj.optBoolean("oneKeyBoostFreezeAppEnabled", false),
                 smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
                 smartFreezeDelaySeconds = obj.optInt("smartFreezeDelaySeconds", 0).coerceAtLeast(0),
-                freezeMethod = FreezeMethod.fromName(obj.optString("freezeMethod", FreezeMethod.DISABLE.name)),
+                freezeMethod = FreezeMethod.fromName(obj.optString("freezeMethod", FreezeMethod.SUSPEND.name)),
                 enableOnLaunchEnabled = obj.optBoolean("enableOnLaunchEnabled", true),
                 enableOnLaunchByDefault = obj.optBoolean("enableOnLaunchByDefault", true),
                 smartFreezeShowTips = obj.optBoolean("smartFreezeShowTips", false),
@@ -330,6 +384,8 @@ object ConfigCodec {
                 smartFreezeOnTaskRemovedEnabled = obj.optBoolean("smartFreezeOnTaskRemovedEnabled", false),
                 smartFreezePkgs = decodePkgSet(obj.optJSONArray("smartFreezePkgs")),
                 enableOnLaunchPkgs = decodePkgSet(obj.optJSONArray("enableOnLaunchPkgs")),
+                freezeGroups = freezeGroups,
+                freezeDependencies = freezeDeps,
                 bgRestrictScreenOffEnabled = obj.optBoolean("bgRestrictScreenOffEnabled", true),
                 bgRestrictDelaySeconds = obj.optInt("bgRestrictDelaySeconds", 0).coerceAtLeast(0),
                 bgSkipForeground = obj.optBoolean("bgSkipForeground", true),
@@ -398,6 +454,18 @@ object ConfigCodec {
                 lightOnNotificationEnabled = obj.optBoolean("lightOnNotificationEnabled", false),
                 lightOnNotificationPkgs = decodePkgSet(obj.optJSONArray("lightOnNotificationPkgs")),
                 audioFocusHistoryEnabled = obj.optBoolean("audioFocusHistoryEnabled", true),
+                imRelayEnabled = obj.optBoolean("imRelayEnabled", false),
+                imRelayPkgs = decodePkgSet(obj.optJSONArray("imRelayPkgs")),
+                imRelayPushWakeEnabled = obj.optBoolean("imRelayPushWakeEnabled", true),
+                imRelayShowContent = obj.optBoolean("imRelayShowContent", true),
+                imRelaySkipIfRunning = obj.optBoolean("imRelaySkipIfRunning", true),
+                imRelayWakeAppOnPush = obj.optBoolean("imRelayWakeAppOnPush", false),
+                imRelayWakeOnCall = obj.optBoolean("imRelayWakeOnCall", true),
+                imRelayPulseEnabled = obj.optBoolean("imRelayPulseEnabled", false),
+                imRelayPulseIntervalMinutes = obj.optInt("imRelayPulseIntervalMinutes", 15).coerceIn(5, 180),
+                imRelayWakeWindowSeconds = obj.optInt("imRelayWakeWindowSeconds", 20).coerceIn(10, 120),
+                imRelayPulseOnScreenOff = obj.optBoolean("imRelayPulseOnScreenOff", true),
+                imRelayKeepNotification = obj.optBoolean("imRelayKeepNotification", true),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

@@ -11,7 +11,7 @@ enum class FreezeMethod {
 
     companion object {
         fun fromName(name: String?): FreezeMethod =
-            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: DISABLE
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: SUSPEND
     }
 }
 
@@ -140,6 +140,41 @@ data class PrivacyCheatEntry(
             spoofNetCountryIso.isNotBlank() ||
             spoofNetOperatorName.isNotBlank() ||
             hideInstalledApps
+}
+
+/** 冻结分组: 支持一键冻结/解冻整组，以及组内任一应用启动时联动自动解冻 */
+data class FreezeGroup(
+    val id: String,
+    val name: String,
+    val packages: Set<UserPkg> = emptySet(),
+    val autoUnfreezeTogether: Boolean = true
+)
+
+/** 国内常用 IM 及依赖套件预设 */
+object DomesticImPresets {
+    val IM_PACKAGES: Map<String, String> = linkedMapOf(
+        "com.tencent.mm" to "微信",
+        "com.tencent.mobileqq" to "QQ",
+        "com.tencent.tim" to "TIM",
+        "com.tencent.wework" to "企业微信",
+        "com.alibaba.android.rimet" to "钉钉",
+        "com.ss.android.lark" to "飞书",
+        "com.xingin.xhs" to "小红书",
+        "com.sina.weibo" to "微博",
+        "com.coolapk.market" to "酷安",
+        "tv.danmaku.bili" to "哔哩哔哩",
+        "com.bilibili.app.in" to "哔哩哔哩 (Play)",
+        "com.zhihu.android" to "知乎",
+        "org.telegram.messenger" to "Telegram",
+        "org.telegram.messenger.web" to "Telegram Direct"
+    )
+
+    val MICROG_PACKAGES: Set<String> = setOf(
+        "app.revanced.android.gms",
+        "com.mgoogle.android.gms",
+        "org.microg.gms",
+        "com.google.android.gms"
+    )
 }
 
 /** 打开其他应用规则 */

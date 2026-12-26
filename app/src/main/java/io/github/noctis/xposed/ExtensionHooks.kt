@@ -204,13 +204,21 @@ class ExtensionHooks(
                         if (cfg.lightOnNotificationEnabled && (cfg.lightOnNotificationPkgs.isEmpty() || up in cfg.lightOnNotificationPkgs)) {
                             bridge.wakeUpScreen(contextProvider(), "Noctis:notification:$pkg")
                         }
-                        if (cfg.notificationRecorderEnabled && notif != null) {
+                        val recordForImRelay = cfg.imRelayEnabled && cfg.imRelayKeepNotification && up in cfg.imRelayPkgs
+                        if ((cfg.notificationRecorderEnabled || recordForImRelay) && notif != null) {
                             val extras = notif.extras
                             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
                             val text = (extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)
                                 ?: extras?.getCharSequence(Notification.EXTRA_TEXT))?.toString().orEmpty()
                             if (title.isNotBlank() || text.isNotBlank()) {
                                 statusWriter.recordNotification(pkg, userId, title, text)
+                                if (recordForImRelay) {
+                                    statusWriter.recordEvent(
+                                        RuntimeStatusWriter.EVENT_IM_RELAY,
+                                        up.toKey(),
+                                        "${title.take(24)}: ${text.take(48)}"
+                                    )
+                                }
                             }
                         }
                     }

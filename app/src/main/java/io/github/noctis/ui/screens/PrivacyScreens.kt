@@ -1,6 +1,5 @@
 package io.github.noctis.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,36 +10,43 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Casino
-import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.SensorsOff
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +71,19 @@ import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.PkgSetRuleKind
+import io.github.noctis.ui.theme.LocalNoctisBottomInset
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisActionRow
+import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisDivider
+import io.github.noctis.ui.theme.NoctisEmptyState
+import io.github.noctis.ui.theme.NoctisInlineOptionRow
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSearchBar
+import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisSegmentedControl
+import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisTogglePill
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -73,6 +92,8 @@ import java.util.Locale
 @Composable
 fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var subTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var editingApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
@@ -87,35 +108,37 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("伪装配置 (${cfg.privacyCheats.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("读取记录 (${cheatRecords.size})") })
-        }
+        NoctisSegmentedControl(
+            items = listOf("伪装配置 (${cfg.privacyCheats.size})", "读取记录 (${cheatRecords.size})"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
 
         if (subTab == 1) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (cheatRecords.isEmpty()) {
                     item {
-                        Text(
-                            "暂无伪装命中记录（开启隐匿并在 LSPosed 激活后，每当目标应用读取 Android ID 或已安装应用列表时将记录于此）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        NoctisEmptyState(
+                            title = "暂无伪装命中记录",
+                            subtitle = "开启隐匿并在 LSPosed 激活后，应用读取 Android ID 或已安装列表时将显示于此",
+                            icon = Icons.Outlined.VisibilityOff
                         )
                     }
                 }
                 items(cheatRecords) { rec ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    MiniTag(rec.fieldName)
+                                    NoctisPillBadge(rec.fieldName, ext.violet)
                                     Text(rec.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 }
-                                Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             Text("返回伪装值：${rec.spoofedValue}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                         }
@@ -125,45 +148,43 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
             return
         }
 
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "在 system_server 与 SettingsProvider 层为目标应用提供完整设备隐匿档案（Android ID / IMEI / MEID / SIM / 运营商 / 隐藏应用列表）。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Card(Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("启用隐匿伪装引擎", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                    Switch(checked = cfg.privacyCheatEnabled, onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } })
-                }
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索应用配置隐匿（已配置 ${cfg.privacyCheats.size}）") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            item(key = "cheat_header") {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    NoctisSwitchRow(
+                        title = "启用隐匿伪装引擎",
+                        subtitle = "为指定应用伪装 Android ID、IMEI、SIM 信息或隐藏已安装应用列表",
+                        checked = cfg.privacyCheatEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } }
+                    )
+                }
+            }
+            item(key = "cheat_search") {
+                NoctisSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "搜索应用配置隐匿（已配置 ${cfg.privacyCheats.size}）"
+                )
+            }
             items(apps, key = { it.userPkg.toKey() }) { app ->
                 val entry = cfg.privacyCheats[app.userPkg]
-                Card(
-                    modifier = Modifier.fillMaxWidth().clickable { editingApp = app },
-                    colors = if (entry?.isActive == true) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) else CardDefaults.cardColors()
+                val active = entry?.isActive == true
+                NoctisCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = 16.dp,
+                    containerColor = if (active) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    onClick = { editingApp = app }
                 ) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen)
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 40.dp)
                         Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (entry?.isActive == true) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (active && entry != null) {
                                 val parts = buildList {
                                     if (entry.spoofAndroidId.isNotBlank()) add("ID=${entry.spoofAndroidId.take(8)}…")
                                     if (entry.spoofImei.isNotBlank()) add("IMEI")
@@ -176,7 +197,9 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                                 Text(app.userPkg.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        IconButton(onClick = { editingApp = app }) { Icon(Icons.Outlined.Edit, "配置") }
+                        IconButton(onClick = { editingApp = app }) {
+                            Icon(Icons.Outlined.Edit, "配置", tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -220,9 +243,10 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                                 netCountry = p.spoofNetCountryIso
                                 netOpName = p.spoofNetOperatorName
                             },
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Outlined.Casino, null)
+                            Icon(Icons.Outlined.Casino, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("随机整套")
                         }
@@ -231,7 +255,8 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                                 androidId = ""; imei = ""; meid = ""; line1 = ""
                                 simSerial = ""; simCountry = ""; simOpName = ""
                                 netCountry = ""; netOpName = ""; hideApps = false
-                            }
+                            },
+                            shape = RoundedCornerShape(12.dp)
                         ) { Text("清空") }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -288,22 +313,38 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
 }
 
 /** 权限管理 (按应用管理 / 按权限批量管理双视图，35 项分类 AppOps) */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppOpsStandaloneScreen(state: MainUiState, vm: MainViewModel) {
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var subTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var pickedApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
 
     if (pickedApp != null) {
         Column(Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            NoctisCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                cornerRadius = 16.dp
             ) {
-                OutlinedButton(onClick = { pickedApp = null }) { Text("← 返回应用列表") }
-                Spacer(Modifier.width(10.dp))
-                Text(pickedApp!!.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { pickedApp = null }) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回应用列表")
+                    }
+                    AppIconImage(pickedApp!!.userPkg.packageName, pickedApp!!.label, pickedApp!!.isFrozen, size = 34.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(pickedApp!!.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(pickedApp!!.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
             AppOpsEditorList(state = state, app = pickedApp!!, vm = vm)
         }
@@ -311,51 +352,51 @@ fun AppOpsStandaloneScreen(state: MainUiState, vm: MainViewModel) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("按应用管理") })
-            Tab(selected = subTab == 1, onClick = {
-                subTab = 1
-                vm.loadAppOpMatrix(state.selectedMatrixOp)
-            }, text = { Text("按权限批量管理") })
-        }
+        NoctisSegmentedControl(
+            items = listOf("按应用管理", "按权限批量管理"),
+            selectedIndex = subTab,
+            onSelect = { idx ->
+                subTab = idx
+                if (idx == 1) vm.loadAppOpMatrix(state.selectedMatrixOp)
+            },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
 
         if (subTab == 0) {
             val filtered = remember(state.apps, query) {
                 val q = query.trim().lowercase()
                 state.apps.filter { !it.isSystem && (q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q)) }
             }
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("选择一个应用即可管理其 35 项分类 AppOps（后台、定位、相机、录音、剪贴板、传感器等）。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("搜索应用（${filtered.size}）") },
-                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item(key = "appops_search") {
+                    NoctisSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "搜索应用管理 35 项 AppOps（${filtered.size}）"
+                    )
+                }
                 items(filtered, key = { it.userPkg.toKey() }) { app ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable {
+                    NoctisCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 16.dp,
+                        onClick = {
                             pickedApp = app
                             vm.selectAppForDetail(app)
                         }
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen)
+                        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 40.dp)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                    if (app.userPkg.userId != 0) MiniTag("双开${app.userPkg.userId}")
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
                                 }
-                                Text(app.userPkg.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(app.userPkg.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -367,9 +408,10 @@ fun AppOpsStandaloneScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppOpsByPermissionTab(state: MainUiState, vm: MainViewModel) {
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var opQuery by remember { mutableStateOf("") }
     var appQuery by remember { mutableStateOf("") }
     var showOpPicker by remember { mutableStateOf(false) }
@@ -392,70 +434,79 @@ private fun AppOpsByPermissionTab(state: MainUiState, vm: MainViewModel) {
             .sortedByDescending { state.opMatrixModes[it.userPkg.packageName] in setOf("ignore", "deny") }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val quickModes = listOf("allow" to "允许", "ignore" to "忽略", "deny" to "拒绝", "default" to "默认")
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "matrix_header") {
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
-                            Text("当前权限：${selectedMeta.displayName}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(selectedMeta.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text("${selectedMeta.category} · ${selectedMeta.opName}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        FilledTonalButton(onClick = { showOpPicker = true }) { Text("切换权限") }
+                        FilledTonalButton(onClick = { showOpPicker = true }, shape = RoundedCornerShape(12.dp)) {
+                            Text("切换权限")
+                        }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { vm.batchSetAppOp(userApps.map { it.userPkg }, selectedMeta.opName, "ignore") },
                             enabled = !state.busy && userApps.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("批量忽略(${userApps.size})") }
+                        ) { Text("批量忽略(${userApps.size})", maxLines = 1) }
                         OutlinedButton(
                             onClick = { vm.batchSetAppOp(userApps.map { it.userPkg }, selectedMeta.opName, "default") },
                             enabled = !state.busy && userApps.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("批量恢复默认") }
+                        ) { Text("批量恢复默认", maxLines = 1) }
                     }
                 }
             }
-            OutlinedTextField(
-                value = appQuery,
-                onValueChange = { appQuery = it },
-                placeholder = { Text("过滤应用（${userApps.size}）") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+        }
+        item(key = "matrix_search") {
+            NoctisSearchBar(
+                query = appQuery,
+                onQueryChange = { appQuery = it },
+                placeholder = "过滤应用（${userApps.size}）"
             )
         }
-
         if (state.loadingOpMatrix) {
-            Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center)) }
+            item {
+                Box(Modifier.fillMaxWidth().padding(vertical = 32.dp)) {
+                    CircularProgressIndicator(Modifier.align(Alignment.Center))
+                }
+            }
         } else {
-            val quickModes = listOf("allow" to "允许", "ignore" to "忽略", "deny" to "拒绝", "default" to "默认")
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(userApps, key = { "opm_${it.userPkg.toKey()}" }) { app ->
-                    val mode = state.opMatrixModes[app.userPkg.packageName] ?: "default"
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 34.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                MiniTag(mode)
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                quickModes.forEach { (mk, ml) ->
-                                    FilterChip(
-                                        selected = mode.equals(mk, ignoreCase = true),
-                                        onClick = { vm.setAppOpMode(app.userPkg, selectedMeta.opName, mk) },
-                                        label = { Text(ml) }
-                                    )
+            items(userApps, key = { "opm_${it.userPkg.toKey()}" }) { app ->
+                val mode = state.opMatrixModes[app.userPkg.packageName] ?: "default"
+                val selectedIdx = quickModes.indexOfFirst { it.first.equals(mode, ignoreCase = true) }.coerceAtLeast(3)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 34.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            NoctisPillBadge(
+                                text = quickModes[selectedIdx].second,
+                                tint = when (quickModes[selectedIdx].first) {
+                                    "allow" -> ext.emerald
+                                    "ignore", "deny" -> ext.rose
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                            }
+                            )
                         }
+                        NoctisInlineOptionRow(
+                            options = quickModes.map { it.second },
+                            selectedIndex = selectedIdx,
+                            onSelect = { idx -> vm.setAppOpMode(app.userPkg, selectedMeta.opName, quickModes[idx].first) }
+                        )
                     }
                 }
             }
@@ -468,21 +519,21 @@ private fun AppOpsByPermissionTab(state: MainUiState, vm: MainViewModel) {
             title = { Text("选择权限项（共 ${RootAdvancedController.MANAGED_APP_OPS.size} 项）") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = opQuery,
-                        onValueChange = { opQuery = it },
-                        placeholder = { Text("搜索权限名或代码") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    NoctisSearchBar(
+                        query = opQuery,
+                        onQueryChange = { opQuery = it },
+                        placeholder = "搜索权限名或代码"
                     )
                     val ops = RootAdvancedController.MANAGED_APP_OPS.filter {
                         val q = opQuery.trim().lowercase()
                         q.isEmpty() || it.displayName.lowercase().contains(q) || it.opName.lowercase().contains(q) || it.category.contains(q)
                     }
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(ops, key = { it.opName }) { meta ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth().clickable {
+                            NoctisCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 12.dp,
+                                onClick = {
                                     showOpPicker = false
                                     vm.loadAppOpMatrix(meta.opName)
                                 }
@@ -501,20 +552,29 @@ private fun AppOpsByPermissionTab(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 应用锁 (3 种验证方式 + 3 种重锁触发 + 自定义提示 + 白名单组件) */
-@OptIn(ExperimentalLayoutApi::class)
+/** 应用锁 (策略统一收进 ModalBottomSheet，列表不再被 13 个芯片挤压！) */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    var showStrategySheet by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var showHintDialog by remember { mutableStateOf(false) }
     var showWhitelistDialog by remember { mutableStateOf(false) }
+
+    val timeoutLabel = when (cfg.appLockTimeoutSeconds) {
+        60 -> "1分钟"
+        180 -> "3分钟"
+        600 -> "10分钟"
+        1800 -> "30分钟"
+        else -> "${cfg.appLockTimeoutSeconds}秒"
+    }
 
     AppTogglePolicyScreen(
         state = state,
         vm = vm,
         kind = PkgSetRuleKind.APP_LOCK,
-        description = "拦截已加锁应用的 Activity 启动：支持 PIN、系统指纹/锁屏、当前时间动态密码 (HHmm)，以及熄屏/切走/划卡 3 种重锁触发与组件白名单。",
+        description = "拦截已加锁应用的启动，支持 PIN、系统指纹/锁屏、时间密码及组件白名单。",
         masterSwitchLabel = "启用应用锁（${cfg.appLockMethod.label}）",
         masterChecked = cfg.appLockEnabled,
         onMasterToggle = { v ->
@@ -524,57 +584,110 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
                 vm.updateConfig { it.copy(appLockEnabled = v) }
             }
         },
-        extraHeader = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("验证方式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AppLockMethod.entries.forEach { method ->
-                        FilterChip(
-                            selected = cfg.appLockMethod == method,
-                            onClick = { vm.setAppLockMethod(method) },
-                            label = { Text(method.label) }
+        strategyRowTitle = "验证方式与重锁策略",
+        strategyRowSummary = "${cfg.appLockMethod.label} · 有效期 $timeoutLabel · 白名单 ${cfg.appLockWhitelistComponents.size}",
+        onOpenStrategySheet = { showStrategySheet = true }
+    )
+
+    if (showStrategySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val timeouts = listOf(60 to "1分", 180 to "3分", 600 to "10分", 1800 to "30分")
+        val timeoutIdx = timeouts.indexOfFirst { it.first == cfg.appLockTimeoutSeconds }.coerceAtLeast(0)
+
+        ModalBottomSheet(
+            onDismissRequest = { showStrategySheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("应用锁策略", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("验证方式")
+                    NoctisSegmentedControl(
+                        items = AppLockMethod.entries.map { it.label },
+                        selectedIndex = AppLockMethod.entries.indexOf(cfg.appLockMethod).coerceAtLeast(0),
+                        onSelect = { vm.setAppLockMethod(AppLockMethod.entries[it]) }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("单次解锁有效期")
+                    NoctisInlineOptionRow(
+                        options = timeouts.map { it.second },
+                        selectedIndex = timeoutIdx,
+                        onSelect = { vm.updateConfig { c -> c.copy(appLockTimeoutSeconds = timeouts[it].first) } }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("重锁触发条件")
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        NoctisSwitchRow(
+                            title = "熄屏后立即重锁",
+                            checked = cfg.appLockOnScreenOff,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(appLockOnScreenOff = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "切走应用后重锁",
+                            checked = cfg.appLockOnAppSwitch,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(appLockOnAppSwitch = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "划掉任务卡片重锁",
+                            checked = cfg.appLockOnTaskRemoved,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(appLockOnTaskRemoved = v) } }
                         )
                     }
                 }
-                Text("重锁条件", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = cfg.appLockOnScreenOff,
-                        onClick = { vm.updateConfig { it.copy(appLockOnScreenOff = !it.appLockOnScreenOff) } },
-                        label = { Text("熄屏重锁") }
-                    )
-                    FilterChip(
-                        selected = cfg.appLockOnAppSwitch,
-                        onClick = { vm.updateConfig { it.copy(appLockOnAppSwitch = !it.appLockOnAppSwitch) } },
-                        label = { Text("切走应用重锁") }
-                    )
-                    FilterChip(
-                        selected = cfg.appLockOnTaskRemoved,
-                        onClick = { vm.updateConfig { it.copy(appLockOnTaskRemoved = !it.appLockOnTaskRemoved) } },
-                        label = { Text("划掉卡片重锁") }
-                    )
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(60 to "解锁1分", 180 to "解锁3分", 600 to "解锁10分", 1800 to "解锁30分").forEach { (sec, label) ->
-                        FilterChip(
-                            selected = cfg.appLockTimeoutSeconds == sec,
-                            onClick = { vm.updateConfig { it.copy(appLockTimeoutSeconds = sec) } },
-                            label = { Text(label) }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("密码与白名单")
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        NoctisActionRow(
+                            title = if (cfg.appLockPinHash.isBlank()) "设置 PIN 密码" else "修改 PIN 密码",
+                            icon = Icons.Outlined.Key,
+                            onClick = {
+                                showStrategySheet = false
+                                showPinDialog = true
+                            }
+                        )
+                        NoctisDivider(insetStart = 60.dp)
+                        NoctisActionRow(
+                            title = "自定义锁屏提示语",
+                            subtitle = cfg.appLockCustomHint.ifBlank { "使用默认提示" },
+                            icon = Icons.Outlined.Edit,
+                            onClick = {
+                                showStrategySheet = false
+                                showHintDialog = true
+                            }
+                        )
+                        NoctisDivider(insetStart = 60.dp)
+                        NoctisActionRow(
+                            title = "免验证白名单组件",
+                            trailingText = "${cfg.appLockWhitelistComponents.size} 项",
+                            icon = Icons.Outlined.Tune,
+                            onClick = {
+                                showStrategySheet = false
+                                showWhitelistDialog = true
+                            }
                         )
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = { showPinDialog = true }) {
-                        Icon(Icons.Outlined.Key, null)
-                        Spacer(Modifier.width(4.dp))
-                        Text(if (cfg.appLockPinHash.isBlank()) "设 PIN 密码" else "改 PIN")
-                    }
-                    OutlinedButton(onClick = { showHintDialog = true }) { Text("自定义提示语") }
-                    OutlinedButton(onClick = { showWhitelistDialog = true }) { Text("白名单组件 (${cfg.appLockWhitelistComponents.size})") }
-                }
+
+                Spacer(Modifier.height(12.dp))
             }
         }
-    )
+    }
 
     if (showPinDialog) {
         var pinInput by remember { mutableStateOf("") }
@@ -587,6 +700,7 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
                     onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinInput = it },
                     label = { Text("输入 4~6 位数字 PIN") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -614,6 +728,7 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
                     onValueChange = { hintInput = it },
                     label = { Text("留空则使用默认提示") },
                     singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -631,11 +746,11 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
         var compInput by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showWhitelistDialog = false },
-            title = { Text("应用锁白名单组件（免验证直通）") },
+            title = { Text("应用锁白名单组件") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "例如扫码/支付/通话界面（如 com.tencent.mm/.plugin.scanner.ui.BaseScanUI），加入后不触发应用锁。",
+                        "例如扫码/支付界面（com.tencent.mm/.plugin.scanner.ui.BaseScanUI），加入后直通免验证。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -644,12 +759,15 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
                         onValueChange = { compInput = it },
                         label = { Text("组件类名或 包名/类名") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     cfg.appLockWhitelistComponents.sorted().forEach { comp ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text(comp, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { vm.removeAppLockWhitelistComponent(comp) }) { Icon(Icons.Outlined.Delete, "移除") }
+                            IconButton(onClick = { vm.removeAppLockWhitelistComponent(comp) }) {
+                                Icon(Icons.Outlined.DeleteOutline, "移除")
+                            }
                         }
                     }
                 }
@@ -669,7 +787,6 @@ fun AppLockScreen(state: MainUiState, vm: MainViewModel) {
 }
 
 /** 卡片模糊 (Blur / Mask 双模式) */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TaskBlurScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
@@ -677,20 +794,16 @@ fun TaskBlurScreen(state: MainUiState, vm: MainViewModel) {
         state = state,
         vm = vm,
         kind = PkgSetRuleKind.TASK_BLUR,
-        description = "通过 TaskSnapshotController 拦截多任务卡片快照，防止最近任务列表泄露银行/聊天等敏感界面（不影响应用内正常截屏）。",
+        description = "拦截多任务卡片快照，防止最近任务泄露敏感界面（不影响应用内正常截屏）。",
         masterSwitchLabel = "启用卡片模糊保护",
         masterChecked = cfg.taskBlurEnabled,
         onMasterToggle = { v -> vm.updateConfig { it.copy(taskBlurEnabled = v) } },
         extraHeader = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BlurMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = cfg.taskBlurMode == mode,
-                        onClick = { vm.updateConfig { it.copy(taskBlurMode = mode) } },
-                        label = { Text(mode.label) }
-                    )
-                }
-            }
+            NoctisSegmentedControl(
+                items = BlurMode.entries.map { it.label },
+                selectedIndex = BlurMode.entries.indexOf(cfg.taskBlurMode).coerceAtLeast(0),
+                onSelect = { idx -> vm.updateConfig { it.copy(taskBlurMode = BlurMode.entries[idx]) } }
+            )
         }
     )
 }
@@ -700,46 +813,52 @@ fun TaskBlurScreen(state: MainUiState, vm: MainViewModel) {
 @Composable
 fun OpsReminderScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var subTab by remember { mutableIntStateOf(0) }
     val events = state.runtimeStatus?.privacyEvents.orEmpty()
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("提醒与记录 (${events.size})") })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("指定监控应用 (${cfg.opsReminderPkgs.size})") })
-        }
+        NoctisSegmentedControl(
+            items = listOf("提醒与记录 (${events.size})", "监控应用 (${cfg.opsReminderPkgs.size})"),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
 
         if (subTab == 1) {
             AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.OPS_REMINDER_PKG,
-                description = "可选分应用过滤：若本列表为空则监控全部第三方应用；勾选后仅对所选应用触发隐私提醒。"
+                description = "列表为空时监控全部第三方应用；勾选后仅对所选应用触发隐私提醒。"
             )
             return
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(14.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("启用敏感权限调用监测", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("Hook AppOpsService 实时监测相机、录音、定位、剪贴板、传感器调用。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(checked = cfg.opsReminderEnabled, onCheckedChange = { v -> vm.updateConfig { it.copy(opsReminderEnabled = v) } })
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("调用时弹出实时 Toast 提醒", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Switch(checked = cfg.opsReminderToastEnabled, onCheckedChange = { v -> vm.updateConfig { it.copy(opsReminderToastEnabled = v) } })
-                        }
-                        Text("监测项", style = MaterialTheme.typography.labelMedium)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    NoctisSwitchRow(
+                        title = "启用敏感权限监测",
+                        subtitle = "实时监测相机、录音、定位、剪贴板与传感器调用",
+                        checked = cfg.opsReminderEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(opsReminderEnabled = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "调用时弹出 Toast 提醒",
+                        checked = cfg.opsReminderToastEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(opsReminderToastEnabled = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("监测项目", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             SensitiveOps.ALL_REMINDER_OPS.forEach { (code, label) ->
                                 FilterChip(
@@ -753,21 +872,31 @@ fun OpsReminderScreen(state: MainUiState, vm: MainViewModel) {
                 }
             }
             item {
-                Text("近期敏感访问记录（${events.size} 条）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                NoctisSectionHeader("近期敏感访问记录 (${events.size})")
             }
             if (events.isEmpty()) {
-                item { Text("暂无记录，开启开关并在 LSPosed 激活后此处将实时记录敏感访问。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item {
+                    NoctisEmptyState(
+                        title = "暂无敏感访问记录",
+                        subtitle = "开启开关并在 LSPosed 激活后将实时记录敏感权限调用",
+                        icon = Icons.Outlined.NotificationsActive
+                    )
+                }
             }
             items(events) { ev ->
-                Card(Modifier.fillMaxWidth()) {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                MiniTag(ev.opName)
-                                if (ev.blocked) MiniTag("已拦截")
+                                NoctisPillBadge(ev.opName, ext.amber)
+                                if (ev.blocked) NoctisPillBadge("已拦截", ext.rose)
                                 Text(ev.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             }
-                            Text("User ${ev.userId} · ${fmt.format(Date(ev.timestampMs))}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "User ${ev.userId} · ${fmt.format(Date(ev.timestampMs))}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -776,11 +905,11 @@ fun OpsReminderScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 关闭传感器 (3 模式: 默认 / 启动时关闭治摇一摇 / 始终关闭 + Android 16 原生 sensorservice) */
-@OptIn(ExperimentalLayoutApi::class)
+/** 关闭传感器 (3 模式: 默认 / 启动时关闭 / 始终关闭) */
 @Composable
 fun SensorOffScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val bottomInset = LocalNoctisBottomInset.current
     var query by remember { mutableStateOf("") }
     var onlyConfigured by remember { mutableStateOf(false) }
 
@@ -793,74 +922,78 @@ fun SensorOffScreen(state: MainUiState, vm: MainViewModel) {
             .sortedByDescending { (cfg.sensorOffModes[it.userPkg] ?: SensorOffMode.DEFAULT) != SensorOffMode.DEFAULT }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "支持 3 模式传感器控制，同时联动 Android 16 原生 cmd sensorservice 硬件级拦截摇一摇开屏广告（加速度计/陀螺仪）与 AppOps 传感器调用。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("启用分应用传感器屏蔽", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        Switch(checked = cfg.sensorOffEnabled, onCheckedChange = { v -> vm.updateConfig { it.copy(sensorOffEnabled = v) } })
-                    }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("全局屏蔽所有第三方应用传感器", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        Switch(checked = cfg.globalSensorOff, onCheckedChange = { v -> vm.updateConfig { it.copy(globalSensorOff = v) } })
-                    }
-                }
-            }
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索应用（已限制 ${cfg.sensorOffPkgSet().size}）") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            FilterChip(
-                selected = onlyConfigured,
-                onClick = { onlyConfigured = !onlyConfigured },
-                label = { Text("仅看已配置 (${cfg.sensorOffPkgSet().size})") }
-            )
-        }
+    val modeLabels = listOf("默认", "启动关闭(治摇一摇)", "始终关闭")
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "sensor_header") {
+            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                NoctisSwitchRow(
+                    title = "启用分应用传感器屏蔽",
+                    subtitle = "联动原生 sensorservice 与 AppOps 拦截摇一摇开屏广告",
+                    checked = cfg.sensorOffEnabled,
+                    onCheckedChange = { v -> vm.updateConfig { it.copy(sensorOffEnabled = v) } }
+                )
+                NoctisDivider(insetStart = 16.dp)
+                NoctisSwitchRow(
+                    title = "全局屏蔽所有第三方传感器",
+                    checked = cfg.globalSensorOff,
+                    onCheckedChange = { v -> vm.updateConfig { it.copy(globalSensorOff = v) } }
+                )
+            }
+        }
+        item(key = "sensor_search") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                NoctisSearchBar(
+                    query = query,
+                    onQueryChange = { query = it },
+                    placeholder = "搜索应用（已限制 ${cfg.sensorOffPkgSet().size}）",
+                    modifier = Modifier.weight(1f)
+                )
+                NoctisTogglePill(
+                    label = "已配",
+                    selected = onlyConfigured,
+                    onClick = { onlyConfigured = !onlyConfigured }
+                )
+            }
+        }
+        if (apps.isEmpty()) {
+            item {
+                NoctisEmptyState(
+                    title = "没有匹配的应用",
+                    icon = Icons.Outlined.SensorsOff
+                )
+            }
+        } else {
             items(apps, key = { "sf_${it.userPkg.toKey()}" }) { app ->
                 val mode = cfg.sensorOffModes[app.userPkg] ?: SensorOffMode.DEFAULT
-                Card(
+                val configured = mode != SensorOffMode.DEFAULT
+                NoctisCard(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = if (mode != SensorOffMode.DEFAULT) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)) else CardDefaults.cardColors()
+                    cornerRadius = 16.dp,
+                    containerColor = if (configured) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 36.dp)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(app.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SensorOffMode.entries.forEach { m ->
-                                val chipLabel = when (m) {
-                                    SensorOffMode.DEFAULT -> "默认"
-                                    SensorOffMode.ON_START -> "启动时关闭 (治摇一摇)"
-                                    SensorOffMode.ALWAYS -> "始终关闭"
-                                }
-                                FilterChip(
-                                    selected = mode == m,
-                                    onClick = { vm.setSensorOffMode(app.userPkg, m) },
-                                    label = { Text(chipLabel) }
-                                )
-                            }
-                        }
+                        NoctisInlineOptionRow(
+                            options = modeLabels,
+                            selectedIndex = SensorOffMode.entries.indexOf(mode).coerceAtLeast(0),
+                            onSelect = { idx -> vm.setSensorOffMode(app.userPkg, SensorOffMode.entries[idx]) }
+                        )
                     }
                 }
             }

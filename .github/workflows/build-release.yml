@@ -133,10 +133,12 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **独立代理应用（零 Root 静默安装）**：纯 Kotlin APK v2 签名生成轻量代理应用（\`io.github.noctis.proxy.*\`，默认命名「应用名+代理」），支持雪花微标、原位改名更新，适配桌面搜索与 Tasker 一键秒醒。
-          - **全链路智能唤醒**：补全 \`ComputerEngine.queryIntentActivitiesInternal\` 预检/深链/系统分享暴露（严格屏蔽桌面查询）与前台调用方 \`ActiveServices\` 服务自动解冻，跨应用支付/登录/分享无缝唤醒已冻结目标。
-          - **Obsidian & Frost 旗舰界面与动效重构**：一屏稳态首页驾驶舱、发光 240° 内存圆弧仪表盘、真悬浮液态滑块底栏、方向感知 Tab 转场、分段滑动筛选条、全页下拉刷新与单手 \`ModalBottomSheet\`。
-          - **稳定性修复**：修复锁屏时前台应用被后台限制误强停、冻结抽屉与主页面回前台状态未刷新、Android 16 最近使用统计与 AppOps 解析问题。
+          - **全量统一 Material 3 克制界面重构**：贴边底栏（不再遮挡列表/FAB）、统一全部 20+ 子页面卡片与分组设置行、高频复杂策略收进底部弹窗、修复冻结/策略列表勾选跳动与并发回退问题。
+          - **默认挂起模式（SUSPEND 暗色图标）+ 点开秒醒**：保留桌面图标并变暗、挂起时同步强停后台进程；拦截 `LauncherApps.startMainActivity/startActivityAsUser` 与系统 `SuspendedAppActivity` 暂停框，点击桌面暗色图标无缝解挂启动。
+          - **冻结分组与依赖自动解冻**：支持自定义冻结分组（一键冻结/解冻整组、组内联动唤醒）与应用依赖绑定，内置一键「自动识别 ReVanced / Vanced → microG / GmsCore」，启动主应用自动先解冻依赖且主应用活跃时不误冻依赖。
+          - **灭霸式国内 IM 推送代收（Push Delegate）**：在 `AMS.broadcastIntentLocked` 提前截获 FCM / MiPush / HMS / OPPO / vivo / Flyme 推送广播，支持「免唤醒代发原生通知（不启动原 App）」与「FCMFix 强推唤醒」双模式、来电自动唤醒、点击秒醒与打开自动清通知。
+          - **一键优化模板 & AI 可编辑配置**：内置 6 套动态匹配本机应用的优化方案（国产全家桶治理、防摇一摇、低频挂起、国内 IM 代收、ReVanced 套件、隐私加固），支持一键导出「已装应用清单 + JSON 规范」给 AI 定制，并支持粘贴（自动剥离 Markdown 代码块）与 `.json` 文件导入导出。
+          - **Pure-LSP IPC 与配置持久化加固**：双切点 Hook `ContentProvider$Transport` + `SettingsProvider`，内核日志页展示完整连接诊断；本地配置实时落盘并在跨版本重启前防旧内核剥离新字段。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

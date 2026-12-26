@@ -2,39 +2,41 @@ package io.github.noctis.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatteryChargingFull
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Block
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,11 +54,33 @@ import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.PkgSetRuleKind
+import io.github.noctis.ui.theme.LocalNoctisBottomInset
+import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisActionRow
+import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisDivider
+import io.github.noctis.ui.theme.NoctisEmptyState
+import io.github.noctis.ui.theme.NoctisInlineOptionRow
+import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSearchBar
+import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisSegmentedControl
+import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisTogglePill
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+private enum class PolicyListFilter {
+    ALL,
+    CHECKED,
+    RUNNING
+}
+
+/**
+ * Unified single-LazyColumn policy toggle list used across all per-app toggle screens.
+ * Everything scrolls cleanly together — zero pinned mega-headers squeezing the app list!
+ */
 @Composable
 fun AppTogglePolicyScreen(
     state: MainUiState,
@@ -66,12 +90,19 @@ fun AppTogglePolicyScreen(
     masterSwitchLabel: String? = null,
     masterChecked: Boolean = true,
     onMasterToggle: ((Boolean) -> Unit)? = null,
+    strategyRowTitle: String? = null,
+    strategyRowSummary: String? = null,
+    onOpenStrategySheet: (() -> Unit)? = null,
+    primaryActionLabel: String? = null,
+    primaryActionEnabled: Boolean = true,
+    onPrimaryAction: (() -> Unit)? = null,
     extraHeader: (@Composable () -> Unit)? = null,
     rowExtraAction: (@Composable (ManagedAppInfo, Boolean) -> Unit)? = null
 ) {
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var query by remember { mutableStateOf("") }
-    var onlyChecked by remember { mutableStateOf(false) }
-    var onlyRunning by remember { mutableStateOf(false) }
+    var filterTab by remember { mutableStateOf(PolicyListFilter.ALL) }
     var showSystem by remember { mutableStateOf(false) }
 
     val activeSet: Set<UserPkg> = when (kind) {
@@ -94,20 +125,33 @@ fun AppTogglePolicyScreen(
         PkgSetRuleKind.LIGHT_ON_NOTIFICATION -> state.config.lightOnNotificationPkgs
     }
 
-    val filtered = remember(state.apps, activeSet, query, onlyChecked, onlyRunning, showSystem) {
+    // Keep sort order pinned while toggling switches so rows stay in place
+    var pinnedOrderSet by remember(kind, filterTab, showSystem) { mutableStateOf(activeSet) }
+    LaunchedEffect(state.loading) {
+        if (!state.loading && pinnedOrderSet.isEmpty() && activeSet.isNotEmpty()) {
+            pinnedOrderSet = activeSet
+        }
+    }
+
+    val filtered = remember(state.apps, pinnedOrderSet, activeSet, query, filterTab, showSystem) {
         val q = query.trim().lowercase()
         state.apps
             .asSequence()
-            .filter { showSystem || !it.isSystem || it.userPkg in activeSet }
-            .filter { !onlyChecked || it.userPkg in activeSet }
-            .filter { !onlyRunning || it.isRunning }
+            .filter { showSystem || !it.isSystem || it.userPkg in activeSet || it.userPkg in pinnedOrderSet }
+            .filter {
+                when (filterTab) {
+                    PolicyListFilter.ALL -> true
+                    PolicyListFilter.CHECKED -> it.userPkg in activeSet
+                    PolicyListFilter.RUNNING -> it.isRunning
+                }
+            }
             .filter {
                 q.isEmpty() ||
                     it.label.lowercase().contains(q) ||
                     it.userPkg.packageName.lowercase().contains(q)
             }
             .sortedWith(
-                compareByDescending<ManagedAppInfo> { it.userPkg in activeSet }
+                compareByDescending<ManagedAppInfo> { it.userPkg in pinnedOrderSet }
                     .thenByDescending { it.isRunning }
                     .thenBy { it.userPkg.userId }
                     .thenBy { it.label.lowercase() }
@@ -115,63 +159,133 @@ fun AppTogglePolicyScreen(
             .toList()
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (masterSwitchLabel != null && onMasterToggle != null) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(masterSwitchLabel, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
-                        Switch(checked = masterChecked, onCheckedChange = onMasterToggle)
+    val hasControlCard = (masterSwitchLabel != null && onMasterToggle != null) ||
+        (strategyRowTitle != null && onOpenStrategySheet != null) ||
+        (primaryActionLabel != null && onPrimaryAction != null)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (hasControlCard) {
+            item(key = "policy_header_card") {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    var needsDivider = false
+                    if (masterSwitchLabel != null && onMasterToggle != null) {
+                        NoctisSwitchRow(
+                            title = masterSwitchLabel,
+                            subtitle = description,
+                            checked = masterChecked,
+                            onCheckedChange = onMasterToggle
+                        )
+                        needsDivider = true
+                    }
+                    if (strategyRowTitle != null && onOpenStrategySheet != null) {
+                        if (needsDivider) NoctisDivider(insetStart = 16.dp)
+                        NoctisActionRow(
+                            title = strategyRowTitle,
+                            subtitle = strategyRowSummary,
+                            icon = Icons.Outlined.Tune,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            onClick = onOpenStrategySheet
+                        )
+                        needsDivider = true
+                    }
+                    if (primaryActionLabel != null && onPrimaryAction != null) {
+                        if (needsDivider) NoctisDivider(insetStart = 16.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onPrimaryAction,
+                                enabled = primaryActionEnabled,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(primaryActionLabel, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
-            extraHeader?.invoke()
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                placeholder = { Text("搜索应用（匹配 ${filtered.size} / 已勾选 ${activeSet.size}）") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = onlyChecked, onClick = { onlyChecked = !onlyChecked }, label = { Text("已勾选 (${activeSet.size})") })
-                FilterChip(selected = onlyRunning, onClick = { onlyRunning = !onlyRunning }, label = { Text("运行中") })
-                FilterChip(selected = showSystem, onClick = { showSystem = !showSystem }, label = { Text("显示系统应用") })
+        } else if (description.isNotBlank()) {
+            item(key = "policy_desc") {
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        if (extraHeader != null) {
+            item(key = "policy_extra") {
+                extraHeader()
+            }
+        }
+
+        item(key = "policy_controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NoctisSearchBar(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = "搜索应用（${filtered.size}）",
+                        modifier = Modifier.weight(1f)
+                    )
+                    NoctisTogglePill(
+                        label = "系统",
+                        selected = showSystem,
+                        onClick = { showSystem = !showSystem }
+                    )
+                }
+                NoctisSegmentedControl(
+                    items = listOf("全部", "已启用 ${activeSet.size}", "运行中"),
+                    selectedIndex = filterTab.ordinal,
+                    onSelect = { idx -> filterTab = PolicyListFilter.entries[idx] }
+                )
+            }
+        }
+
+        if (filtered.isEmpty()) {
+            item(key = "policy_empty") {
+                NoctisEmptyState(
+                    title = "没有匹配的应用",
+                    subtitle = "尝试更改搜索词或切换上方筛选条件"
+                )
+            }
+        } else {
             items(filtered, key = { "${kind.name}_${it.userPkg.toKey()}" }) { app ->
                 val checked = app.userPkg in activeSet
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = if (checked) {
-                        CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
-                    } else CardDefaults.cardColors()
+                NoctisCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(),
+                    cornerRadius = 16.dp,
+                    containerColor = if (checked) {
+                        MaterialTheme.colorScheme.surfaceContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    onClick = { vm.togglePkgRule(kind, app.userPkg) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen)
+                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 40.dp)
                         Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -179,13 +293,13 @@ fun AppTogglePolicyScreen(
                                 Text(
                                     text = app.label,
                                     style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (app.userPkg.userId != 0) MiniTag("双开${app.userPkg.userId}")
-                                if (app.isRunning) MiniTag("运行中")
-                                if (app.isFrozen) MiniTag("已冻结")
+                                if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
+                                if (app.isRunning) NoctisPillBadge("运行中", ext.emerald)
+                                if (app.isFrozen) NoctisPillBadge("已冻结", ext.frost)
                             }
                             Text(
                                 text = app.userPkg.packageName,
@@ -196,6 +310,7 @@ fun AppTogglePolicyScreen(
                             )
                         }
                         rowExtraAction?.invoke(app, checked)
+                        Spacer(Modifier.width(4.dp))
                         Switch(checked = checked, onCheckedChange = { vm.togglePkgRule(kind, app.userPkg) })
                     }
                 }
@@ -205,59 +320,73 @@ fun AppTogglePolicyScreen(
 }
 
 /** 后台启动管理：应用拦截 + 拦截记录 + 自定义规则 (ALLOW/BLOCK) */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val ext = LocalNoctisColors.current
+    val bottomInset = LocalNoctisBottomInset.current
     var subTab by remember { mutableIntStateOf(0) }
     val records = state.runtimeStatus?.startRecords.orEmpty()
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
     var showAddRule by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            Tab(selected = subTab == 0, onClick = { subTab = 0 }, text = { Text("应用拦截 (${cfg.startBlockPkgs.size})", style = MaterialTheme.typography.labelSmall) })
-            Tab(selected = subTab == 1, onClick = { subTab = 1 }, text = { Text("拦截记录 (${records.size})", style = MaterialTheme.typography.labelSmall) })
-            Tab(selected = subTab == 2, onClick = { subTab = 2 }, text = { Text("自定义规则 (${cfg.startRules.size})", style = MaterialTheme.typography.labelSmall) })
-        }
+        NoctisSegmentedControl(
+            items = listOf(
+                "应用拦截 (${cfg.startBlockPkgs.size})",
+                "记录 (${records.size})",
+                "规则 (${cfg.startRules.size})"
+            ),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
 
         when (subTab) {
             0 -> AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.START_BLOCK,
-                description = "通过 ActiveServices (startService/bindService 安全放空) + IntentFirewall (仅广播) + ContentProviderHelper 拦截关联唤醒，避免调用方崩溃（内置 FCM 豁免）。",
+                description = "拦截关联唤醒与后台自启服务/广播/Provider，内置 FCM 推送豁免。",
                 masterSwitchLabel = "启用后台启动拦截",
                 masterChecked = cfg.startBlockerEnabled,
                 onMasterToggle = { v -> vm.updateConfig { it.copy(startBlockerEnabled = v) } }
             )
             1 -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(14.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (records.isEmpty()) {
                     item {
-                        Text(
-                            "暂无后台自启拦截记录（在 LSPosed 激活并勾选目标应用后将实时记录被拦服务/绑定/广播/Provider）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        NoctisEmptyState(
+                            title = "暂无拦截记录",
+                            subtitle = "在 LSPosed 激活并勾选目标应用后，被拦自启记录将显示于此",
+                            icon = Icons.Outlined.Block
                         )
                     }
                 }
                 items(records) { rec ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    MiniTag(rec.kind)
+                                    NoctisPillBadge(rec.kind, ext.rose)
                                     Text(rec.targetPkg, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                 }
-                                Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    fmt.format(Date(rec.timestampMs)),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Text("调用方：${rec.callerInfo} · User ${rec.userId}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             if (rec.detail.isNotBlank()) {
-                                Text(rec.detail, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                Text(rec.detail, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -265,31 +394,48 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("自定义启动放行 / 拦截规则", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("自定义放行 / 拦截规则", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "格式：ALLOW 包名/组件名 或 BLOCK 包名/*（优先级高于应用开关，可用于放行特定推送服务）。",
+                                "格式：ALLOW 包名/组件名 或 BLOCK 包名/*（优先级高于应用开关，可精准放行推送服务）。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            FilledTonalButton(onClick = { showAddRule = true }) {
-                                Icon(Icons.Outlined.Add, null)
+                            FilledTonalButton(
+                                onClick = { showAddRule = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("新建规则")
                             }
                         }
                     }
                 }
-                items(cfg.startRules, key = { it }) { rule ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(rule, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { vm.deleteStartRule(rule) }) { Icon(Icons.Outlined.Delete, "删除") }
+                if (cfg.startRules.isEmpty()) {
+                    item {
+                        NoctisEmptyState(title = "暂无自定义规则", subtitle = "点击上方按钮添加 ALLOW 或 BLOCK 规则")
+                    }
+                } else {
+                    items(cfg.startRules, key = { it }) { rule ->
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(rule, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { vm.deleteStartRule(rule) }) {
+                                    Icon(Icons.Outlined.DeleteOutline, "删除", tint = ext.rose)
+                                }
+                            }
                         }
                     }
                 }
@@ -304,16 +450,18 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
             onDismissRequest = { showAddRule = false },
             title = { Text("新建自定义启动规则") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = isAllow, onClick = { isAllow = true }, label = { Text("ALLOW (放行)") })
-                        FilterChip(selected = !isAllow, onClick = { isAllow = false }, label = { Text("BLOCK (拦截)") })
-                    }
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NoctisSegmentedControl(
+                        items = listOf("ALLOW 放行", "BLOCK 拦截"),
+                        selectedIndex = if (isAllow) 0 else 1,
+                        onSelect = { isAllow = it == 0 }
+                    )
                     OutlinedTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
-                        label = { Text("包名或组件匹配（如 com.pkg/.PushService 或 com.pkg/*）") },
+                        label = { Text("包名或组件（如 com.pkg/.PushService）") },
                         singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -333,55 +481,48 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TaskCleanScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val ext = LocalNoctisColors.current
     var subTab by remember { mutableIntStateOf(0) }
-    val cleanCount = cfg.taskRemovalCleanPkgs.size
-    val tabs = listOf(
-        "划卡即清 ($cleanCount)",
-        "隐藏卡片 (${cfg.recentForceExcludePkgs.size})",
-        "强制显示 (${cfg.recentForceIncludePkgs.size})"
-    )
+    var showSkipSheet by remember { mutableStateOf(false) }
+
+    val skipSummary = buildList {
+        if (cfg.taskRemovalSkipNotification) add("有通知跳过")
+        if (cfg.taskRemovalSkipAudio) add("播音跳过")
+        if (cfg.taskRemovalSkipVpn) add("VPN跳过")
+    }.ifEmpty { listOf("无跳过保护") }.joinToString(" · ")
+
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = subTab) {
-            tabs.forEachIndexed { idx, label ->
-                Tab(selected = subTab == idx, onClick = { subTab = idx }, text = { Text(label, style = MaterialTheme.typography.labelSmall) })
-            }
-        }
+        NoctisSegmentedControl(
+            items = listOf(
+                "划卡即清 (${cfg.taskRemovalCleanPkgs.size})",
+                "隐藏卡片 (${cfg.recentForceExcludePkgs.size})",
+                "强制显示 (${cfg.recentForceIncludePkgs.size})"
+            ),
+            selectedIndex = subTab,
+            onSelect = { subTab = it },
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+
         when (subTab) {
             0 -> AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.TASK_REMOVAL_CLEAN,
-                description = "独立任务清理名单：划掉最近任务卡片后立即强停勾选应用（若本名单为空，自动沿用「后台运行限制」名单）。",
+                description = "划掉最近任务卡片后立即强停勾选应用（列表为空时沿用「后台运行」名单）。",
                 masterSwitchLabel = "划掉最近任务卡片立即强停",
                 masterChecked = cfg.cleanOnTaskRemovedEnabled,
                 onMasterToggle = { v -> vm.updateConfig { it.copy(cleanOnTaskRemovedEnabled = v) } },
-                extraHeader = {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = cfg.taskRemovalSkipNotification,
-                            onClick = { vm.updateConfig { it.copy(taskRemovalSkipNotification = !it.taskRemovalSkipNotification) } },
-                            label = { Text("有通知跳过") }
-                        )
-                        FilterChip(
-                            selected = cfg.taskRemovalSkipAudio,
-                            onClick = { vm.updateConfig { it.copy(taskRemovalSkipAudio = !it.taskRemovalSkipAudio) } },
-                            label = { Text("有音频跳过") }
-                        )
-                        FilterChip(
-                            selected = cfg.taskRemovalSkipVpn,
-                            onClick = { vm.updateConfig { it.copy(taskRemovalSkipVpn = !it.taskRemovalSkipVpn) } },
-                            label = { Text("有 VPN 跳过") }
-                        )
-                    }
-                },
+                strategyRowTitle = "跳过保护条件",
+                strategyRowSummary = skipSummary,
+                onOpenStrategySheet = { showSkipSheet = true },
                 rowExtraAction = { app, _ ->
                     if (app.isRunning) {
                         IconButton(onClick = { vm.forceStopSingle(app) }) {
-                            Icon(Icons.Outlined.StopCircle, contentDescription = "强停")
+                            Icon(Icons.Outlined.StopCircle, contentDescription = "强停", tint = ext.rose)
                         }
                     }
                 }
@@ -390,104 +531,170 @@ fun TaskCleanScreen(state: MainUiState, vm: MainViewModel) {
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.RECENT_EXCLUDE,
-                description = "通过 RecentTasks Hook 从系统最近任务列表中强制隐藏勾选应用的卡片。"
+                description = "从系统最近任务列表中强制隐藏勾选应用的卡片。"
             )
             else -> AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.RECENT_INCLUDE,
-                description = "启动勾选应用时自动移除 FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS，确保卡片始终显示在最近任务中。"
+                description = "启动勾选应用时移除隐藏标记，确保卡片始终显示在最近任务中。"
             )
+        }
+    }
+
+    if (showSkipSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSkipSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("划卡清理跳过条件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    NoctisSwitchRow(
+                        title = "存在通知时跳过",
+                        checked = cfg.taskRemovalSkipNotification,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(taskRemovalSkipNotification = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "正在播放音频时跳过",
+                        checked = cfg.taskRemovalSkipAudio,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(taskRemovalSkipAudio = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "存在 VPN 连接时跳过",
+                        checked = cfg.taskRemovalSkipVpn,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(taskRemovalSkipVpn = v) } }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BgRestrictScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
+    val ext = LocalNoctisColors.current
+    var showStrategySheet by remember { mutableStateOf(false) }
+
+    val delayTxt = if (cfg.bgRestrictDelaySeconds == 0) "立即" else "${cfg.bgRestrictDelaySeconds}秒"
+    val skipCount = listOf(cfg.bgSkipForeground, cfg.bgSkipAudioFocus, cfg.bgSkipNotification, cfg.bgSkipRecentTask).count { it }
+
     AppTogglePolicyScreen(
         state = state,
         vm = vm,
         kind = PkgSetRuleKind.BG_RESTRICT,
-        description = "熄屏后自动强行停止勾选的运行中应用，支持 4 项安全跳过保护条件。",
+        description = "熄屏后自动强行停止勾选的运行中应用，支持 4 项安全跳过保护。",
         masterSwitchLabel = "熄屏自动清理受限后台",
         masterChecked = cfg.bgRestrictScreenOffEnabled,
         onMasterToggle = { v -> vm.updateConfig { it.copy(bgRestrictScreenOffEnabled = v) } },
-        extraHeader = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("清理保护（满足以下任一条件跳过清理）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = cfg.bgSkipForeground,
-                        onClick = { vm.updateConfig { it.copy(bgSkipForeground = !it.bgSkipForeground, protectForeground = !it.bgSkipForeground) } },
-                        label = { Text("跳过前台") }
-                    )
-                    FilterChip(
-                        selected = cfg.bgSkipAudioFocus,
-                        onClick = { vm.updateConfig { it.copy(bgSkipAudioFocus = !it.bgSkipAudioFocus, protectAudioFocus = !it.bgSkipAudioFocus) } },
-                        label = { Text("跳过播放音频") }
-                    )
-                    FilterChip(
-                        selected = cfg.bgSkipNotification,
-                        onClick = { vm.updateConfig { it.copy(bgSkipNotification = !it.bgSkipNotification) } },
-                        label = { Text("跳过有通知") }
-                    )
-                    FilterChip(
-                        selected = cfg.bgSkipRecentTask,
-                        onClick = { vm.updateConfig { it.copy(bgSkipRecentTask = !it.bgSkipRecentTask) } },
-                        label = { Text("跳过最近任务") }
-                    )
-                }
-                DelayChipRow("熄屏清理延迟", cfg.bgRestrictDelaySeconds) { sec ->
-                    vm.updateConfig { it.copy(bgRestrictDelaySeconds = sec) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilledTonalButton(
-                        onClick = { vm.forceStopAllRestricted() },
-                        enabled = !state.busy,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("立即强停全部受限应用") }
-                }
-            }
-        },
+        strategyRowTitle = "延迟与跳过保护",
+        strategyRowSummary = "熄屏延迟 $delayTxt · 已开启 $skipCount/4 项保护",
+        onOpenStrategySheet = { showStrategySheet = true },
+        primaryActionLabel = "立即强停全部受限应用",
+        primaryActionEnabled = !state.busy,
+        onPrimaryAction = { vm.forceStopAllRestricted() },
         rowExtraAction = { app, _ ->
             if (app.isRunning) {
                 IconButton(onClick = { vm.forceStopSingle(app) }) {
-                    Icon(Icons.Outlined.StopCircle, contentDescription = "立即强停")
+                    Icon(Icons.Outlined.StopCircle, contentDescription = "立即强停", tint = ext.rose)
                 }
             }
         }
     )
+
+    if (showStrategySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showStrategySheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("后台清理策略", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                DelayChipRow("熄屏清理延迟", cfg.bgRestrictDelaySeconds) { sec ->
+                    vm.updateConfig { it.copy(bgRestrictDelaySeconds = sec) }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("满足以下条件时跳过清理")
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        NoctisSwitchRow(
+                            title = "跳过前台应用",
+                            checked = cfg.bgSkipForeground,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(bgSkipForeground = v, protectForeground = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "跳过正在播放音频",
+                            checked = cfg.bgSkipAudioFocus,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(bgSkipAudioFocus = v, protectAudioFocus = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "跳过存在通知的应用",
+                            checked = cfg.bgSkipNotification,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(bgSkipNotification = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "跳过最近任务中的卡片",
+                            checked = cfg.bgSkipRecentTask,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(bgSkipRecentTask = v) } }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
 }
 
 @Composable
 fun ResidentScreen(state: MainUiState, vm: MainViewModel) {
+    val ext = LocalNoctisColors.current
     AppTogglePolicyScreen(
         state = state,
         vm = vm,
         kind = PkgSetRuleKind.RESIDENT,
-        description = "后台保护白名单：绝对豁免一键加速、熄屏冻结、后台清理、划卡清理、乖巧模式和自启拦截；可一键加入系统电池白名单。",
+        description = "绝对豁免一键加速、熄屏冻结、后台清理、划卡清理、乖巧模式与自启拦截；开启后可一键加入系统电池白名单。",
         rowExtraAction = { app, checked ->
             if (checked) {
                 IconButton(onClick = { vm.whitelistBattery(app) }) {
-                    Icon(Icons.Outlined.BatteryChargingFull, contentDescription = "加入电池白名单")
+                    Icon(Icons.Outlined.BatteryChargingFull, contentDescription = "加入电池白名单", tint = ext.emerald)
                 }
             }
         }
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DelayChipRow(label: String, selectedSec: Int, onSelect: (Int) -> Unit) {
     val opts = listOf(0 to "立即", 5 to "5秒", 15 to "15秒", 30 to "30秒", 60 to "1分", 300 to "5分")
-    Column {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            opts.forEach { (sec, text) ->
-                FilterChip(selected = selectedSec == sec, onClick = { onSelect(sec) }, label = { Text(text) })
-            }
-        }
+    val idx = opts.indexOfFirst { it.first == selectedSec }.coerceAtLeast(0)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        NoctisSectionHeader(label)
+        NoctisInlineOptionRow(
+            options = opts.map { it.second },
+            selectedIndex = idx,
+            onSelect = { onSelect(opts[it].first) }
+        )
     }
 }

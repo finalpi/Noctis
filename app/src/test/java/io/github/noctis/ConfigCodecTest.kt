@@ -4,6 +4,7 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
+import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.LaunchOtherAppMode
@@ -45,6 +46,12 @@ class ConfigCodecTest {
             smartFreezeOnTaskRemovedEnabled = true,
             smartFreezePkgs = setOf(UserPkg(0, "com.tencent.mm"), UserPkg(999, "com.tencent.mm")),
             enableOnLaunchPkgs = setOf(UserPkg(0, "com.alibaba.android.rimet"), UserPkg(999, "com.tencent.mm")),
+            freezeGroups = listOf(
+                FreezeGroup("fg1", "ReVanced套件", setOf(UserPkg(0, "app.revanced.android.youtube"), UserPkg(0, "app.revanced.android.gms")), true)
+            ),
+            freezeDependencies = mapOf(
+                UserPkg(0, "app.revanced.android.youtube") to setOf(UserPkg(0, "app.revanced.android.gms"))
+            ),
             bgRestrictScreenOffEnabled = true,
             bgRestrictDelaySeconds = 30,
             bgSkipForeground = true,
@@ -136,6 +143,18 @@ class ConfigCodecTest {
             lightOnNotificationEnabled = true,
             lightOnNotificationPkgs = setOf(UserPkg(0, "com.tencent.mm")),
             audioFocusHistoryEnabled = true,
+            imRelayEnabled = true,
+            imRelayPkgs = setOf(UserPkg(0, "com.tencent.mm"), UserPkg(0, "com.tencent.mobileqq")),
+            imRelayPushWakeEnabled = true,
+            imRelayShowContent = false,
+            imRelaySkipIfRunning = true,
+            imRelayWakeAppOnPush = true,
+            imRelayWakeOnCall = false,
+            imRelayPulseEnabled = true,
+            imRelayPulseIntervalMinutes = 10,
+            imRelayWakeWindowSeconds = 30,
+            imRelayPulseOnScreenOff = false,
+            imRelayKeepNotification = true,
             updatedAtMs = 1777789421981L
         )
 

@@ -511,13 +511,14 @@ class FreezeDrawerActivity : ComponentActivity() {
         if (showAddPicker) {
             var pQuery by remember(pickerInitialQuery) { mutableStateOf(pickerInitialQuery) }
             var showSystem by remember { mutableStateOf(false) }
-            val shown = remember(pickerCandidates, config.smartFreezePkgs, pQuery, showSystem) {
+            val pinnedPickerSet = remember(showAddPicker) { config.smartFreezePkgs }
+            val shown = remember(pickerCandidates, pinnedPickerSet, config.smartFreezePkgs, pQuery, showSystem) {
                 val q = pQuery.trim().lowercase()
                 pickerCandidates
-                    .filter { showSystem || !it.isSystem || it.userPkg in config.smartFreezePkgs }
+                    .filter { showSystem || !it.isSystem || it.userPkg in config.smartFreezePkgs || it.userPkg in pinnedPickerSet }
                     .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
                     .sortedWith(
-                        compareByDescending<PickerCandidate> { it.userPkg in config.smartFreezePkgs }
+                        compareByDescending<PickerCandidate> { it.userPkg in pinnedPickerSet }
                             .thenBy { it.label.lowercase() }
                     )
             }

@@ -46,6 +46,7 @@ class SystemServerIpc(
     private val mediaFocusProvider: () -> Any?,
     private val onUnlockToken: (String) -> Unit,
     private val onLaunchAllowToken: (String) -> Unit,
+    private val onTriggerImRelayPulse: () -> Int = { 0 },
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     private data class CpuSample(val total: Long, val idle: Long)
@@ -61,6 +62,9 @@ class SystemServerIpc(
 
     @Volatile
     private var transportHookInstalled = false
+
+    @Volatile
+    private var lastSavedRawConfigJson: String? = null
 
     private val componentPkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)/""")
 
@@ -89,24 +93,41 @@ class SystemServerIpc(
     }
 
     fun installSettingsProviderFallback(settingsClassLoader: ClassLoader) {
-        if (transportHookInstalled) return
+        val hookName = "SystemServerIPC.settings"
         runCatching {
             val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
-            clazz.declaredMethods.filter { it.name == "call" && it.parameterTypes.size >= 3 }.forEach { m ->
+            val methods = clazz.declaredMethods.filter { it.name == "call" && it.parameterTypes.size >= 3 }
+            methods.forEach { m ->
                 registerHook(m) { chain ->
                     val call = NoctisRpcProtocol.extractRpcCall(chain.args)
                         ?: return@registerHook chain.proceed()
                     handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
                 }
             }
+            if (methods.isNotEmpty()) {
+                statusWriter.recordHook(hookName, "OK(${methods.size})")
+            }
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
         }
     }
 
     private fun handleInterceptedCall(cmd: String, extras: Bundle?): Bundle {
         val callingUid = Binder.getCallingUid()
-        val pkgs = if (callingUid >= 10000) bridge.getPackagesForUid(callingUid) else emptyArray()
+        val pkgs = if (callingUid >= 10000) {
+            val fromBridge = bridge.getPackagesForUid(callingUid)
+            if (fromBridge.isNotEmpty()) {
+                fromBridge
+            } else {
+                runCatching { contextProvider()?.packageManager?.getPackagesForUid(callingUid) }
+                    .getOrNull()
+                    ?: emptyArray()
+            }
+        } else emptyArray()
         if (!NoctisRpcProtocol.isAuthorizedCaller(callingUid, pkgs)) {
-            return errBundle("unauthorized uid=$callingUid")
+            xposed.log(Log.WARN, TAG, "IPC unauthorized cmd=$cmd uid=$callingUid pkgs=${pkgs.joinToString()}")
+            return errBundle("unauthorized uid=$callingUid pkgs=${pkgs.joinToString()}")
         }
         val token = Binder.clearCallingIdentity()
         return try {
@@ -123,7 +144,7 @@ class SystemServerIpc(
         return when (cmd) {
             NoctisRpcProtocol.CMD_PING -> handlePing()
             NoctisRpcProtocol.CMD_GET_STATUS -> okJson(ConfigCodec.encodeStatus(statusWriter.buildSnapshot()))
-            NoctisRpcProtocol.CMD_GET_CONFIG -> okJson(ConfigCodec.encodeConfig(configProvider()))
+            NoctisRpcProtocol.CMD_GET_CONFIG -> okJson(lastSavedRawConfigJson ?: ConfigCodec.encodeConfig(configProvider()))
             NoctisRpcProtocol.CMD_SAVE_CONFIG -> handleSaveConfig(args)
             NoctisRpcProtocol.CMD_LIST_USERS -> handleListUsers()
             NoctisRpcProtocol.CMD_CREATE_CLONE_USER -> handleCreateCloneUser(args)
@@ -167,6 +188,9 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_SCAN_LEGACY_CONFIG -> handleScanLegacyConfig()
             NoctisRpcProtocol.CMD_INSTALL_PROXY_APK -> handleInstallProxyApk(args)
             NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK -> handleUninstallProxyApk(args)
+            NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW -> okBundle().apply {
+                putInt(NoctisRpcProtocol.KEY_COUNT, onTriggerImRelayPulse())
+            }
             else -> errBundle("unknown cmd: $cmd")
         }
     }
@@ -184,6 +208,7 @@ class SystemServerIpc(
 
     private fun handleSaveConfig(args: Bundle): Bundle {
         val json = args.getString(NoctisRpcProtocol.KEY_JSON) ?: return errBundle("missing json")
+        lastSavedRawConfigJson = json
         val decoded = ConfigCodec.decodeConfig(json)
         configUpdater(decoded, "ipc_live")
         runCatching {
@@ -304,7 +329,11 @@ class SystemServerIpc(
     private fun handleUnfreezeSingle(args: Bundle): Bundle {
         val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
         val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
-        val ok = unfreezePackageDirect(UserPkg(uid, pkg), "manual_ipc")
+        val target = UserPkg(uid, pkg)
+        for (dep in PolicyEngine.dependenciesToUnfreezeWith(configProvider(), target)) {
+            unfreezePackageDirect(dep, "dep_of:${target.packageName}")
+        }
+        val ok = unfreezePackageDirect(target, "manual_ipc")
         return if (ok) okBundle() else errBundle("unfreeze failed")
     }
 
@@ -361,6 +390,11 @@ class SystemServerIpc(
         val pkg = args.getString(NoctisRpcProtocol.KEY_PKG) ?: return errBundle("missing pkg")
         val uid = args.getInt(NoctisRpcProtocol.KEY_USER_ID, 0)
         val target = UserPkg(uid, pkg)
+        for (dep in PolicyEngine.dependenciesToUnfreezeWith(configProvider(), target)) {
+            if (bridge.isPackageDisabled(dep.packageName, dep.userId) || bridge.isPackageSuspended(dep.packageName, dep.userId)) {
+                unfreezePackageDirect(dep, "dep_launch:${target.packageName}")
+            }
+        }
         if (bridge.isPackageDisabled(pkg, uid) || bridge.isPackageSuspended(pkg, uid)) {
             unfreezePackageDirect(target, "drawer_launch")
         }
@@ -793,7 +827,11 @@ class SystemServerIpc(
                 if (dis) amsProvider()?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
                 dis
             }
-            FreezeMethod.SUSPEND -> bridge.setPackageSuspended(target.packageName, true, target.userId)
+            FreezeMethod.SUSPEND -> {
+                val sus = bridge.setPackageSuspended(target.packageName, true, target.userId)
+                if (sus) amsProvider()?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+                sus
+            }
         }
         if (ok) statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
         return ok

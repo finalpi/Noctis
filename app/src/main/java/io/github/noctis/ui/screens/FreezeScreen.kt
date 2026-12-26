@@ -1,20 +1,10 @@
 package io.github.noctis.ui.screens
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,31 +18,30 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WbSunny
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -65,9 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,13 +66,18 @@ import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FreezeDrawerActivity
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
-import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
+import io.github.noctis.ui.theme.NoctisDivider
+import io.github.noctis.ui.theme.NoctisEmptyState
+import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
+import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
-import io.github.noctis.ui.theme.bounceClick
+import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisTogglePill
 import kotlinx.coroutines.delay
 
 private enum class FreezeFilterTab {
@@ -95,7 +87,13 @@ private enum class FreezeFilterTab {
     DUAL_USER
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+/**
+ * Clean Smart Freeze workspace:
+ * - Compact summary header + equal 3-action strip (Drawer / Proxy / Strategy)
+ * - Strategy settings neatly organized in a dedicated ModalBottomSheet (zero 19-control inline clutter)
+ * - Clean single-row app list (zero 4-pill FlowRow wrapping per app; tap any frozen app for actions)
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FreezeScreen(
     state: MainUiState,
@@ -103,21 +101,23 @@ fun FreezeScreen(
 ) {
     val context = LocalContext.current
     val ext = LocalNoctisColors.current
-    val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableStateOf(FreezeFilterTab.ALL) }
     var showSystem by remember { mutableStateOf(false) }
-    var strategyExpanded by remember { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
 
+    var showStrategySheet by remember { mutableStateOf(false) }
     var showProxyManagerSheet by remember { mutableStateOf(false) }
+    var showGroupsDepsSheet by remember { mutableStateOf(false) }
+    var depInitApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
+    var actionSheetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var proxyTargetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var addSnowflakeBadge by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.loading, state.busy) {
         if (!state.loading && !state.busy && isPullRefreshing) {
-            delay(220)
+            delay(200)
             isPullRefreshing = false
         }
     }
@@ -126,14 +126,21 @@ fun FreezeScreen(
     val proxyByTarget = remember(state.installedProxyApps) {
         state.installedProxyApps.associateBy { it.target }
     }
+    // Keep sort order pinned while user is actively toggling switches so rows never jump or swap icons under their thumb.
+    var pinnedOrderSet by remember(filterTab, showSystem) { mutableStateOf(freezeSet) }
+    LaunchedEffect(state.loading) {
+        if (!state.loading && pinnedOrderSet.isEmpty() && freezeSet.isNotEmpty()) {
+            pinnedOrderSet = freezeSet
+        }
+    }
     val activeFreezeCount = remember(state.apps, freezeSet) {
         state.apps.count { it.userPkg in freezeSet && !it.isFrozen }
     }
-    val filtered = remember(state.apps, freezeSet, proxyByTarget, query, filterTab, showSystem) {
+    val filtered = remember(state.apps, pinnedOrderSet, freezeSet, proxyByTarget, query, filterTab, showSystem) {
         val q = query.trim().lowercase()
         state.apps
             .asSequence()
-            .filter { showSystem || !it.isSystem || it.userPkg in freezeSet }
+            .filter { showSystem || !it.isSystem || it.userPkg in freezeSet || it.userPkg in pinnedOrderSet }
             .filter {
                 when (filterTab) {
                     FreezeFilterTab.ALL -> true
@@ -144,23 +151,17 @@ fun FreezeScreen(
             }
             .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
             .sortedWith(
-                compareByDescending<ManagedAppInfo> { it.userPkg in freezeSet }
-                    .thenBy { it.isFrozen } // Active (unfrozen) apps in freeze list surface first!
+                compareByDescending<ManagedAppInfo> { it.userPkg in pinnedOrderSet }
+                    .thenBy { it.isFrozen }
                     .thenBy { it.userPkg.userId }
                     .thenBy { it.label.lowercase() }
             )
             .toList()
     }
 
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (strategyExpanded) 180f else 0f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "strategy_chevron"
-    )
-
     val segmentLabels = listOf(
         "全部",
-        "冻结 ${freezeSet.size}",
+        "名单 ${freezeSet.size}",
         "代理 ${state.installedProxyApps.size}",
         "双开"
     )
@@ -175,178 +176,88 @@ fun FreezeScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Compact Action & Collapsible Strategy Card
+            // 1. Clean Summary & 3-Action Tool Strip Card
             item(key = "freeze_header") {
-                NoctisCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)),
-                    cornerRadius = 24.dp
-                ) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(
-                                onClick = { vm.freezeAllSmartFreeze() },
-                                enabled = !state.busy,
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.AcUnit, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    if (activeFreezeCount > 0) "冻结激活 ($activeFreezeCount)" else "均已冻结",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            FilledTonalButton(
-                                onClick = { showProxyManagerSheet = true },
-                                shape = RoundedCornerShape(16.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.AddToHomeScreen, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(5.dp))
-                                Text(
-                                    if (state.installedProxyApps.isNotEmpty()) "代理 (${state.installedProxyApps.size})" else "创建代理",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = { context.startActivity(Intent(context, FreezeDrawerActivity::class.java)) },
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(Icons.Outlined.Apps, "冻结抽屉", Modifier.size(18.dp))
-                            }
-                        }
-
-                        HorizontalDivider(color = ext.subtleDivider)
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .bounceClick(scaleDown = 0.985f) { strategyExpanded = !strategyExpanded }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Outlined.Tune, null, tint = ext.frost, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("冻结与唤醒策略", style = MaterialTheme.typography.titleSmall)
-                                val modeTxt = if (cfg.freezeMethod == FreezeMethod.DISABLE) "停用" else "挂起"
-                                val delayTxt = if (cfg.smartFreezeDelaySeconds == 0) "立即" else "${cfg.smartFreezeDelaySeconds}s"
-                                val fgTxt = if (cfg.smartFreezeSkipForeground) "前台保护" else "含前台"
-                                val wakeTxt = if (cfg.enableOnLaunchEnabled) "智能唤醒开" else "唤醒关"
-                                Text(
-                                    text = "${if (cfg.smartFreezeScreenOffEnabled) "熄屏$delayTxt" else "手动"} · $modeTxt · $fgTxt · $wakeTxt",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Icon(
-                                Icons.Outlined.ExpandMore,
-                                contentDescription = if (strategyExpanded) "收起策略" else "展开策略",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.rotate(chevronRotation)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (activeFreezeCount > 0) "$activeFreezeCount 个已激活待冻结" else "名单应用均已冻结",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            val modeTxt = if (cfg.freezeMethod == FreezeMethod.SUSPEND) "挂起暗色图标" else "停用隐藏图标"
+                            val screenOffTxt = if (cfg.smartFreezeScreenOffEnabled) {
+                                if (cfg.smartFreezeDelaySeconds == 0) "熄屏即冻" else "熄屏 ${cfg.smartFreezeDelaySeconds}s"
+                            } else "仅手动"
+                            Text(
+                                text = "名单 ${freezeSet.size} · $screenOffTxt · $modeTxt",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-
-                        AnimatedVisibility(
-                            visible = strategyExpanded,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                        Button(
+                            onClick = { vm.freezeAllSmartFreeze() },
+                            enabled = !state.busy,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                HorizontalDivider(color = ext.subtleDivider)
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("熄屏自动冻结", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        Text("锁屏后自动冻结名单内活跃应用", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Switch(
-                                        checked = cfg.smartFreezeScreenOffEnabled,
-                                        onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeScreenOffEnabled = v) } }
-                                    )
-                                }
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("智能唤醒（含支付/分享/深链）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        Text("被其他应用调用、分享或支付跳转时自动解冻", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                    Switch(
-                                        checked = cfg.enableOnLaunchEnabled,
-                                        onCheckedChange = { v -> vm.updateConfig { it.copy(enableOnLaunchEnabled = v) } }
-                                    )
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    FilterChip(
-                                        selected = cfg.smartFreezeSkipForeground,
-                                        onClick = { vm.updateConfig { it.copy(smartFreezeSkipForeground = !it.smartFreezeSkipForeground) } },
-                                        label = { Text("前台不冻结") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.smartFreezeSkipAudio,
-                                        onClick = { vm.updateConfig { it.copy(smartFreezeSkipAudio = !it.smartFreezeSkipAudio) } },
-                                        label = { Text("播音不冻结") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.smartFreezeSkipNotification,
-                                        onClick = { vm.updateConfig { it.copy(smartFreezeSkipNotification = !it.smartFreezeSkipNotification) } },
-                                        label = { Text("有通知不冻") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.smartFreezeOnTaskRemovedEnabled,
-                                        onClick = { vm.updateConfig { it.copy(smartFreezeOnTaskRemovedEnabled = !it.smartFreezeOnTaskRemovedEnabled) } },
-                                        label = { Text("划卡自动冻") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.enableOnLaunchByDefault,
-                                        onClick = { vm.updateConfig { it.copy(enableOnLaunchByDefault = !it.enableOnLaunchByDefault) } },
-                                        label = { Text("默认开启唤醒") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.smartFreezeShowTips,
-                                        onClick = { vm.updateConfig { it.copy(smartFreezeShowTips = !it.smartFreezeShowTips) } },
-                                        label = { Text("冻结弹窗提示") }
-                                    )
-                                }
-                                DelayChipRow("熄屏延迟", cfg.smartFreezeDelaySeconds) { sec ->
-                                    vm.updateConfig { it.copy(smartFreezeDelaySeconds = sec) }
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("模式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    FilterChip(
-                                        selected = cfg.freezeMethod == FreezeMethod.DISABLE,
-                                        onClick = { vm.updateConfig { it.copy(freezeMethod = FreezeMethod.DISABLE) } },
-                                        label = { Text("停用 (彻底隔离)") }
-                                    )
-                                    FilterChip(
-                                        selected = cfg.freezeMethod == FreezeMethod.SUSPEND,
-                                        onClick = { vm.updateConfig { it.copy(freezeMethod = FreezeMethod.SUSPEND) } },
-                                        label = { Text("挂起 (灰图标)") }
-                                    )
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    AssistChip(onClick = { vm.unfreezeAllSmartFreeze() }, label = { Text("解冻全部") }, leadingIcon = { Icon(Icons.Outlined.WbSunny, null, Modifier.size(16.dp)) })
-                                    AssistChip(onClick = { vm.pinDrawerShortcut() }, label = { Text("固定冻结抽屉") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(16.dp)) })
-                                    AssistChip(onClick = { vm.pinFreezeAllShortcut() }, label = { Text("固定一键冻结") }, leadingIcon = { Icon(Icons.Outlined.PushPin, null, Modifier.size(16.dp)) })
-                                }
-                            }
+                            Icon(Icons.Outlined.AcUnit, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text(if (activeFreezeCount > 0) "一键冻结" else "全已冻", maxLines = 1)
                         }
+                    }
+
+                    NoctisDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        HeaderToolButton(
+                            icon = Icons.Outlined.Apps,
+                            label = "抽屉",
+                            modifier = Modifier.weight(1f),
+                            onClick = { context.startActivity(Intent(context, FreezeDrawerActivity::class.java)) }
+                        )
+                        val depGrpCount = cfg.freezeDependencies.size + cfg.freezeGroups.size
+                        HeaderToolButton(
+                            icon = Icons.Outlined.Link,
+                            label = if (depGrpCount > 0) "分组($depGrpCount)" else "分组依赖",
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                depInitApp = null
+                                showGroupsDepsSheet = true
+                            }
+                        )
+                        HeaderToolButton(
+                            icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
+                            label = if (state.installedProxyApps.isNotEmpty()) "代理(${state.installedProxyApps.size})" else "代理",
+                            modifier = Modifier.weight(1f),
+                            onClick = { showProxyManagerSheet = true }
+                        )
+                        HeaderToolButton(
+                            icon = Icons.Outlined.Tune,
+                            label = "策略",
+                            modifier = Modifier.weight(1f),
+                            onClick = { showStrategySheet = true }
+                        )
                     }
                 }
             }
 
-            // 2. Pill Search Bar & Gliding Segmented Pill Filter
-            item(key = "freeze_search") {
-                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            // 2. Search + System Toggle + Single Segmented Control
+            item(key = "freeze_controls") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -355,33 +266,14 @@ fun FreezeScreen(
                         NoctisSearchBar(
                             query = query,
                             onQueryChange = { query = it },
-                            placeholder = "搜索应用（显示 ${filtered.size}）",
+                            placeholder = "搜索应用（${filtered.size}）",
                             modifier = Modifier.weight(1f)
                         )
-                        Surface(
-                            modifier = Modifier
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(23.dp))
-                                .bounceClick(scaleDown = 0.94f, haptic = true) { showSystem = !showSystem },
-                            shape = RoundedCornerShape(23.dp),
-                            color = if (showSystem) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(
-                                0.6.dp,
-                                if (showSystem) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else ext.cardBorder
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "系统",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (showSystem) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (showSystem) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        NoctisTogglePill(
+                            label = "系统",
+                            selected = showSystem,
+                            onClick = { showSystem = !showSystem }
+                        )
                     }
 
                     NoctisSegmentedControl(
@@ -392,29 +284,49 @@ fun FreezeScreen(
                 }
             }
 
-            // 3. App Cards with smooth animateItem()
-            items(filtered, key = { it.userPkg.toKey() }) { app ->
-                val inFreeze = app.userPkg in freezeSet
-                val installedProxy = proxyByTarget[app.userPkg]
-                NoctisCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateItem(),
-                    cornerRadius = 20.dp,
-                    containerColor = if (inFreeze) {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
-                    }
-                ) {
-                    Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 44.dp)
+            // 3. Clean Single-Row App List
+            if (filtered.isEmpty()) {
+                item(key = "freeze_empty") {
+                    NoctisEmptyState(
+                        title = "没有匹配的应用",
+                        subtitle = "尝试清空搜索词或切换上方筛选分类",
+                        icon = Icons.Outlined.AcUnit
+                    )
+                }
+            } else {
+                items(filtered, key = { it.userPkg.toKey() }) { app ->
+                    val inFreeze = app.userPkg in freezeSet
+                    val installedProxy = proxyByTarget[app.userPkg]
+                    NoctisCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateItem(),
+                        cornerRadius = 16.dp,
+                        containerColor = if (inFreeze) {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        onClick = {
+                            if (inFreeze || app.isFrozen) {
+                                actionSheetApp = app
+                            } else {
+                                vm.toggleSmartFreeze(app.userPkg)
+                            }
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 42.dp)
                             Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
                                         text = app.label,
@@ -424,53 +336,41 @@ fun FreezeScreen(
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
-                                    if (app.isFrozen) NoctisPillBadge(if (app.isSuspended) "已挂起" else "已冻结", ext.frost)
-                                    else if (app.isRunning) NoctisPillBadge("运行中", ext.emerald)
+                                    if (app.isFrozen) {
+                                        NoctisPillBadge(if (app.isSuspended) "已挂起" else "已冻结", ext.frost)
+                                    } else if (app.isRunning) {
+                                        NoctisPillBadge("运行中", ext.emerald)
+                                    }
                                     if (installedProxy != null) NoctisPillBadge("代理", ext.violet)
+                                    val depCount = cfg.freezeDependencies[app.userPkg]?.size ?: 0
+                                    if (depCount > 0) NoctisPillBadge("依赖$depCount", ext.teal)
                                 }
                                 Text(
-                                    text = if (installedProxy != null) "代理名：${installedProxy.label} · ${app.userPkg.packageName}" else app.userPkg.packageName,
+                                    text = if (installedProxy != null) "代理：${installedProxy.label} · ${app.userPkg.packageName}" else app.userPkg.packageName,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Switch(checked = inFreeze, onCheckedChange = { vm.toggleSmartFreeze(app.userPkg) })
-                        }
-
-                        if (inFreeze || app.isFrozen) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                ActionMicroPill(
-                                    text = if (installedProxy != null) "改名/管理代理" else "创建代理",
-                                    icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
-                                    tint = ext.violet,
-                                    onClick = { proxyTargetApp = app }
-                                )
-                                ActionMicroPill(
-                                    text = "快捷方式",
-                                    icon = Icons.Outlined.PushPin,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    onClick = { vm.pinAppShortcut(app) }
-                                )
-                                ActionMicroPill(
-                                    text = "启动",
-                                    icon = Icons.Outlined.PlayArrow,
-                                    tint = ext.emerald,
-                                    onClick = { vm.launchApp(app) }
-                                )
-                                ActionMicroPill(
-                                    text = if (app.isFrozen) "解冻" else "冻结",
-                                    icon = if (app.isFrozen) Icons.Outlined.WbSunny else Icons.Outlined.AcUnit,
-                                    tint = if (app.isFrozen) ext.amber else ext.frost,
-                                    onClick = { if (app.isFrozen) vm.unfreezeSingle(app) else vm.freezeSingle(app) }
-                                )
+                            if (inFreeze || app.isFrozen) {
+                                IconButton(
+                                    onClick = { actionSheetApp = app },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.MoreVert,
+                                        contentDescription = "应用操作",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
+                            Spacer(Modifier.width(4.dp))
+                            Switch(
+                                checked = inFreeze,
+                                onCheckedChange = { vm.toggleSmartFreeze(app.userPkg) }
+                            )
                         }
                     }
                 }
@@ -478,7 +378,272 @@ fun FreezeScreen(
         }
     }
 
-    // Thumb-friendly Single-App Proxy Create / Rename / In-place Update BottomSheet
+    // Strategy Settings BottomSheet
+    if (showStrategySheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val delayOptions = listOf(0 to "立即", 5 to "5秒", 15 to "15秒", 30 to "30秒", 60 to "1分", 300 to "5分")
+        val delayIndex = delayOptions.indexOfFirst { it.first == cfg.smartFreezeDelaySeconds }.coerceAtLeast(0)
+
+        ModalBottomSheet(
+            onDismissRequest = { showStrategySheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text("冻结与唤醒策略", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+
+                // Core toggles
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    NoctisSwitchRow(
+                        title = "熄屏自动冻结",
+                        subtitle = "锁屏后自动冻结名单内活跃应用",
+                        checked = cfg.smartFreezeScreenOffEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeScreenOffEnabled = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "智能唤醒",
+                        subtitle = "被其他应用调用、分享、支付或深链跳转时自动解冻",
+                        checked = cfg.enableOnLaunchEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(enableOnLaunchEnabled = v) } }
+                    )
+                }
+
+                // Freeze method & delay
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("冻结方式")
+                    NoctisSegmentedControl(
+                        items = listOf("挂起（暗色图标·推荐）", "停用（隐藏图标）"),
+                        selectedIndex = if (cfg.freezeMethod == FreezeMethod.SUSPEND) 0 else 1,
+                        onSelect = { idx ->
+                            vm.updateConfig { it.copy(freezeMethod = if (idx == 0) FreezeMethod.SUSPEND else FreezeMethod.DISABLE) }
+                        }
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("熄屏延迟")
+                    NoctisInlineOptionRow(
+                        options = delayOptions.map { it.second },
+                        selectedIndex = delayIndex,
+                        onSelect = { idx ->
+                            vm.updateConfig { it.copy(smartFreezeDelaySeconds = delayOptions[idx].first) }
+                        }
+                    )
+                }
+
+                // Protection & behavior switches
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("保护与行为")
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        NoctisSwitchRow(
+                            title = "前台应用不冻结",
+                            checked = cfg.smartFreezeSkipForeground,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeSkipForeground = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "正在播放音频不冻结",
+                            checked = cfg.smartFreezeSkipAudio,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeSkipAudio = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "存在通知时不冻结",
+                            checked = cfg.smartFreezeSkipNotification,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeSkipNotification = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "划掉最近任务自动冻结",
+                            checked = cfg.smartFreezeOnTaskRemovedEnabled,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeOnTaskRemovedEnabled = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "新增应用默认开启智能唤醒",
+                            checked = cfg.enableOnLaunchByDefault,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(enableOnLaunchByDefault = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "冻结后显示提示",
+                            checked = cfg.smartFreezeShowTips,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(smartFreezeShowTips = v) } }
+                        )
+                    }
+                }
+
+                // Batch & shortcut actions
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSectionHeader("批量与桌面快捷")
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                        NoctisActionRow(
+                            title = "解冻全部名单应用",
+                            icon = Icons.Outlined.WbSunny,
+                            iconTint = ext.amber,
+                            onClick = {
+                                showStrategySheet = false
+                                vm.unfreezeAllSmartFreeze()
+                            }
+                        )
+                        NoctisDivider(insetStart = 60.dp)
+                        NoctisActionRow(
+                            title = "固定「冻结抽屉」到桌面",
+                            icon = Icons.Outlined.PushPin,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            onClick = {
+                                showStrategySheet = false
+                                vm.pinDrawerShortcut()
+                            }
+                        )
+                        NoctisDivider(insetStart = 60.dp)
+                        NoctisActionRow(
+                            title = "固定「一键冻结」到桌面",
+                            icon = Icons.Outlined.PushPin,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            onClick = {
+                                showStrategySheet = false
+                                vm.pinFreezeAllShortcut()
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Per-App Quick Actions BottomSheet (replaces 4 wrapped micro-pills under every card!)
+    actionSheetApp?.let { app ->
+        val inFreeze = app.userPkg in freezeSet
+        val installedProxy = proxyByTarget[app.userPkg]
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+        ModalBottomSheet(
+            onDismissRequest = { actionSheetApp = null },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 46.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(app.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            app.userPkg.packageName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    NoctisPillBadge(
+                        text = if (app.isFrozen) "已冻结" else "已激活",
+                        tint = if (app.isFrozen) ext.frost else ext.emerald
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            actionSheetApp = null
+                            vm.launchApp(app)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("启动应用")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            actionSheetApp = null
+                            if (app.isFrozen) vm.unfreezeSingle(app) else vm.freezeSingle(app)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(if (app.isFrozen) Icons.Outlined.WbSunny else Icons.Outlined.AcUnit, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (app.isFrozen) "临时解冻" else "立即冻结")
+                    }
+                }
+
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    val curDepCount = cfg.freezeDependencies[app.userPkg]?.size ?: 0
+                    NoctisActionRow(
+                        title = "设置依赖应用（自动解冻）",
+                        subtitle = if (curDepCount > 0) "已关联 $curDepCount 个依赖框架，启动时自动先解冻" else "如 ReVanced 关联 microG / GmsCore",
+                        icon = Icons.Outlined.Link,
+                        iconTint = ext.teal,
+                        onClick = {
+                            actionSheetApp = null
+                            depInitApp = app
+                            showGroupsDepsSheet = true
+                        }
+                    )
+                    NoctisDivider(insetStart = 60.dp)
+                    NoctisActionRow(
+                        title = if (installedProxy != null) "改名或管理代理应用" else "创建独立代理应用",
+                        subtitle = if (installedProxy != null) "当前代理：${installedProxy.label}" else "冻结后桌面不消失，点开秒醒",
+                        icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
+                        iconTint = ext.violet,
+                        onClick = {
+                            actionSheetApp = null
+                            proxyTargetApp = app
+                        }
+                    )
+                    NoctisDivider(insetStart = 60.dp)
+                    NoctisActionRow(
+                        title = "固定桌面快捷方式",
+                        subtitle = "添加启动快捷方式到主屏幕",
+                        icon = Icons.Outlined.PushPin,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            actionSheetApp = null
+                            vm.pinAppShortcut(app)
+                        }
+                    )
+                    if (inFreeze) {
+                        NoctisDivider(insetStart = 60.dp)
+                        NoctisActionRow(
+                            title = "移出智能冻结名单",
+                            icon = Icons.Outlined.DeleteOutline,
+                            iconTint = ext.rose,
+                            showChevron = false,
+                            onClick = {
+                                actionSheetApp = null
+                                vm.toggleSmartFreeze(app.userPkg)
+                            }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    // Single-App Proxy Create / Rename / Update BottomSheet
     proxyTargetApp?.let { app ->
         val existing = proxyByTarget[app.userPkg]
         val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
@@ -506,12 +671,12 @@ fun FreezeScreen(
                     AppIconImage(app.userPkg.packageName, app.label, false, size = 46.dp)
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = if (existing != null) "管理「${app.label}」代理应用" else "创建「${app.label}」独立代理应用",
+                            text = if (existing != null) "管理「${app.label}」代理应用" else "创建「${app.label}」独立代理",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (existing != null) "支持直接改名或换图标原位静默更新，无需卸载重装" else "桌面与 Tasker 均可见，冻结后不消失、点开秒醒",
+                            text = if (existing != null) "支持直接改名或换图标原位静默更新" else "桌面与 Tasker 均可见，冻结后不消失",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -521,25 +686,19 @@ fun FreezeScreen(
                 OutlinedTextField(
                     value = customLabel,
                     onValueChange = { customLabel = it },
-                    label = { Text("代理图标显示名称（如 $defaultLabel）") },
+                    label = { Text("代理图标名称（如 $defaultLabel）") },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("右下角添加雪花微标", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("关闭则使用 100% 原版应用图标", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Switch(checked = addSnowflakeBadge, onCheckedChange = { addSnowflakeBadge = it })
-                    }
+                    NoctisSwitchRow(
+                        title = "右下角添加雪花微标",
+                        subtitle = "关闭则使用原版应用图标",
+                        checked = addSnowflakeBadge,
+                        onCheckedChange = { addSnowflakeBadge = it }
+                    )
                 }
 
                 if (existing != null) {
@@ -554,7 +713,7 @@ fun FreezeScreen(
                     if (existing != null) {
                         OutlinedButton(
                             enabled = !state.busy,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             onClick = {
                                 proxyTargetApp = null
                                 vm.uninstallProxyApp(existing.proxyPackageName, existing.label) { intent ->
@@ -570,7 +729,7 @@ fun FreezeScreen(
                     }
                     Button(
                         enabled = !state.busy,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         onClick = {
                             val label = customLabel.trim().ifBlank { defaultLabel }
                             proxyTargetApp = null
@@ -580,16 +739,16 @@ fun FreezeScreen(
                         },
                         modifier = Modifier.weight(1.4f)
                     ) {
-                        Text(if (existing != null) "原位更新代理" else "立即静默创建")
+                        Text(if (existing != null) "原位更新代理" else "立即创建")
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
 
-    // Thumb-friendly Batch Proxy App Manager BottomSheet
+    // Batch Proxy Manager BottomSheet
     if (showProxyManagerSheet) {
         val freezeApps = remember(state.apps, freezeSet) {
             state.apps
@@ -618,7 +777,7 @@ fun FreezeScreen(
                     Column {
                         Text("独立代理应用管理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "已创建 ${state.installedProxyApps.size} 个 · 支持桌面、Tasker 与抽屉秒醒",
+                            "已创建 ${state.installedProxyApps.size} 个 · 冻结后桌面常驻、点开秒醒",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -629,14 +788,12 @@ fun FreezeScreen(
                     }
                 }
 
-                HorizontalDivider(color = ext.subtleDivider)
+                NoctisDivider()
 
                 if (freezeApps.isEmpty()) {
-                    Text(
-                        "智能冻结名单为空，请先勾选需要冻结的应用。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 12.dp)
+                    NoctisEmptyState(
+                        title = "智能冻结名单为空",
+                        subtitle = "请先在列表中开启需要冻结的应用"
                     )
                 } else {
                     LazyColumn(
@@ -646,7 +803,7 @@ fun FreezeScreen(
                         items(freezeApps, key = { "px_${it.userPkg.toKey()}" }) { app ->
                             val existing = proxyByTarget[app.userPkg]
                             val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
-                            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -656,12 +813,12 @@ fun FreezeScreen(
                                     AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 36.dp)
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (app.userPkg.userId != 0) NoctisPillBadge("双开${app.userPkg.userId}", ext.amber)
                                         }
                                         Text(
-                                            if (existing != null) "已创建：${existing.label}" else "将创建：$defaultLabel",
+                                            if (existing != null) "已创建：${existing.label}" else "默认名：$defaultLabel",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (existing != null) ext.violet else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -674,7 +831,7 @@ fun FreezeScreen(
                                                 proxyTargetApp = app
                                             }
                                         ) {
-                                            Icon(Icons.Outlined.Edit, "改名或更新代理", tint = ext.frost)
+                                            Icon(Icons.Outlined.Edit, "改名或更新代理", tint = MaterialTheme.colorScheme.primary)
                                         }
                                         IconButton(
                                             enabled = !state.busy,
@@ -689,7 +846,7 @@ fun FreezeScreen(
                                     } else {
                                         FilledTonalButton(
                                             enabled = !state.busy,
-                                            shape = RoundedCornerShape(14.dp),
+                                            shape = RoundedCornerShape(12.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                             onClick = {
                                                 vm.createProxyApp(app.userPkg, defaultLabel, addSnowflakeBadge) { intent ->
@@ -704,35 +861,52 @@ fun FreezeScreen(
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showGroupsDepsSheet) {
+        FreezeGroupsAndDepsSheet(
+            state = state,
+            vm = vm,
+            initialMainAppForDep = depInitApp,
+            onDismiss = {
+                showGroupsDepsSheet = false
+                depInitApp = null
+            }
+        )
     }
 }
 
 @Composable
-private fun ActionMicroPill(
-    text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    tint: Color,
+private fun HeaderToolButton(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .bounceClick(scaleDown = 0.94f, haptic = true, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        color = tint.copy(alpha = 0.12f),
-        border = BorderStroke(0.5.dp, tint.copy(alpha = 0.25f))
+    Row(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 11.dp, horizontal = 4.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(icon, null, tint = tint, modifier = Modifier.size(14.dp))
-            Text(text, style = MaterialTheme.typography.labelSmall, color = tint, fontWeight = FontWeight.SemiBold)
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
