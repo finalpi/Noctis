@@ -76,8 +76,11 @@ import io.github.noctis.model.ProfileRule
 import io.github.noctis.model.ProfileTrigger
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
+import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -792,30 +795,8 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "dual_risk_banner") {
-            NoctisCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = 18.dp,
-                containerColor = ext.amber.copy(alpha = 0.12f)
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = ext.amber, modifier = Modifier.size(18.dp))
-                        Text(
-                            "微信等强风控应用双开风险提示",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ext.amber
-                        )
-                    }
-                    Text(
-                        "• Noctis 使用 Android 原生多用户/分身空间（非虚拟容器改包），但微信、QQ 等强风控应用内置了厂商分身白名单，会通过底层 UID（User ID）、/data/user 路径与 ROM 系统属性校验是否为厂商官方分身。\n" +
-                            "• 在非厂商白名单空间（如新建的 User 10/11）中登录微信，会拉高账号环境风控权重（哪怕当下未立即提示，后续叠加协议、插件或异常环境时也极易直接进小黑屋/封号）。\n" +
-                            "• 无法通过伪装小米等机型安全绕过：微信原生库直接校验内核 UID、数据路径与系统属性，强行注入或伪装机型反而更容易触发重度风控。\n" +
-                            "• 建议：如手机 ROM 自带系统应用分身（通常为 User 999），请优先使用系统自带分身；自建空间请勿登录重要微信号，仅用于普通应用、浏览器、Telegram 或测试账号。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            RouteHelpRegistry.guideFor(FeatureRoute.DUAL_APPS)?.let { g ->
+                NoctisFirstTimeGuide(guide = g)
             }
         }
 

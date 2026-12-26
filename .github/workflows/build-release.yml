@@ -133,14 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **全新 Noctis 应用图标（方案 B2 · 无双边极简冰霜 N）**：
-            - 全套 \`mdpi~xxxhdpi\` 自适应前景图标 + 径向暗夜背景矢量 + Pixel Material You 单色主题图标（\`ic_launcher_monochrome.xml\`），彻底去除双层倒角，圆形/圆角方形桌面完美居中。
-          - **虚拟相册核心重构（Android 17 实机反编译 \`MediaProviderGoogle.apk\` 定位根治）**：
-            - 直接 Hook \`LocalCallingIdentity\`（\`checkCallingPermissionImages/Video/UserSelected\`、\`isLegacyReadInternal\`、\`shouldBypassDatabaseInternal\`）+ \`AccessChecker.getWhereForUserSelectedMatch\`，从 Android 原生权限引擎层统一管控 MediaStore 与 C++ FUSE（无论微信给的是全部权限还是有限照片权限，全部原生隔离相机私密图并自动放行截图目录 + \`NoctisShare\` 合集 + 临时放行图）；
-            - 新增「同步截图到 NoctisShare 合集相册」一键按钮（有 Root 优先 \`ln\` 硬链接零占用，零 Root 自动镜像去重）。
-          - **相似功能大幅整合 + 内置 GitHub 检查更新**：
-            - 「冻结」页合并为 **冻结与休眠**（智能冻结 | 乖巧休眠）；工具箱 26 项零散入口精简整合为 6 大聚合中心（后台综合治理、防误操作保护、隐匿与卡片防窥、跳转与快捷净化、通知与音频中心、全部应用与最近）；
-            - 首页设置与工具箱均新增 **检查更新**（直连 GitHub Releases，支持展示更新日志并一键下载最新 APK）。
+          - **全面界面瘦身与首次引导收纳**：
+            - 新增统一 **首次引导机制（\`NoctisFirstTimeGuide\`）**：虚拟相册、经典双开、推送代收、优化模板等页面仅在首次进入时展示精简引导卡片，点击「知道了」即永久收起不再占屏；
+            - 全应用顶栏统一新增 **\`?\` 使用说明按钮**（\`RouteHelpRegistry\`），任何页面随时点右上角 \`?\` 即可滑出该页完整说明、注意事项与原理解析；
+            - 清理了后台治理、防误操作保护、隐私伪装、推送代收与首页设置弹窗里的大段重复说明文案和冗余诊断卡片，让界面直接聚焦应用列表与核心开关。
+          - 包含 \`v0.1.11\` 的新图标 B2、Android 17 虚拟相册底层重构、工具箱 6 大聚合中心与内置检查更新。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

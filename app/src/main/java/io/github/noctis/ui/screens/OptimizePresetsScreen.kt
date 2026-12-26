@@ -78,8 +78,11 @@ import io.github.noctis.model.TemplateRuleAction
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
+import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
@@ -192,6 +195,12 @@ fun OptimizePresetsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                item(key = "presets_first_guide") {
+                    RouteHelpRegistry.guideFor(FeatureRoute.OPTIMIZE_PRESETS)?.let { g ->
+                        NoctisFirstTimeGuide(guide = g)
+                    }
+                }
+
                 // --- Section 1: User Custom Templates ---
                 item(key = "custom_header") {
                     Row(
@@ -244,7 +253,7 @@ fun OptimizePresetsScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        "自由组合冻结、防摇一摇、拦自启、防互跳等规则，可提前绑定任意应用，也可应用时临时挑选。",
+                                        "自由组合规则，随时绑定或临时选应用",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

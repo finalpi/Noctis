@@ -176,7 +176,7 @@ fun AppTogglePolicyScreen(
                     if (masterSwitchLabel != null && onMasterToggle != null) {
                         NoctisSwitchRow(
                             title = masterSwitchLabel,
-                            subtitle = description,
+                            subtitle = null,
                             checked = masterChecked,
                             onCheckedChange = onMasterToggle
                         )
@@ -211,15 +211,6 @@ fun AppTogglePolicyScreen(
                         }
                     }
                 }
-            }
-        } else if (description.isNotBlank()) {
-            item(key = "policy_desc") {
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
             }
         }
 

@@ -344,8 +344,8 @@ fun HomeGridScreen(
                         NoctisDivider(insetStart = 60.dp)
                         NoctisActionRow(
                             title = "一键优化与 AI 配置模板",
-                            subtitle = "内置国产毒瘤/防摇一摇/代收方案，支持导出给 AI 修改再导入",
-                            trailingText = "6 套方案",
+                            subtitle = "内置预设 · 自定义模板 · AI JSON",
+                            trailingText = "${6 + cfg.customTemplates.size} 套",
                             icon = Icons.Outlined.AutoAwesome,
                             iconTint = ext.violet,
                             onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) }
@@ -392,22 +392,22 @@ fun HomeGridScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         HomeSummaryTile(
-                            title = "后台限制",
+                            title = "后台治理",
                             primaryMetric = "${cfg.bgRestrictPkgs.size}",
-                            subtitle = "自启拦截 ${cfg.startBlockPkgs.size} 个",
+                            subtitle = "自启 ${cfg.startBlockPkgs.size} · 常驻 ${cfg.residentPkgs.size}",
                             icon = Icons.Outlined.PauseCircleOutline,
                             accent = ext.amber,
                             modifier = Modifier.weight(1f),
-                            onClick = { onNavigate(FeatureRoute.BG_RESTRICT) }
+                            onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) }
                         )
                         HomeSummaryTile(
-                            title = "隐私与保护",
-                            primaryMetric = "${cfg.appLockPkgs.size + cfg.privacyCheats.size}",
-                            subtitle = "应用锁 ${cfg.appLockPkgs.size} · 隐匿 ${cfg.privacyCheats.size}",
+                            title = "虚拟相册",
+                            primaryMetric = if (cfg.virtualGalleryEnabled) "已开" else "未开",
+                            subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · ${cfg.virtualGalleryTempItems.count { it.isActive() }} 临时",
                             icon = Icons.Outlined.Shield,
                             accent = ext.violet,
                             modifier = Modifier.weight(1f),
-                            onClick = { onNavigate(FeatureRoute.TOOLBOX) }
+                            onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) }
                         )
                     }
                 }
@@ -440,11 +440,6 @@ fun HomeGridScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text("设置与迁移", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "一键加速仅强停「后台运行限制」中正在运行的应用并温和回收空缓存，自动保护输入法、无障碍、前台、播音与常驻白名单。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     NoctisSwitchRow(

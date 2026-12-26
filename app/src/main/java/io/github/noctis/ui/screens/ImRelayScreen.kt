@@ -59,8 +59,11 @@ import io.github.noctis.model.DomesticImPresets
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.service.ImPushDelegateReceiver
 import io.github.noctis.ui.AppIconImage
+import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
@@ -257,43 +260,35 @@ fun ImRelayScreen(
                     }
                 }
 
-                item(key = "im_hook_diag") {
-                    val hookStatus = state.runtimeStatus?.hooks?.get("AMS.pushDelegate").orEmpty()
-                    val hookOk = hookStatus.startsWith("OK")
-                    val delegatedCount = state.runtimeStatus?.events?.count { it.type == "IM_RELAY" } ?: 0
-                    NoctisCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 16.dp,
-                        containerColor = if (hookOk) ext.emerald.copy(alpha = 0.10f)
-                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
-                    ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                item(key = "im_first_guide") {
+                    RouteHelpRegistry.guideFor(FeatureRoute.IM_RELAY)?.let { g ->
+                        NoctisFirstTimeGuide(guide = g)
+                    }
+                }
+
+                val hookStatus = state.runtimeStatus?.hooks?.get("AMS.pushDelegate").orEmpty()
+                val hookOk = hookStatus.startsWith("OK")
+                val delegatedCount = state.runtimeStatus?.events?.count { it.type == "IM_RELAY" } ?: 0
+                if (!hookOk) {
+                    item(key = "im_hook_diag") {
+                        NoctisCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            containerColor = ext.amber.copy(alpha = 0.10f),
+                            borderColor = ext.amber.copy(alpha = 0.28f)
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (hookOk) "推送代收内核已就绪" else "推送代收 Hook 未激活",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (hookOk) ext.emerald else ext.rose
+                                    text = "推送代收 Hook 未激活（重启一次生效）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.amber
                                 )
-                                NoctisPillBadge(
-                                    text = if (hookOk) "已拦截 $delegatedCount 次" else hookStatus.ifBlank { "等待重启" },
-                                    tint = if (hookOk) ext.emerald else ext.amber
-                                )
+                                NoctisPillBadge(text = hookStatus.ifBlank { "待重启" }, tint = ext.amber)
                             }
-                            Text(
-                                text = if (hookOk) {
-                                    "Hook: $hookStatus · 需先冻结/强停目标 IM 后台，断开原长连接后才会走 FCM 代收"
-                                } else {
-                                    "状态: ${hookStatus.ifBlank { "未连接" }}（请更新并重启一次以激活 Android 14–17 BroadcastController Hook）"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }
@@ -302,7 +297,7 @@ fun ImRelayScreen(
                     NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                         NoctisSwitchRow(
                             title = "启用推送代收（实验性）",
-                            subtitle = "实验性功能，可能存在漏推或丢消息；在系统层截获 FCM / 厂商推送广播并免唤醒代发通知",
+                            subtitle = if (hookOk) "可能丢消息 · 内核就绪（已拦截 $delegatedCount 次）" else "实验性功能 · 可能漏推或丢消息",
                             checked = cfg.imRelayEnabled,
                             onCheckedChange = { v -> vm.updateConfig { it.copy(imRelayEnabled = v) } }
                         )

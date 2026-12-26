@@ -82,8 +82,11 @@ import androidx.core.content.ContextCompat
 import io.github.noctis.model.VirtualGalleryPolicy
 import io.github.noctis.model.VirtualGalleryTempItem
 import io.github.noctis.ui.AppIconImage
+import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.VirtualGalleryMediaHelper
 import io.github.noctis.ui.VirtualGalleryPreviewItem
 import io.github.noctis.ui.VirtualGalleryShareActivity
@@ -237,6 +240,12 @@ fun VirtualGalleryScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomInset + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    item(key = "vg_first_guide") {
+                        RouteHelpRegistry.guideFor(FeatureRoute.VIRTUAL_GALLERY)?.let { g ->
+                            NoctisFirstTimeGuide(guide = g)
+                        }
+                    }
+
                     item(key = "vg_quick_actions") {
                         NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -278,17 +287,12 @@ fun VirtualGalleryScreen(
                                 ) {
                                     Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("同步截图到「NoctisShare」合集相册", maxLines = 1)
+                                    Text("同步截图到 NoctisShare 合集", maxLines = 1)
                                 }
                                 NoctisInlineOptionRow(
                                     options = ttlOptions.map { it.first },
                                     selectedIndex = ttlIdx,
                                     onSelect = { ttlIdx = it }
-                                )
-                                Text(
-                                    text = "推荐：在 Android 14–17 系统权限里把微信/TG 设为「仅允许访问选定的照片」，系统原生 100% 隐藏相机私密图，Noctis 会自动放行截图目录与 NoctisShare 合集（新截图自动出现，无需反复手选）。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -323,7 +327,7 @@ fun VirtualGalleryScreen(
                         item(key = "vg_temp_empty") {
                             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                                 Text(
-                                    "暂无临时放行照片。点击上方「临时放行照片」或在系统相册点「分享 → 放行到 Noctis 虚拟相册」，将自动通过硬链接 ln（Root 零占用）或临时镜像映射到独立相册「NoctisShare」，微信/TG 打开相册即可直接选择，撤销或到期后自动清除映射、绝不动原图。",
+                                    "暂无临时放行照片，点击上方添加或从系统相册分享放入 NoctisShare。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(14.dp)
@@ -496,7 +500,7 @@ fun VirtualGalleryScreen(
                         NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                             NoctisSwitchRow(
                                 title = "启用全局虚拟相册",
-                                subtitle = "拦截第三方应用的相册查询，仅展示下方允许的目录与临时放行的照片",
+                                subtitle = "仅展示允许目录与临时放行照片",
                                 checked = cfg.virtualGalleryEnabled,
                                 onCheckedChange = { v -> vm.updateConfig { it.copy(virtualGalleryEnabled = v) } }
                             )

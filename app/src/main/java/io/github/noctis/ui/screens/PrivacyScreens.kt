@@ -157,7 +157,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                     NoctisSwitchRow(
                         title = "启用隐匿伪装引擎",
-                        subtitle = "纯 LSP 系统级拦截：伪装 Android ID，或隐藏其他已安装的第三方应用列表",
+                        subtitle = "伪装 Android ID · 隐藏已安装应用列表",
                         checked = cfg.privacyCheatEnabled,
                         onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } }
                     )

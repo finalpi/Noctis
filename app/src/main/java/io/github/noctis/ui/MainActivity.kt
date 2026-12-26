@@ -51,6 +51,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.SpaceDashboard
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SpaceDashboard
@@ -210,8 +211,10 @@ private fun NoctisRoot(
     var tabDirection by remember { mutableIntStateOf(1) }
     var refreshSpinStep by remember { mutableIntStateOf(0) }
     var showHomeSettings by remember { mutableStateOf(false) }
+    var activeHelpGuide by remember { mutableStateOf<RouteGuide?>(null) }
 
     val currentRoute = backStack.last()
+    val currentGuide = remember(currentRoute) { RouteHelpRegistry.guideFor(currentRoute) }
     val isPrimaryScreen = backStack.size == 1 && currentRoute in PRIMARY_ROUTES
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -296,6 +299,16 @@ private fun NoctisRoot(
                     }
                 },
                 actions = {
+                    if (currentGuide != null) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeHelpGuide = currentGuide
+                            }
+                        ) {
+                            Icon(Icons.Outlined.HelpOutline, contentDescription = "使用说明")
+                        }
+                    }
                     if (currentRoute == FeatureRoute.HOME) {
                         IconButton(
                             onClick = {
@@ -476,6 +489,13 @@ private fun NoctisRoot(
                 }
             }
         }
+    }
+
+    activeHelpGuide?.let { guide ->
+        NoctisGuideBottomSheet(
+            guide = guide,
+            onDismiss = { activeHelpGuide = null }
+        )
     }
 
     if (state.showUpdateDialog) {
