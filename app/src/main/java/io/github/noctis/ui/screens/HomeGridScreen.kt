@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.noctis.root.RootProcessController
+import io.github.noctis.BuildConfig
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.FreezeDrawerActivity
 import io.github.noctis.ui.IconPackManager
@@ -463,6 +464,20 @@ fun HomeGridScreen(
                             installedIconPacks = IconPackManager.listInstalledIconPacks(context)
                             onSetShowSettingsSheet(false)
                             showIconPackDialog = true
+                        }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisActionRow(
+                        title = "检查更新",
+                        subtitle = state.updateInfo?.let {
+                            if (it.hasUpdate) "发现新版本 ${it.tagName}" else "当前已是最新版本"
+                        } ?: "从 GitHub Releases 检测新版本",
+                        trailingText = if (state.checkingUpdate) "检测中..." else "v${BuildConfig.VERSION_NAME}",
+                        icon = Icons.Outlined.Download,
+                        iconTint = ext.frost,
+                        onClick = {
+                            onSetShowSettingsSheet(false)
+                            vm.checkForUpdates(silent = false)
                         }
                     )
                 }

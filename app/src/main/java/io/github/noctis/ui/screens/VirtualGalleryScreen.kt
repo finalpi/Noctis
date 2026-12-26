@@ -263,19 +263,32 @@ fun VirtualGalleryScreen(
                                         Text("固定桌面", maxLines = 1)
                                     }
                                 }
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!hasMediaPerm) {
+                                            mediaPermLauncher.launch(requiredMediaPerms)
+                                        } else {
+                                            vm.syncScreenshotsToVirtualAlbum()
+                                            folderMediaRefreshSeq++
+                                        }
+                                    },
+                                    enabled = !state.busy,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Outlined.PhotoLibrary, null, Modifier.size(17.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("同步截图到「NoctisShare」合集相册", maxLines = 1)
+                                }
                                 NoctisInlineOptionRow(
                                     options = ttlOptions.map { it.first },
                                     selectedIndex = ttlIdx,
                                     onSelect = { ttlIdx = it }
                                 )
                                 Text(
-                                    text = if (cfg.virtualGalleryEnabled) {
-                                        "当前虚拟相册已开启 · ${cfg.virtualGalleryAllowedFolders.size} 个默认目录 · ${activeTempItems.size} 张临时放行"
-                                    } else {
-                                        "提示：虚拟相册开关当前未开启，可切到「规则配置」开启"
-                                    },
+                                    text = "推荐：在 Android 14–17 系统权限里把微信/TG 设为「仅允许访问选定的照片」，系统原生 100% 隐藏相机私密图，Noctis 会自动放行截图目录与 NoctisShare 合集（新截图自动出现，无需反复手选）。",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (cfg.virtualGalleryEnabled) ext.emerald else ext.amber
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }

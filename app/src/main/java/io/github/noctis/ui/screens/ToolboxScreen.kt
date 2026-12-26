@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.BuildConfig
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
@@ -102,10 +103,14 @@ fun ToolboxScreen(
     var query by remember { mutableStateOf("") }
 
     val sensorCount = cfg.sensorOffPkgSet().size
+    val bgRuleTotal = cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.taskRemovalCleanPkgs.size + cfg.residentPkgs.size
+    val protectTotal = cfg.preventUninstallPkgs.size + cfg.preventClearDataPkgs.size + cfg.preventUpdatePkgs.size
+    val privacyShieldTotal = cfg.privacyCheats.size + cfg.taskBlurPkgs.size
+    val jumpTotal = cfg.launchOtherAppRules.size + cfg.trampolineRules.size + cfg.hiddenShortcuts.size
 
     val sections = listOf(
         ToolSection(
-            title = "后台与应用管理",
+            title = "后台与优化",
             tint = ext.frost,
             tiles = listOf(
                 ToolTile(
@@ -115,44 +120,17 @@ fun ToolboxScreen(
                     icon = Icons.Outlined.AutoAwesome
                 ) { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) },
                 ToolTile(
-                    title = "后台运行",
-                    subtitle = if (cfg.bgRestrictPkgs.isNotEmpty()) "${cfg.bgRestrictPkgs.size} 个受限" else "熄屏自动强停",
-                    keywords = "息屏 强停 bg restrict",
+                    title = "后台综合治理",
+                    subtitle = if (bgRuleTotal > 0) "强停/自启/划卡/常驻 $bgRuleTotal 项" else "息屏强停 · 拦自启 · 划卡清 · 常驻",
+                    keywords = "后台 息屏 强停 自启 拦截 链式 划卡 任务清理 常驻 白名单 乖巧 bg restrict start block task resident",
                     icon = Icons.Outlined.PauseCircleOutline
-                ) { onNavigate(FeatureRoute.BG_RESTRICT) },
+                ) { onNavigate(FeatureRoute.BG_CONTROL_HUB) },
                 ToolTile(
-                    title = "后台启动",
-                    subtitle = if (cfg.startBlockPkgs.isNotEmpty()) "${cfg.startBlockPkgs.size} 个拦截" else "拦截关联唤醒",
-                    keywords = "自启 拦截 链式 start block",
-                    icon = Icons.Outlined.Block
-                ) { onNavigate(FeatureRoute.START_BLOCK) },
-                ToolTile(
-                    title = "任务清理",
-                    subtitle = if (cfg.taskRemovalCleanPkgs.size + cfg.recentForceExcludePkgs.size > 0) "${cfg.taskRemovalCleanPkgs.size + cfg.recentForceExcludePkgs.size} 项规则" else "划卡即清与卡片",
-                    keywords = "划卡 最近任务 隐藏 卡片 task",
-                    icon = Icons.Outlined.CleaningServices
-                ) { onNavigate(FeatureRoute.TASK_CLEAN) },
-                ToolTile(
-                    title = "后台保护",
-                    subtitle = if (cfg.residentPkgs.isNotEmpty()) "${cfg.residentPkgs.size} 个常驻" else "清理豁免白名单",
-                    keywords = "常驻 白名单 电池优化 resident",
-                    icon = Icons.Outlined.Shield
-                ) { onNavigate(FeatureRoute.RESIDENT) },
-                ToolTile(
-                    title = "最近打开",
-                    subtitle = "使用时间统计",
-                    keywords = "使用记录 历史 usage",
-                    icon = Icons.Outlined.History
-                ) {
-                    vm.loadRecentUsage()
-                    onNavigate(FeatureRoute.RECENT_APPS)
-                },
-                ToolTile(
-                    title = "全部应用",
-                    subtitle = if (state.apps.isNotEmpty()) "共 ${state.apps.size} 项" else "组件与策略详情",
-                    keywords = "组件 禁用 缓存 all apps",
+                    title = "全部应用与最近",
+                    subtitle = if (state.apps.isNotEmpty()) "共 ${state.apps.size} 项 · 组件与使用统计" else "组件管理与使用时间",
+                    keywords = "应用 组件 禁用 缓存 最近打开 使用记录 历史 all apps usage",
                     icon = Icons.Outlined.Apps
-                ) { onNavigate(FeatureRoute.ALL_APPS) }
+                ) { onNavigate(FeatureRoute.APPS_HUB) }
             )
         ),
         ToolSection(
@@ -178,59 +156,29 @@ fun ToolboxScreen(
                     icon = Icons.Outlined.AdminPanelSettings
                 ) { onNavigate(FeatureRoute.APP_OPS) },
                 ToolTile(
-                    title = "隐匿伪装",
-                    subtitle = if (cfg.privacyCheats.isNotEmpty()) "${cfg.privacyCheats.size} 个档案" else "伪装 ID 与应用列表",
-                    keywords = "imei android id 隐藏列表 cheat",
-                    icon = Icons.Outlined.VisibilityOff
-                ) { onNavigate(FeatureRoute.PRIVACY_CHEAT) },
-                ToolTile(
                     title = "关闭传感器",
                     subtitle = if (cfg.globalSensorOff) "全局已开启" else if (sensorCount > 0) "$sensorCount 个限制" else "拦截摇一摇广告",
                     keywords = "摇一摇 开屏广告 陀螺仪 sensor",
                     icon = Icons.Outlined.SensorsOff
                 ) { onNavigate(FeatureRoute.SENSOR_OFF) },
                 ToolTile(
-                    title = "卡片模糊",
-                    subtitle = if (cfg.taskBlurPkgs.isNotEmpty()) "${cfg.taskBlurPkgs.size} 个保护" else "多任务防窥遮罩",
-                    keywords = "后台 遮罩 隐私 blur",
-                    icon = Icons.Outlined.BlurOn
-                ) { onNavigate(FeatureRoute.TASK_BLUR) },
+                    title = "隐匿与卡片防窥",
+                    subtitle = if (privacyShieldTotal > 0) "$privacyShieldTotal 项配置 · 含隐私提醒" else "伪装 ID · 卡片模糊 · 敏感提醒",
+                    keywords = "imei android id 隐藏列表 卡片模糊 遮罩 隐私提醒 剪贴板 cheat blur",
+                    icon = Icons.Outlined.VisibilityOff
+                ) { onNavigate(FeatureRoute.PRIVACY_SHIELD_HUB) },
                 ToolTile(
-                    title = "隐私提醒",
-                    subtitle = if ((runtimeStatus?.privacyEvents?.size ?: 0) > 0) "${runtimeStatus?.privacyEvents?.size} 条记录" else "敏感调用监测",
-                    keywords = "监控 相机 麦克风 剪贴板",
-                    icon = Icons.Outlined.NotificationsActive
-                ) { onNavigate(FeatureRoute.OPS_REMINDER) },
-                ToolTile(
-                    title = "阻止卸载",
-                    subtitle = if (cfg.preventUninstallPkgs.isNotEmpty()) "${cfg.preventUninstallPkgs.size} 个保护" else "防误删应用",
-                    keywords = "保护 防误删 uninstall",
+                    title = "防误操作保护",
+                    subtitle = if (protectTotal > 0) "$protectTotal 项保护" else "防卸载 · 防清数据 · 防更新",
+                    keywords = "阻止卸载 清除数据 阻止更新 保护 防误删 uninstall clear update",
                     icon = Icons.Outlined.PhonelinkLock
-                ) { onNavigate(FeatureRoute.PREVENT_UNINSTALL) },
-                ToolTile(
-                    title = "阻止清数据",
-                    subtitle = if (cfg.preventClearDataPkgs.isNotEmpty()) "${cfg.preventClearDataPkgs.size} 个保护" else "防清除用户数据",
-                    keywords = "保护 清除数据 clear",
-                    icon = Icons.Outlined.DeleteForever
-                ) { onNavigate(FeatureRoute.PREVENT_CLEAR_DATA) },
-                ToolTile(
-                    title = "阻止更新",
-                    subtitle = if (cfg.preventUpdatePkgs.isNotEmpty()) "${cfg.preventUpdatePkgs.size} 个保护" else "防商店覆盖安装",
-                    keywords = "商店 覆盖安装 update",
-                    icon = Icons.Outlined.SystemUpdateAlt
-                ) { onNavigate(FeatureRoute.PREVENT_UPDATE) }
+                ) { onNavigate(FeatureRoute.APP_PROTECT_HUB) }
             )
         ),
         ToolSection(
-            title = "拓展与自动化",
+            title = "自动化与拓展",
             tint = ext.violet,
             tiles = listOf(
-                ToolTile(
-                    title = "乖巧模式",
-                    subtitle = if (cfg.smartStandbyPkgs.isNotEmpty()) "${cfg.smartStandbyPkgs.size} 个配置" else "优雅休眠不藏图标",
-                    keywords = "待机 闲置 省电 standby",
-                    icon = Icons.Outlined.Layers
-                ) { onNavigate(FeatureRoute.SMART_STANDBY) },
                 ToolTile(
                     title = "情景模式",
                     subtitle = if (cfg.profileRules.isNotEmpty()) "${cfg.profileRules.count { it.enabled }} 条启用" else "自动化条件规则",
@@ -238,17 +186,11 @@ fun ToolboxScreen(
                     icon = Icons.Outlined.AutoAwesome
                 ) { onNavigate(FeatureRoute.PROFILES) },
                 ToolTile(
-                    title = "跳其他应用",
-                    subtitle = if (cfg.launchOtherAppRules.isNotEmpty()) "${cfg.launchOtherAppRules.size} 个规则" else "拦截或询问跳转",
-                    keywords = "拦截 跳转 询问 launch",
+                    title = "跳转与快捷净化",
+                    subtitle = if (jumpTotal > 0) "$jumpTotal 项规则" else "防互跳 · 移花接木 · 快捷菜单",
+                    keywords = "跳其他应用 拦截 跳转 询问 移花接木 跳广告 净化快捷方式 launch trampoline shortcut",
                     icon = Icons.AutoMirrored.Outlined.Launch
-                ) { onNavigate(FeatureRoute.LAUNCH_OTHER_APP) },
-                ToolTile(
-                    title = "移花接木",
-                    subtitle = if (cfg.trampolineRules.isNotEmpty()) "${cfg.trampolineRules.size} 条规则" else "页面重定向替换",
-                    keywords = "跳广告 重定向 trampoline",
-                    icon = Icons.AutoMirrored.Outlined.AltRoute
-                ) { onNavigate(FeatureRoute.TRAMPOLINE) },
+                ) { onNavigate(FeatureRoute.JUMP_CONTROL_HUB) },
                 ToolTile(
                     title = "唤醒锁拦截",
                     subtitle = if (cfg.blockedWakelocks.isNotEmpty()) "${cfg.blockedWakelocks.size} 项拦截" else "治理息屏耗电",
@@ -260,52 +202,44 @@ fun ToolboxScreen(
                     subtitle = if (state.users.count { it.id != 0 } > 0) "${state.users.count { it.id != 0 }} 个分身空间" else "系统多用户分身",
                     keywords = "分身 多开 dual clone",
                     icon = Icons.Outlined.WorkOutline
-                ) { onNavigate(FeatureRoute.DUAL_APPS) },
-                ToolTile(
-                    title = "净化快捷方式",
-                    subtitle = if (cfg.hiddenShortcuts.isNotEmpty()) "${cfg.hiddenShortcuts.size} 项隐藏" else "过滤长按冗余菜单",
-                    keywords = "长按 菜单 隐藏 shortcut",
-                    icon = Icons.Outlined.ContentCut
-                ) { onNavigate(FeatureRoute.SHORTCUT_CLEANER) }
+                ) { onNavigate(FeatureRoute.DUAL_APPS) }
             )
         ),
         ToolSection(
-            title = "通知与系统诊断",
+            title = "通知与系统",
             tint = ext.amber,
             tiles = listOf(
                 ToolTile(
-                    title = "国内 IM 代收（实验）",
+                    title = "推送代收（实验）",
                     subtitle = if (cfg.imRelayEnabled && cfg.imRelayPkgs.isNotEmpty()) "${cfg.imRelayPkgs.size} 个代收中 · 可能丢消息" else "实验性功能，可能丢消息",
                     keywords = "微信 qq 钉钉 飞书 企业微信 im 代收 推送 push relay",
                     icon = Icons.Outlined.MarkChatUnread
                 ) { onNavigate(FeatureRoute.IM_RELAY) },
                 ToolTile(
-                    title = "通知亮屏",
-                    subtitle = if (cfg.lightOnNotificationPkgs.isNotEmpty()) "${cfg.lightOnNotificationPkgs.size} 个应用" else "息屏来通知亮屏",
-                    keywords = "息屏 唤醒 提醒 light",
-                    icon = Icons.Outlined.LightMode
-                ) { onNavigate(FeatureRoute.LIGHT_ON_NOTIFICATION) },
-                ToolTile(
-                    title = "通知记录",
-                    subtitle = if ((runtimeStatus?.notifications?.size ?: 0) > 0) "${runtimeStatus?.notifications?.size} 条留存" else "查看历史与撤回",
-                    keywords = "历史 撤回 消息 notification",
+                    title = "通知与音频中心",
+                    subtitle = "通知记录 · 息屏亮屏 · 音频焦点",
+                    keywords = "通知记录 历史 撤回 息屏 亮屏 音频焦点 音乐 打断 notification light audio",
                     icon = Icons.Outlined.NotificationsNone
-                ) { onNavigate(FeatureRoute.NOTIFICATION_RECORDER) },
+                ) { onNavigate(FeatureRoute.NOTIFY_HUB) },
                 ToolTile(
-                    title = "音频焦点",
-                    subtitle = if ((runtimeStatus?.audioFocusHistory?.size ?: 0) > 0) "${runtimeStatus?.audioFocusHistory?.size} 条记录" else "排查打断播音应用",
-                    keywords = "音乐 打断 历史 audio",
-                    icon = Icons.Outlined.GraphicEq
-                ) { onNavigate(FeatureRoute.AUDIO_FOCUS_HISTORY) },
-                ToolTile(
-                    title = "内核日志",
+                    title = "内核日志与诊断",
                     subtitle = if (runtimeStatus != null) "${runtimeStatus.hooks.values.count { it.startsWith("OK") }} Hook 正常" else "诊断与配置导出",
                     keywords = "hook 状态 诊断 ipc logs",
                     icon = Icons.AutoMirrored.Outlined.Article
                 ) { onNavigate(FeatureRoute.LOGS) },
                 ToolTile(
+                    title = "检查更新",
+                    subtitle = when {
+                        state.checkingUpdate -> "正在检测新版本..."
+                        state.updateInfo?.hasUpdate == true -> "发现新版本 ${state.updateInfo.tagName}"
+                        else -> "当前 v${BuildConfig.VERSION_NAME} · GitHub"
+                    },
+                    keywords = "更新 版本 检查 github release update version",
+                    icon = Icons.Outlined.SystemUpdateAlt
+                ) { vm.checkForUpdates(silent = false) },
+                ToolTile(
                     title = "导入旧配置",
-                    subtitle = "扫描迁移配置",
+                    subtitle = "扫描迁移旧版配置",
                     keywords = "迁移 xml 恢复 legacy",
                     icon = Icons.Outlined.Download
                 ) { vm.scanLegacyConfig() }

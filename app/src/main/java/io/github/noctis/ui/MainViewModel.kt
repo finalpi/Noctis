@@ -45,9 +45,12 @@ import io.github.noctis.root.RootShell
 import io.github.noctis.root.RunningAppGroup
 import io.github.noctis.root.RunningServiceEntry
 import io.github.noctis.root.SystemOverviewStats
+import io.github.noctis.BuildConfig
+import io.github.noctis.service.AppUpdateInfo
 import io.github.noctis.service.ShortcutHelper
 import io.github.noctis.service.SystemIpcPingInfo
 import io.github.noctis.service.SystemRpcClient
+import io.github.noctis.service.UpdateChecker
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.service.XposedConnectionState
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +96,9 @@ data class MainUiState(
     val opMatrixModes: Map<String, String> = emptyMap(),
     val loadingOpMatrix: Boolean = false,
     val legacyImportPreview: LegacyImportResult? = null,
+    val updateInfo: AppUpdateInfo? = null,
+    val showUpdateDialog: Boolean = false,
+    val checkingUpdate: Boolean = false,
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -799,6 +805,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         updateConfig { cfg ->
             cfg.copy(virtualGalleryTempItems = cfg.virtualGalleryTempItems.filter { it.isActive(now) })
+        }
+    }
+
+    fun syncScreenshotsToVirtualAlbum() {
+        val ctx = getApplication<Application>()
+        val rootAvail = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在同步截图到 NoctisShare 合集相册...") }
+            val (added, skipped) = VirtualGalleryMediaHelper.syncScreenshotsToVirtualAlbum(
+                context = ctx,
+                tryHardlinkWithRoot = rootAvail
+            )
+            updateConfig { cfg ->
+                cfg.copy(virtualGalleryAllowedFolders = cfg.virtualGalleryAllowedFolders + VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER)
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    message = if (added > 0) "已同步 $added 张截图到「NoctisShare」合集相册（跳过已存在 $skipped 张）"
+                    else if (skipped > 0) "「NoctisShare」合集已包含全部 $skipped 张最新截图"
+                    else "未在截图目录找到新截图（请先授予本机照片读取权限）"
+                )
+            }
         }
     }
 
@@ -1699,6 +1728,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     config = saved.config,
                     message = "已无损导入旧配置：冻结 ${preview.smartFreezePkgs.size} / 后台 ${preview.bgRestrictPkgs.size} / 常驻 ${preview.residentPkgs.size} / 隐私提醒 ${preview.remindingOpCodes.size}"
                 )
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun checkForUpdates(silent: Boolean = false) {
+        if (_uiState.value.checkingUpdate) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    checkingUpdate = true,
+                    message = if (silent) it.message else "正在检测 GitHub 最新版本..."
+                )
+            }
+            val result = UpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+            result.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        checkingUpdate = false,
+                        updateInfo = info,
+                        showUpdateDialog = if (silent) info.hasUpdate else true,
+                        message = when {
+                            info.hasUpdate -> "发现新版本 ${info.tagName}（当前 v${info.currentVersion}）"
+                            !silent -> "当前已是最新版本（v${info.currentVersion}）"
+                            else -> it.message
+                        }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        checkingUpdate = false,
+                        message = if (silent) it.message else "检查更新失败：${err.message ?: "请检查网络或代理"}"
+                    )
+                }
             }
         }
     }

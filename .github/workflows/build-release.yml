@@ -133,11 +133,14 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **根治虚拟相册在微信触发 \`SecurityException(Package com.tencent.mm does not belong to <mediaUid>)\` 导致空白的问题**：
-            - 通过 \`v0.1.9\` 诊断日志精准捕获根因：此前在 \`MediaProvider.query()\` 的 Binder 线程内同步执行了 \`Binder.clearCallingIdentity()\` + \`contentResolver.call(content://settings)\`，导致 Android 14–17 的调用方 UID/AttributionSource 被污染为 MediaProvider 自身 UID，触发 AppOps \`SecurityException\`；
-            - 本版将配置同步与状态上报**100% 移入独立后台 \`HandlerThread("NoctisMediaIpc")\`**，绝不在 MediaProvider 的 Binder 线程调用 \`clearCallingIdentity\` 或跨进程 \`call\`，并在诊断栏新增 \`rows=\` 返回行数统计。
-          - **修复全局半透明提示卡片的发灰脏边框阴影问题**（\`NoctisCard\` 在半透明背景时自动关闭硬件阴影穿透），并为虚拟相册诊断卡片加上**长按选字复制 + 一键复制按钮**。
-          - 包含 \`v0.1.8\` 的独立「NoctisShare」映射相册（Root 硬链接 \`ln\` / 零 Root 自动镜像）与 \`v0.1.7\` 的挂起零内存防护、YouTube Morphe + MicroG RE 依赖识别。
+          - **全新 Noctis 应用图标（方案 B2 · 无双边极简冰霜 N）**：
+            - 全套 \`mdpi~xxxhdpi\` 自适应前景图标 + 径向暗夜背景矢量 + Pixel Material You 单色主题图标（\`ic_launcher_monochrome.xml\`），彻底去除双层倒角，圆形/圆角方形桌面完美居中。
+          - **虚拟相册核心重构（Android 17 实机反编译 \`MediaProviderGoogle.apk\` 定位根治）**：
+            - 直接 Hook \`LocalCallingIdentity\`（\`checkCallingPermissionImages/Video/UserSelected\`、\`isLegacyReadInternal\`、\`shouldBypassDatabaseInternal\`）+ \`AccessChecker.getWhereForUserSelectedMatch\`，从 Android 原生权限引擎层统一管控 MediaStore 与 C++ FUSE（无论微信给的是全部权限还是有限照片权限，全部原生隔离相机私密图并自动放行截图目录 + \`NoctisShare\` 合集 + 临时放行图）；
+            - 新增「同步截图到 NoctisShare 合集相册」一键按钮（有 Root 优先 \`ln\` 硬链接零占用，零 Root 自动镜像去重）。
+          - **相似功能大幅整合 + 内置 GitHub 检查更新**：
+            - 「冻结」页合并为 **冻结与休眠**（智能冻结 | 乖巧休眠）；工具箱 26 项零散入口精简整合为 6 大聚合中心（后台综合治理、防误操作保护、隐匿与卡片防窥、跳转与快捷净化、通知与音频中心、全部应用与最近）；
+            - 首页设置与工具箱均新增 **检查更新**（直连 GitHub Releases，支持展示更新日志并一键下载最新 APK）。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

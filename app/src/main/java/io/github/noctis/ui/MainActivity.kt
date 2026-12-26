@@ -1,7 +1,15 @@
 package io.github.noctis.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -83,16 +91,23 @@ import io.github.noctis.ui.screens.AllAppsScreen
 import io.github.noctis.ui.screens.AppDetailScreen
 import io.github.noctis.ui.screens.AppLockScreen
 import io.github.noctis.ui.screens.AppOpsStandaloneScreen
+import io.github.noctis.ui.screens.AppProtectHubScreen
 import io.github.noctis.ui.screens.AppTogglePolicyScreen
+import io.github.noctis.ui.screens.AppsAndRecentHubScreen
 import io.github.noctis.ui.screens.AudioFocusHistoryScreen
+import io.github.noctis.ui.screens.BackgroundControlHubScreen
 import io.github.noctis.ui.screens.BgRestrictScreen
 import io.github.noctis.ui.screens.DualAppsScreen
+import io.github.noctis.ui.screens.FreezeAndStandbyHubScreen
 import io.github.noctis.ui.screens.FreezeScreen
 import io.github.noctis.ui.screens.HomeGridScreen
 import io.github.noctis.ui.screens.ImRelayScreen
+import io.github.noctis.ui.screens.JumpAndShortcutHubScreen
 import io.github.noctis.ui.screens.LaunchOtherAppScreen
 import io.github.noctis.ui.screens.LightOnNotificationScreen
 import io.github.noctis.ui.screens.LogsScreen
+import io.github.noctis.ui.screens.NotifyAndAudioHubScreen
+import io.github.noctis.ui.screens.PrivacyShieldHubScreen
 import io.github.noctis.ui.screens.NotificationRecorderScreen
 import io.github.noctis.ui.screens.OpsReminderScreen
 import io.github.noctis.ui.screens.OptimizePresetsScreen
@@ -387,10 +402,15 @@ private fun NoctisRoot(
                                 },
                                 onBack = { popBack() }
                             )
+                            FeatureRoute.BG_CONTROL_HUB -> BackgroundControlHubScreen(state, vm)
                             FeatureRoute.START_BLOCK -> StartBlockScreen(state, vm)
                             FeatureRoute.BG_RESTRICT -> BgRestrictScreen(state, vm)
                             FeatureRoute.TASK_CLEAN -> TaskCleanScreen(state, vm)
-                            FeatureRoute.SMART_FREEZE -> FreezeScreen(state, vm)
+                            FeatureRoute.SMART_FREEZE -> FreezeAndStandbyHubScreen(state, vm)
+                            FeatureRoute.APPS_HUB -> AppsAndRecentHubScreen(state, vm) { app ->
+                                vm.selectAppForDetail(app)
+                                navigate(FeatureRoute.APP_DETAIL)
+                            }
                             FeatureRoute.RECENT_APPS -> RecentAppsScreen(state, vm) { app ->
                                 vm.selectAppForDetail(app)
                                 navigate(FeatureRoute.APP_DETAIL)
@@ -403,12 +423,14 @@ private fun NoctisRoot(
 
                             // 隐私
                             FeatureRoute.VIRTUAL_GALLERY -> VirtualGalleryScreen(state, vm)
+                            FeatureRoute.PRIVACY_SHIELD_HUB -> PrivacyShieldHubScreen(state, vm)
                             FeatureRoute.PRIVACY_CHEAT -> PrivacyCheatScreen(state, vm)
                             FeatureRoute.APP_OPS -> AppOpsStandaloneScreen(state, vm)
                             FeatureRoute.APP_LOCK -> AppLockScreen(state, vm)
                             FeatureRoute.TASK_BLUR -> TaskBlurScreen(state, vm)
                             FeatureRoute.OPS_REMINDER -> OpsReminderScreen(state, vm)
                             FeatureRoute.SENSOR_OFF -> SensorOffScreen(state, vm)
+                            FeatureRoute.APP_PROTECT_HUB -> AppProtectHubScreen(state, vm)
                             FeatureRoute.PREVENT_UNINSTALL -> AppTogglePolicyScreen(
                                 state = state,
                                 vm = vm,
@@ -429,6 +451,7 @@ private fun NoctisRoot(
                             )
 
                             // 拓展
+                            FeatureRoute.JUMP_CONTROL_HUB -> JumpAndShortcutHubScreen(state, vm)
                             FeatureRoute.TRAMPOLINE -> TrampolineScreen(state, vm)
                             FeatureRoute.PROFILES -> ProfileScreen(state, vm)
                             FeatureRoute.SMART_STANDBY -> SmartStandbyScreen(state, vm)
@@ -440,6 +463,7 @@ private fun NoctisRoot(
 
                             // 通知中心
                             FeatureRoute.IM_RELAY -> ImRelayScreen(state, vm)
+                            FeatureRoute.NOTIFY_HUB -> NotifyAndAudioHubScreen(state, vm)
                             FeatureRoute.LIGHT_ON_NOTIFICATION -> LightOnNotificationScreen(state, vm)
                             FeatureRoute.NOTIFICATION_RECORDER -> NotificationRecorderScreen(state, vm)
                             FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
@@ -451,6 +475,63 @@ private fun NoctisRoot(
                     }
                 }
             }
+        }
+    }
+
+    if (state.showUpdateDialog) {
+        val upd = state.updateInfo
+        if (upd != null) {
+            val ctx = LocalContext.current
+            val sizeMb = if (upd.apkSizeBytes > 0L) "（%.1f MB）".format(upd.apkSizeBytes / (1024.0 * 1024.0)) else ""
+            AlertDialog(
+                onDismissRequest = { vm.dismissUpdateDialog() },
+                title = {
+                    Text(
+                        if (upd.hasUpdate) "发现新版本 ${upd.tagName}" else "已是最新版本",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "当前版本：v${upd.currentVersion}  ·  最新版本：${upd.tagName}$sizeMb",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (upd.releaseNotes.isNotBlank()) {
+                            Text(
+                                upd.releaseNotes.take(1600),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (upd.hasUpdate) {
+                        Button(onClick = {
+                            val targetUrl = upd.apkDownloadUrl.ifBlank { upd.releaseUrl }
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                            }
+                            vm.dismissUpdateDialog()
+                        }) { Text(if (upd.apkDownloadUrl.isNotBlank()) "下载 APK" else "前往下载") }
+                    } else {
+                        Button(onClick = { vm.dismissUpdateDialog() }) { Text("确定") }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
+                        }
+                        vm.dismissUpdateDialog()
+                    }) { Text("打开 GitHub") }
+                }
+            )
         }
     }
 }

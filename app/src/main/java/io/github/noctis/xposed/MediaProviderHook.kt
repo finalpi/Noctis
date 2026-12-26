@@ -70,6 +70,9 @@ class MediaProviderHook(
     private var hookSummary: String = "0"
 
     @Volatile
+    private var nativeScopedHooksActive: Boolean = false
+
+    @Volatile
     private var lastFilteredCallers: String = ""
 
     @Volatile
@@ -87,6 +90,7 @@ class MediaProviderHook(
     private val seenIsolatedQueries = AtomicInteger(0)
     private val filteredCount = AtomicInteger(0)
     private val fuseFilteredCount = AtomicInteger(0)
+    private val userSelectedExpandCount = AtomicInteger(0)
     private val recentCallers = LinkedHashSet<String>()
     private val callerCache = ConcurrentHashMap<Int, CallerMeta>()
     private val hookedQbClasses = Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
@@ -199,7 +203,7 @@ class MediaProviderHook(
             append(" · cfg=$configSource")
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
             append(" · dirs=${config.virtualGalleryAllowedFolders.size}/tmp=${config.virtualGalleryTempItems.count { it.isActive() }}")
-            append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}/fuse=${fuseFilteredCount.get()}")
+            append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}/fuse=${fuseFilteredCount.get()}/sel=${userSelectedExpandCount.get()}")
             if (lastRows >= 0) append(" · rows=$lastRows")
             if (lastTable.isNotBlank()) append(" · tbl=$lastTable")
             if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
@@ -224,6 +228,8 @@ class MediaProviderHook(
         var getQbCount = 0
         var mediaQbCount = 0
         var fwQbCount = 0
+        var accessCheckerCount = 0
+        var identityCount = 0
 
         runCatching {
             val mpClass = Class.forName("com.android.providers.media.MediaProvider", false, classLoader)
@@ -275,8 +281,8 @@ class MediaProviderHook(
                 }
 
             // 2b. Hook FUSE directory listing (`getFilesInDirectoryForFuse`) dynamically handling
-            // both AOSP (int uid, String path) and OEM (String path, int uid), filtering the real
-            // DirectoryEntry[] / String[] returned by MediaProvider without ever causing ClassCastException.
+            // both AOSP (int uid, String path) and OEM (String path, int uid), and filtering BOTH
+            // List<DirectoryEntry> (Android 14-17 ArrayList) AND Array (DirectoryEntry[] / String[]).
             mpClass.declaredMethods
                 .filter { it.name == "getFilesInDirectoryForFuse" && it.parameterTypes.size >= 2 }
                 .forEach { method ->
@@ -288,7 +294,9 @@ class MediaProviderHook(
                         val uid = (chain.args.getOrNull(uidIdx) as? Int) ?: -1
                         val provider = chain.thisObject as? ContentProvider
                         val rawResult = chain.proceed()
-                        if (rawResult != null && rawResult.javaClass.isArray && provider != null && !path.isNullOrBlank() && uid >= 10000) {
+                        if (rawResult != null && (rawResult is List<*> || rawResult.javaClass.isArray) &&
+                            provider != null && !path.isNullOrBlank() && uid >= 10000
+                        ) {
                             scheduleSyncFromSystemIpc(provider.context, force = false)
                             val cfg = config
                             if (cfg.virtualGalleryEnabled) {
@@ -303,7 +311,11 @@ class MediaProviderHook(
                                     val allowedNames = VirtualGalleryPolicy.tempFilenamesInFolder(cfg, caller.pkg, path)
                                         .map { it.lowercase() }
                                         .toSet()
-                                    return@intercept filterFuseDirectoryArray(rawResult, allowedNames)
+                                    return@intercept if (rawResult is List<*>) {
+                                        filterFuseDirectoryList(rawResult, allowedNames)
+                                    } else {
+                                        filterFuseDirectoryArray(rawResult, allowedNames)
+                                    }
                                 }
                             }
                         }
@@ -329,7 +341,119 @@ class MediaProviderHook(
             fwQbCount = ensureQbClassHooked(android.database.sqlite.SQLiteQueryBuilder::class.java)
         }
 
-        hookSummary = "mp=$mpCount,gqb=$getQbCount,mqb=$mediaQbCount,fqb=$fwQbCount"
+        // 5. Android 14-17 Native Scoped Selected-Photos Engine (100% unified across MediaStore AND FUSE!):
+        // Downgrades isolated apps from blanket READ_MEDIA_IMAGES / READ_MEDIA_VIDEO / LEGACY_READ / FUSE-bypass
+        // into Android's own native "Selected Photos" (`READ_MEDIA_VISUAL_USER_SELECTED`) mode, then expands
+        // `AccessChecker.getWhereForUserSelectedMatch` to dynamically expose Screenshots + NoctisShare + temp items!
+        runCatching {
+            val lciClass = Class.forName("com.android.providers.media.LocalCallingIdentity", false, classLoader)
+
+            lciClass.declaredMethods
+                .filter { it.name == "checkCallingPermissionImages" || it.name == "checkCallingPermissionVideo" }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val forWrite = (chain.args.getOrNull(0) as? Boolean) == true
+                        if (!forWrite) {
+                            val cfg = config
+                            if (cfg.virtualGalleryEnabled) {
+                                val idObj = chain.thisObject
+                                val (uid, pkg) = (if (idObj != null) extractLocalCallingIdentity(idObj) else null) ?: return@intercept chain.proceed()
+                                if (VirtualGalleryPolicy.shouldIsolateCaller(cfg, uid, pkg, isSystemApp = false)) {
+                                    return@intercept false
+                                }
+                            }
+                        }
+                        chain.proceed()
+                    }
+                    identityCount++
+                }
+
+            lciClass.declaredMethods
+                .filter { it.name == "checkCallingPermissionUserSelected" }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val cfg = config
+                        if (cfg.virtualGalleryEnabled) {
+                            val idObj = chain.thisObject
+                            val (uid, pkg) = (if (idObj != null) extractLocalCallingIdentity(idObj) else null) ?: return@intercept chain.proceed()
+                            if (VirtualGalleryPolicy.shouldIsolateCaller(cfg, uid, pkg, isSystemApp = false)) {
+                                return@intercept true
+                            }
+                        }
+                        chain.proceed()
+                    }
+                    identityCount++
+                }
+
+            lciClass.declaredMethods
+                .filter { it.name == "isLegacyReadInternal" || it.name == "shouldBypassDatabaseInternal" }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val forWrite = (chain.args.getOrNull(0) as? Boolean) == true
+                        if (!forWrite) {
+                            val cfg = config
+                            if (cfg.virtualGalleryEnabled) {
+                                val idObj = chain.thisObject
+                                val (uid, pkg) = (if (idObj != null) extractLocalCallingIdentity(idObj) else null) ?: return@intercept chain.proceed()
+                                if (VirtualGalleryPolicy.shouldIsolateCaller(cfg, uid, pkg, isSystemApp = false)) {
+                                    return@intercept false
+                                }
+                            }
+                        }
+                        chain.proceed()
+                    }
+                    identityCount++
+                }
+        }.onFailure {
+            xposed.log(Log.INFO, TAG, "LocalCallingIdentity hooks unavailable (${it.javaClass.simpleName})")
+        }
+
+        runCatching {
+            val acClass = Class.forName("com.android.providers.media.AccessChecker", false, classLoader)
+            acClass.declaredMethods
+                .filter { it.name == "getWhereForUserSelectedMatch" && it.parameterTypes.size >= 2 }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val orig = chain.proceed() as? String ?: return@intercept null
+                        val cfg = config
+                        if (!cfg.virtualGalleryEnabled) return@intercept orig
+                        val identity = chain.args.getOrNull(0) ?: return@intercept orig
+                        val idArg = (chain.args.getOrNull(1) as? String).orEmpty()
+                        val (uid, pkg) = extractLocalCallingIdentity(identity) ?: return@intercept orig
+                        if (!VirtualGalleryPolicy.shouldIsolateCaller(cfg, uid, pkg, isSystemApp = false)) {
+                            return@intercept orig
+                        }
+                        userSelectedExpandCount.incrementAndGet()
+                        recordCaller(pkg)
+                        val isThumbnailId = idArg == "image_id" || idArg == "video_id" ||
+                            idArg.endsWith(".image_id") || idArg.endsWith(".video_id")
+                        if (isThumbnailId) {
+                            val extraSub = VirtualGalleryPolicy.buildStandaloneWhereClause(
+                                config = cfg,
+                                callingPkg = pkg,
+                                uriKind = VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+                                tablePrefix = ""
+                            )
+                            "(($orig) OR ($idArg IN (SELECT _id FROM files WHERE $extraSub)))"
+                        } else {
+                            val prefix = if (idArg.contains('.')) idArg.substringBeforeLast('.') + "." else ""
+                            val extra = VirtualGalleryPolicy.buildStandaloneWhereClause(
+                                config = cfg,
+                                callingPkg = pkg,
+                                uriKind = VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO,
+                                tablePrefix = prefix
+                            )
+                            "(($orig) OR ($extra))"
+                        }
+                    }
+                    accessCheckerCount++
+                }
+        }.onFailure {
+            xposed.log(Log.INFO, TAG, "AccessChecker.getWhereForUserSelectedMatch not present (${it.javaClass.simpleName})")
+        }
+
+        nativeScopedHooksActive = accessCheckerCount > 0 && identityCount >= 3
+        hookSummary = "mp=$mpCount,gqb=$getQbCount,mqb=$mediaQbCount,fqb=$fwQbCount,ac=$accessCheckerCount,lci=$identityCount"
         xposed.log(Log.INFO, TAG, "VirtualGallery hooks installed in $hostPackageName: $hookSummary")
     }
 
@@ -356,6 +480,7 @@ class MediaProviderHook(
     }
 
     private fun applyWhereToQueryBuilder(qb: Any, ctx: ActiveQueryContext) {
+        if (nativeScopedHooksActive) return
         if (!ctx.appliedQbs.add(qb)) return
         val cls = qb.javaClass
         val tables = runCatching {
@@ -425,7 +550,7 @@ class MediaProviderHook(
         activeQuery.set(qCtx)
         return try {
             val result = chain.proceed()
-            if (qCtx.didFilter) {
+            if (qCtx.didFilter || nativeScopedHooksActive) {
                 filteredCount.incrementAndGet()
                 recordCaller(caller.pkg)
                 if (qCtx.lastTable.isNotBlank()) lastTable = qCtx.lastTable
@@ -444,6 +569,40 @@ class MediaProviderHook(
         } finally {
             activeQuery.remove()
         }
+    }
+
+    private fun filterFuseDirectoryList(listObj: List<*>, allowedLowerNames: Set<String>): List<Any?> {
+        return runCatching {
+            val out = ArrayList<Any?>(allowedLowerNames.size + 2)
+            for (entry in listObj) {
+                if (entry == null) continue
+                val name = when (entry) {
+                    is String -> entry
+                    else -> extractEntryName(entry)
+                }
+                if (name == "." || name == ".." || (name != null && name.lowercase() in allowedLowerNames)) {
+                    out += entry
+                }
+            }
+            out
+        }.getOrDefault(listObj)
+    }
+
+    private fun extractLocalCallingIdentity(identity: Any): Pair<Int, String>? {
+        return runCatching {
+            val cls = identity.javaClass
+            val uid = (cls.declaredFields.firstOrNull { it.name == "uid" }?.apply { isAccessible = true }?.get(identity) as? Int)
+                ?: (cls.methods.firstOrNull { it.name == "getUid" && it.parameterTypes.isEmpty() }?.invoke(identity) as? Int)
+                ?: return@runCatching null
+            if (uid < 10000 || uid == Process.myUid()) return@runCatching null
+            val pkg = (cls.declaredFields.firstOrNull { it.name == "packageName" }?.apply { isAccessible = true }?.get(identity) as? String)
+                ?.takeIf { it.isNotBlank() }
+                ?: (cls.declaredFields.firstOrNull { it.name == "packageNameUnchecked" }?.apply { isAccessible = true }?.get(identity) as? String)
+                    ?.takeIf { it.isNotBlank() }
+                ?: (cls.methods.firstOrNull { it.name == "getPackageName" && it.parameterTypes.isEmpty() }?.invoke(identity) as? String)
+                ?: return@runCatching null
+            if (pkg.isBlank()) null else uid to pkg
+        }.getOrNull()
     }
 
     private fun filterFuseDirectoryArray(arrayObj: Any, allowedLowerNames: Set<String>): Any {

@@ -209,11 +209,138 @@ object VirtualGalleryMediaHelper {
             runCatching {
                 context.contentResolver.delete(
                     col,
-                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-                    arrayOf(rel, "noctis_%")
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND (${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?)",
+                    arrayOf(rel, "noctis_%", "ss_%")
                 )
             }
         }
+    }
+
+    /**
+     * Syncs recent screenshots from `Pictures/Screenshots` and `DCIM/Screenshots` into the
+     * dedicated `Pictures/NoctisShare` album (hardlink `ln` when Root is available, zero-Root
+     * MediaStore mirror otherwise), skipping already-synced filenames to prevent duplicates.
+     */
+    suspend fun syncScreenshotsToVirtualAlbum(
+        context: Context,
+        tryHardlinkWithRoot: Boolean = false,
+        limit: Int = 60
+    ): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val existingNames = hashSetOf<String>()
+        val relVirtual = "${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/"
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
+                arrayOf(relVirtual),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    c.getString(0)?.takeIf { it.isNotBlank() }?.let { existingNames += it }
+                }
+            }
+        }
+
+        val screenshotFolders = listOf("Pictures/Screenshots", "DCIM/Screenshots")
+        val sel = screenshotFolders.joinToString(" OR ") {
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+        }
+        val args = screenshotFolders.flatMap { listOf("$it/", "$it/%") }.toTypedArray()
+
+        var added = 0
+        var skipped = 0
+        runCatching {
+            context.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.DATA,
+                    MediaStore.MediaColumns.MIME_TYPE
+                ),
+                sel,
+                args,
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+            )?.use { c ->
+                val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                var count = 0
+                while (c.moveToNext() && count < limit) {
+                    count++
+                    val id = c.getLong(idIdx)
+                    val origName = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else "shot_$id.png"
+                    val cleanName = origName.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+                    val targetName = "ss_$cleanName"
+                    if (targetName in existingNames) {
+                        skipped++
+                        continue
+                    }
+                    val srcPath = if (dataIdx >= 0) c.getString(dataIdx).orEmpty() else ""
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else "image/png"
+
+                    var synced = false
+                    if (tryHardlinkWithRoot && srcPath.startsWith("/storage/emulated/0/")) {
+                        val rel = srcPath.removePrefix("/storage/emulated/0/")
+                        val lowerSrc = "/data/media/0/$rel"
+                        val lowerDir = "/data/media/0/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}"
+                        val lowerDst = "$lowerDir/$targetName"
+                        val publicDst = "/storage/emulated/0/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/$targetName"
+                        val res = RootShell.exec(
+                            "mkdir -p ${RootShell.quoteArg(lowerDir)} && ln -f ${RootShell.quoteArg(lowerSrc)} ${RootShell.quoteArg(lowerDst)}",
+                            timeoutSeconds = 6
+                        )
+                        if (res.isSuccess) {
+                            runCatching { MediaScannerConnection.scanFile(context, arrayOf(publicDst), null, null) }
+                            synced = true
+                        }
+                    }
+
+                    if (!synced) {
+                        val srcUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                        val values = ContentValues().apply {
+                            put(MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+                            if (mime.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                            put(MediaStore.MediaColumns.RELATIVE_PATH, relVirtual)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                put(MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                        }
+                        val dstUri = runCatching {
+                            context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        }.getOrNull()
+                        if (dstUri != null) {
+                            val copied = runCatching {
+                                context.contentResolver.openInputStream(srcUri)?.use { input ->
+                                    context.contentResolver.openOutputStream(dstUri)?.use { output ->
+                                        input.copyTo(output, bufferSize = 64 * 1024)
+                                        true
+                                    } ?: false
+                                } ?: false
+                            }.getOrDefault(false)
+                            if (copied) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    runCatching {
+                                        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                                        context.contentResolver.update(dstUri, done, null, null)
+                                    }
+                                }
+                                synced = true
+                            } else {
+                                runCatching { context.contentResolver.delete(dstUri, null, null) }
+                            }
+                        }
+                    }
+                    if (synced) {
+                        existingNames += targetName
+                        added++
+                    }
+                }
+            }
+        }
+        added to skipped
     }
 
     private fun resolveRealDataPath(context: Context, item: VirtualGalleryTempItem): String? {
