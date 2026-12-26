@@ -133,10 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **修复检查更新触发 GitHub API 403 限流 + 直达下载页跳转**：
-            - 当共享代理/VPN 触发 GitHub REST API 403 限流时，自动无感回退至 \`github.com/finalpi/Noctis/releases/latest\` 302 重定向检测（**无任何 API 速率限制**），照样精准识别最新版本并拼出 APK 直链；
-            - 即使完全断网或检测受限，弹窗也会直接提供 **「打开下载页」** 按钮一键跳转 GitHub Releases。
-          - 包含 \`v0.1.12\` 的全应用首次引导收纳与顶栏 \`?\` 统一说明、\`v0.1.11\` 的全新 B2 图标与 Android 17 虚拟相册底层重构。
+          - **彻底修复挂起（SUSPEND）模式下点击快捷方式提示「管理员锁定/暂停」& 其他应用打开链接打不开的问题**：
+            - 新增 \`ActivityStartInterceptor.interceptSuspendedPackageIfNeeded\` 兜底 Hook：无论通过桌面快捷方式、应用内固定快捷方式、其他应用打开链接/深链（\`https://\` / \`alipays://\` / \`weixin://\`）、分享面板还是通知点击拉起已挂起的应用，均在系统弹出「管理员已暂停」前瞬间解挂（并联动解冻依赖框架）、清除内存 \`FLAG_SUSPENDED\` 标记并按原意图无缝直达；
+            - 修复 \`ActivityStarter.resolveActivity\` 在挂起模式下仅处理 \`activityInfo == null\` 导致隐式链接未自动解挂的 Bug；
+            - 扩展 \`LauncherAppsImpl\` 快捷方式 Hook，完整覆盖 \`startShortcut\` / \`startShortcutInner\` / \`startShortcutAsUser\` / \`getShortcutIntent\`。
+          - 包含 \`v0.1.13\` 的检查更新 302 免限流回退与直达下载页入口，以及 \`v0.1.12\` 的首次引导与顶栏 \`?\` 说明收纳。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

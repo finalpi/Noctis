@@ -335,6 +335,7 @@ class SystemServerEngine(
         hookAmsSystemReady()
         hookActivityRecordSetState()
         hookActivityStarterResolve()
+        hookActivityStartInterceptorSuspended()
         hookActivityStarterExecuteRequest()
         hookQueryIntentActivitiesForSmartWake()
         hookLauncherAppsStartShortcut()
@@ -569,23 +570,43 @@ class SystemServerEngine(
                     val rawUserId = (bridge.readField(req, "userId") as? Int) ?: 0
                     val userId = if (rawUserId < 0) 0 else rawUserId
 
-                    // 0. 挂起模式 (SUSPEND) 无缝唤醒：拦截系统 "应用已暂停" 弹窗，直接解挂并启动目标应用
+                    // 0. 挂起模式 (SUSPEND) 无缝唤醒：拦截系统或桌面直接发出的 "应用已暂停/管理员锁定" 弹窗，直接解挂并还原原始意图或启动目标应用
                     val compNameStr = intent.component?.className.orEmpty()
                     if (cfg.enableOnLaunchEnabled &&
                         (compNameStr.contains("SuspendedAppActivity") || intent.action == "android.intent.action.SHOW_SUSPENDED_APP_DETAILS")
                     ) {
-                        val suspendedPkg = intent.getStringExtra("com.android.internal.app.extra.PACKAGE_NAME")
+                        val suspendedPkg = intent.getStringExtra("com.android.internal.app.extra.SUSPENDED_PACKAGE")
+                            ?: intent.getStringExtra("com.android.internal.app.extra.PACKAGE_NAME")
                             ?: intent.getStringExtra(Intent.EXTRA_PACKAGE_NAME)
+                            ?: intent.getStringExtra("android.intent.extra.PACKAGE_NAME")
+                            ?: intent.getStringExtra("suspended_package")
+                        val suspendedUserId = intent.getIntExtra(
+                            "com.android.internal.app.extra.USER_ID",
+                            intent.getIntExtra("android.intent.extra.USER_ID", userId)
+                        ).let { if (it < 0) userId else it }
                         if (!suspendedPkg.isNullOrBlank()) {
-                            val suspendedTarget = UserPkg(userId, suspendedPkg)
+                            val suspendedTarget = UserPkg(suspendedUserId, suspendedPkg)
                             if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, suspendedTarget)) {
                                 unfreezeIfNeeded(suspendedTarget, "suspend_tap_wake")
-                                val launchIntent = systemContext?.packageManager?.getLaunchIntentForPackage(suspendedPkg)
-                                if (launchIntent?.component != null) {
-                                    intent.component = launchIntent.component
-                                    intent.action = Intent.ACTION_MAIN
-                                    intent.addCategory(Intent.CATEGORY_LAUNCHER)
-                                    intent.setPackage(suspendedPkg)
+                                @Suppress("DEPRECATION")
+                                val wrappedOrig = runCatching {
+                                    intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                                }.getOrNull()
+                                if (wrappedOrig != null) {
+                                    intent.component = wrappedOrig.component
+                                    intent.action = wrappedOrig.action
+                                    intent.setDataAndType(wrappedOrig.data, wrappedOrig.type)
+                                    intent.setPackage(wrappedOrig.`package`)
+                                    wrappedOrig.extras?.let { intent.replaceExtras(it) }
+                                } else {
+                                    val launchIntent = systemContext?.packageManager?.getLaunchIntentForPackage(suspendedPkg)
+                                    if (launchIntent?.component != null) {
+                                        intent.component = launchIntent.component
+                                        intent.action = Intent.ACTION_MAIN
+                                        intent.addCategory(Intent.CATEGORY_LAUNCHER)
+                                        intent.setPackage(suspendedPkg)
+                                        intent.replaceExtras(android.os.Bundle())
+                                    }
                                 }
                             }
                         }
@@ -632,8 +653,27 @@ class SystemServerEngine(
                     val result = chain.proceed()
                     applyRecentTaskActivityInfoOverride(cfg, req, intent, userId)
 
-                    // 4. 按需自动解冻（隐式深链/分享）
-                    if (cfg.enableOnLaunchEnabled && bridge.readField(req, "activityInfo") == null) {
+                    // 4a. 按需自动解冻（SUSPEND 隐式链接 / 深链 / 分享 / 快捷方式）：
+                    // SUSPEND 模式下组件仍是 enabled，因此 resolveActivity 会返回非空 activityInfo（带 FLAG_SUSPENDED）。
+                    // 必须在此立即解挂并清除内存里的 FLAG_SUSPENDED，否则后续会被系统拦截弹出 "管理员已暂停"！
+                    val resolvedActInfo = bridge.readField(req, "activityInfo") as? ActivityInfo
+                    if (cfg.enableOnLaunchEnabled && resolvedActInfo != null) {
+                        val resolvedPkg = resolvedActInfo.packageName
+                        val resolvedTarget = UserPkg(userId, resolvedPkg)
+                        val appFlags = resolvedActInfo.applicationInfo?.flags ?: 0
+                        val hasSuspendedFlag = (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0
+                        if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, resolvedTarget) &&
+                            (hasSuspendedFlag || bridge.isPackageSuspended(resolvedPkg, userId))
+                        ) {
+                            unfreezeIfNeeded(resolvedTarget, "implicit_suspend_wake:${intent.scheme ?: intent.action}")
+                            resolvedActInfo.applicationInfo?.let { ai ->
+                                ai.flags = ai.flags and ApplicationInfo.FLAG_SUSPENDED.inv()
+                            }
+                        }
+                    }
+
+                    // 4b. 按需自动解冻（DISABLE 隐式深链/分享）
+                    if (cfg.enableOnLaunchEnabled && resolvedActInfo == null) {
                         val candidates = cfg.effectiveEnableOnLaunchPkgs().filter { it.userId == userId }.toSet()
                         if (candidates.isNotEmpty()) {
                             val resolvedType = bridge.readField(req, "resolvedType") as? String
@@ -649,6 +689,58 @@ class SystemServerEngine(
                         }
                     }
                     result
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * Universal catch-all for Android's "App paused / suspended by administrator" dialog:
+     * Hooks ActivityStartInterceptor.interceptSuspendedPackageIfNeeded() so ANY launch path
+     * (pinned shortcut, dynamic shortcut, deep link, URL from another app, widget, notification)
+     * targeting a Noctis SUSPEND-frozen app seamlessly unsuspends the app + its dependencies
+     * and proceeds with the EXACT original Intent instead of showing "管理员已锁定/暂停".
+     */
+    private fun hookActivityStartInterceptorSuspended() {
+        val hookName = "ActivityStartInterceptor.suspended"
+        runCatching {
+            val clazz = Class.forName("com.android.server.wm.ActivityStartInterceptor", false, classLoader)
+            val methods = clazz.declaredMethods.filter {
+                it.name.contains("Suspend", ignoreCase = true) && it.returnType == Boolean::class.javaPrimitiveType
+            }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { method ->
+                registerHook(method) { chain ->
+                    val cfg = config
+                    if (cfg.enableOnLaunchEnabled) {
+                        val interceptor = chain.thisObject
+                        if (interceptor != null) {
+                            val aInfo = bridge.readField(interceptor, "mAInfo") as? ActivityInfo
+                            val pkg = aInfo?.packageName
+                            val userId = (bridge.readField(interceptor, "mUserId") as? Int)?.takeIf { it >= 0 } ?: 0
+                            if (!pkg.isNullOrBlank()) {
+                                val target = UserPkg(userId, pkg)
+                                val appFlags = aInfo.applicationInfo?.flags ?: 0
+                                val isSus = (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0 ||
+                                    bridge.isPackageSuspended(pkg, userId)
+                                if (isSus && PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                                    unfreezeIfNeeded(target, "interceptor_suspended_wake")
+                                    aInfo.applicationInfo?.let { ai ->
+                                        ai.flags = ai.flags and ApplicationInfo.FLAG_SUSPENDED.inv()
+                                    }
+                                    return@registerHook false
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
                 }
             }
             statusWriter.recordHook(hookName, "OK(${methods.size})")
@@ -877,16 +969,42 @@ class SystemServerEngine(
         runCatching {
             val clazz = Class.forName("com.android.server.pm.LauncherAppsService\$LauncherAppsImpl", false, classLoader)
             var hooked = 0
-            clazz.declaredMethods.filter { it.name == "startShortcut" }.forEach { method ->
+            fun extractUserIdFromArgs(args: List<Any?>): Int {
+                val uh = args.firstOrNull { it is android.os.UserHandle } as? android.os.UserHandle
+                if (uh != null) {
+                    val id = runCatching { uh.javaClass.getMethod("getIdentifier").invoke(uh) as? Int }.getOrNull()
+                    if (id != null && id >= 0) return id
+                }
+                return (args.lastOrNull { it is Int } as? Int)?.takeIf { it >= 0 }
+                    ?: (args.firstOrNull { it is Int } as? Int)?.takeIf { it >= 0 }
+                    ?: 0
+            }
+
+            // Cover ALL shortcut launch & lookup paths on Android 12-17:
+            // startShortcut / startShortcutInner / startShortcutAsUser / getShortcutIntent
+            clazz.declaredMethods.filter {
+                it.name == "startShortcut" ||
+                    it.name == "startShortcutInner" ||
+                    it.name == "startShortcutAsUser" ||
+                    it.name == "getShortcutIntent"
+            }.forEach { method ->
                 registerHook(method) { chain ->
                     val cfg = config
-                    if (cfg.enableOnLaunchEnabled && chain.args.size >= 7) {
-                        val pkg = chain.args[1] as? String
-                        val userId = (chain.args[chain.args.size - 1] as? Int)?.let { if (it < 0) 0 else it } ?: 0
-                        if (!pkg.isNullOrEmpty()) {
+                    if (cfg.enableOnLaunchEnabled) {
+                        val userId = extractUserIdFromArgs(chain.args)
+                        // Check every String arg that looks like a managed target package
+                        // (e.g. args[1] in startShortcut/getShortcutIntent, args[3] in startShortcutInner)
+                        val candidatePkgs = chain.args
+                            .mapIndexedNotNull { idx, v ->
+                                val s = v as? String
+                                if (idx > 0 && !s.isNullOrBlank() && s.contains('.')) s else null
+                            }
+                            .distinct()
+                        for (pkg in candidatePkgs) {
                             val target = UserPkg(userId, pkg)
                             if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
-                                unfreezeIfNeeded(target, "launcher_shortcut")
+                                unfreezeIfNeeded(target, "launcher_shortcut:${method.name}")
+                                break
                             }
                         }
                     }
@@ -901,12 +1019,7 @@ class SystemServerEngine(
                     if (cfg.enableOnLaunchEnabled) {
                         val comp = chain.args.firstOrNull { it is ComponentName } as? ComponentName
                         val pkg = comp?.packageName
-                        val userHandle = chain.args.firstOrNull { it is android.os.UserHandle } as? android.os.UserHandle
-                        val userId = if (userHandle != null) {
-                            runCatching {
-                                userHandle.javaClass.getMethod("getIdentifier").invoke(userHandle) as? Int
-                            }.getOrNull()?.takeIf { it >= 0 } ?: 0
-                        } else 0
+                        val userId = extractUserIdFromArgs(chain.args)
                         if (!pkg.isNullOrBlank()) {
                             val target = UserPkg(userId, pkg)
                             if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
