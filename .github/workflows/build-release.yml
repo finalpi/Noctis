@@ -133,9 +133,10 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **修复虚拟相册在微信中显示“空白/看不到任何照片”的致命 SQL 拼接 Bug**：
-            - 定位到核心根因：此前在 \`MediaProvider.getQueryBuilder()\` 返回时就提前调用了 \`appendWhereStandalone\`，导致 \`MediaProvider\` 后续调用原生 \`qb.appendWhere(...)\`（不带 \`AND\`）时直接拼出非法 SQL 语法并触发 \`SQLiteException\`，微信捕获异常后显示“没有任何照片”；
-            - 现改为**仅在 \`SQLiteQueryBuilder.query()\` 执行前最后一步**注入 \`appendWhereStandalone\`（\`getQueryBuilder\` 仅用于动态发现并 Hook 对应类），同时排除 \`thumbnails\` 缩略图表，并在诊断状态栏输出详细异常信息。
+          - **根治虚拟相册在微信触发 \`SecurityException(Package com.tencent.mm does not belong to <mediaUid>)\` 导致空白的问题**：
+            - 通过 \`v0.1.9\` 诊断日志精准捕获根因：此前在 \`MediaProvider.query()\` 的 Binder 线程内同步执行了 \`Binder.clearCallingIdentity()\` + \`contentResolver.call(content://settings)\`，导致 Android 14–17 的调用方 UID/AttributionSource 被污染为 MediaProvider 自身 UID，触发 AppOps \`SecurityException\`；
+            - 本版将配置同步与状态上报**100% 移入独立后台 \`HandlerThread("NoctisMediaIpc")\`**，绝不在 MediaProvider 的 Binder 线程调用 \`clearCallingIdentity\` 或跨进程 \`call\`，并在诊断栏新增 \`rows=\` 返回行数统计。
+          - **修复全局半透明提示卡片的发灰脏边框阴影问题**（\`NoctisCard\` 在半透明背景时自动关闭硬件阴影穿透），并为虚拟相册诊断卡片加上**长按选字复制 + 一键复制按钮**。
           - 包含 \`v0.1.8\` 的独立「NoctisShare」映射相册（Root 硬链接 \`ln\` / 零 Root 自动镜像）与 \`v0.1.7\` 的挂起零内存防护、YouTube Morphe + MicroG RE 依赖识别。
 
           ### 构建与签名校验

@@ -4,9 +4,13 @@ import android.content.ContentProvider
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
+import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Process
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
 import io.github.noctis.config.ConfigCodec
@@ -72,7 +76,13 @@ class MediaProviderHook(
     private var lastTable: String = ""
 
     @Volatile
+    private var lastRows: Int = -1
+
+    @Volatile
     private var lastError: String = ""
+
+    @Volatile
+    private var ipcHandler: Handler? = null
 
     private val seenIsolatedQueries = AtomicInteger(0)
     private val filteredCount = AtomicInteger(0)
@@ -120,34 +130,48 @@ class MediaProviderHook(
         }
     }
 
-    private fun maybeSyncFromSystemIpc(context: Context?, force: Boolean = false) {
-        val ctx = context ?: return
+    private fun ensureIpcHandler(): Handler {
+        ipcHandler?.let { return it }
+        synchronized(this) {
+            ipcHandler?.let { return it }
+            val ht = HandlerThread("NoctisMediaIpc").apply { start() }
+            return Handler(ht.looper).also { ipcHandler = it }
+        }
+    }
+
+    /**
+     * NEVER performs Binder.clearCallingIdentity() or ContentResolver.call() on MediaProvider's
+     * Binder thread (doing so corrupts Android 14-17 calling UID/AttributionSource and causes
+     * `SecurityException: Package X does not belong to <mediaUid>`!). Always dispatches asynchronously
+     * onto a dedicated background HandlerThread.
+     */
+    private fun scheduleSyncFromSystemIpc(context: Context?, force: Boolean = false) {
+        val ctx = context?.applicationContext ?: context ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastIpcSyncMs < 1500L) return
         lastIpcSyncMs = now
 
-        val token = Binder.clearCallingIdentity()
-        try {
-            val res = ctx.contentResolver.call(
-                Uri.parse(NoctisRpcProtocol.SETTINGS_URI),
-                NoctisRpcProtocol.METHOD_NOCTIS_RPC,
-                NoctisRpcProtocol.CMD_GET_CONFIG,
-                null
-            )
-            if (res != null && res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
-                val json = res.getString(NoctisRpcProtocol.KEY_JSON)
-                if (!json.isNullOrBlank()) {
-                    val decoded = ConfigCodec.decodeConfig(json)
-                    if (decoded.updatedAtMs >= config.updatedAtMs) {
-                        config = decoded
-                        configSource = "ipc"
+        ensureIpcHandler().post {
+            try {
+                val res = ctx.contentResolver.call(
+                    Uri.parse(NoctisRpcProtocol.SETTINGS_URI),
+                    NoctisRpcProtocol.METHOD_NOCTIS_RPC,
+                    NoctisRpcProtocol.CMD_GET_CONFIG,
+                    null
+                )
+                if (res != null && res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
+                    val json = res.getString(NoctisRpcProtocol.KEY_JSON)
+                    if (!json.isNullOrBlank()) {
+                        val decoded = ConfigCodec.decodeConfig(json)
+                        if (decoded.updatedAtMs >= config.updatedAtMs) {
+                            config = decoded
+                            configSource = "ipc"
+                        }
                     }
                 }
+            } catch (t: Throwable) {
+                lastError = "ipc_cfg:${t.javaClass.simpleName}"
             }
-        } catch (t: Throwable) {
-            lastError = "ipc_cfg:${t.javaClass.simpleName}"
-        } finally {
-            Binder.restoreCallingIdentity(token)
         }
     }
 
@@ -163,8 +187,8 @@ class MediaProviderHook(
         }
     }
 
-    private fun reportStatusToSystemIpc(context: Context?, force: Boolean = false) {
-        val ctx = context ?: return
+    private fun scheduleReportStatusToSystemIpc(context: Context?, force: Boolean = false) {
+        val ctx = context?.applicationContext ?: context ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastReportMs < 2000L) return
         lastReportMs = now
@@ -176,22 +200,22 @@ class MediaProviderHook(
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
             append(" · dirs=${config.virtualGalleryAllowedFolders.size}/tmp=${config.virtualGalleryTempItems.count { it.isActive() }}")
             append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}/fuse=${fuseFilteredCount.get()}")
+            if (lastRows >= 0) append(" · rows=$lastRows")
             if (lastTable.isNotBlank()) append(" · tbl=$lastTable")
             if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
             if (lastError.isNotBlank()) append(" · err=$lastError")
         }
-        val token = Binder.clearCallingIdentity()
-        try {
-            ctx.contentResolver.call(
-                Uri.parse(NoctisRpcProtocol.SETTINGS_URI),
-                NoctisRpcProtocol.METHOD_NOCTIS_RPC,
-                NoctisRpcProtocol.CMD_REPORT_MEDIA_HOOK,
-                Bundle().apply { putString(NoctisRpcProtocol.KEY_JSON, summary) }
-            )
-        } catch (_: Throwable) {
-            // Non-fatal diagnostic heartbeat
-        } finally {
-            Binder.restoreCallingIdentity(token)
+        ensureIpcHandler().post {
+            try {
+                ctx.contentResolver.call(
+                    Uri.parse(NoctisRpcProtocol.SETTINGS_URI),
+                    NoctisRpcProtocol.METHOD_NOCTIS_RPC,
+                    NoctisRpcProtocol.CMD_REPORT_MEDIA_HOOK,
+                    Bundle().apply { putString(NoctisRpcProtocol.KEY_JSON, summary) }
+                )
+            } catch (_: Throwable) {
+                // Non-fatal diagnostic heartbeat
+            }
         }
     }
 
@@ -210,8 +234,8 @@ class MediaProviderHook(
                     val res = chain.proceed()
                     val provider = chain.thisObject as? ContentProvider
                     if (provider != null) {
-                        maybeSyncFromSystemIpc(provider.context, force = true)
-                        reportStatusToSystemIpc(provider.context, force = true)
+                        scheduleSyncFromSystemIpc(provider.context, force = true)
+                        scheduleReportStatusToSystemIpc(provider.context, force = true)
                     }
                     res
                 }
@@ -265,7 +289,7 @@ class MediaProviderHook(
                         val provider = chain.thisObject as? ContentProvider
                         val rawResult = chain.proceed()
                         if (rawResult != null && rawResult.javaClass.isArray && provider != null && !path.isNullOrBlank() && uid >= 10000) {
-                            maybeSyncFromSystemIpc(provider.context, force = false)
+                            scheduleSyncFromSystemIpc(provider.context, force = false)
                             val cfg = config
                             if (cfg.virtualGalleryEnabled) {
                                 val caller = resolveCaller(provider, uid, null)
@@ -275,7 +299,7 @@ class MediaProviderHook(
                                 ) {
                                     fuseFilteredCount.incrementAndGet()
                                     recordCaller(caller.pkg)
-                                    reportStatusToSystemIpc(provider.context, force = false)
+                                    scheduleReportStatusToSystemIpc(provider.context, force = false)
                                     val allowedNames = VirtualGalleryPolicy.tempFilenamesInFolder(cfg, caller.pkg, path)
                                         .map { it.lowercase() }
                                         .toSet()
@@ -380,10 +404,10 @@ class MediaProviderHook(
         val callingUid = Binder.getCallingUid()
         val callingPkgHint = runCatching { provider.callingPackage }.getOrNull()
 
-        maybeSyncFromSystemIpc(provider.context, force = false)
+        scheduleSyncFromSystemIpc(provider.context, force = false)
         val cfg = config
         if (!cfg.virtualGalleryEnabled) {
-            reportStatusToSystemIpc(provider.context, force = false)
+            scheduleReportStatusToSystemIpc(provider.context, force = false)
             return chain.proceed()
         }
 
@@ -405,14 +429,17 @@ class MediaProviderHook(
                 filteredCount.incrementAndGet()
                 recordCaller(caller.pkg)
                 if (qCtx.lastTable.isNotBlank()) lastTable = qCtx.lastTable
+                if (result is Cursor) {
+                    runCatching { lastRows = result.count }
+                }
                 lastError = ""
             }
-            reportStatusToSystemIpc(provider.context, force = false)
+            scheduleReportStatusToSystemIpc(provider.context, force = false)
             result
         } catch (t: Throwable) {
             val detail = (t.cause?.message ?: t.message).orEmpty().replace('\n', ' ').take(48)
-            lastError = "q:${t.javaClass.simpleName}($detail)"
-            reportStatusToSystemIpc(provider.context, force = true)
+            lastError = "q:${t.javaClass.simpleName}($detail)[c=$callingUid,m=${Process.myUid()}]"
+            scheduleReportStatusToSystemIpc(provider.context, force = true)
             throw t
         } finally {
             activeQuery.remove()
@@ -475,13 +502,17 @@ class MediaProviderHook(
     }
 
     private fun resolveCaller(provider: ContentProvider, callingUid: Int, callingPkgHint: String?): CallerMeta? {
-        if (callingUid < 10000) return null
+        if (callingUid < 10000 || callingUid == Process.myUid()) return null
         callerCache[callingUid]?.let { return it }
         val ctx = provider.context ?: return null
         val pm = ctx.packageManager ?: return null
-        val pkg = callingPkgHint?.takeIf { it.isNotBlank() }
-            ?: runCatching { pm.getPackagesForUid(callingUid)?.firstOrNull() }.getOrNull()
-            ?: return null
+        val uidPkgs = runCatching { pm.getPackagesForUid(callingUid) }.getOrNull()
+        val pkg = when {
+            !callingPkgHint.isNullOrBlank() && uidPkgs != null && callingPkgHint in uidPkgs -> callingPkgHint
+            !uidPkgs.isNullOrEmpty() -> uidPkgs[0]
+            !callingPkgHint.isNullOrBlank() -> callingPkgHint
+            else -> return null
+        }
         val isSystem = runCatching {
             val ai = pm.getApplicationInfo(pkg, 0)
             (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0

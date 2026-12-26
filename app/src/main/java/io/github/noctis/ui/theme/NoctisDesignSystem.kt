@@ -155,7 +155,7 @@ fun NoctisCard(
         shape = shape,
         color = containerColor,
         border = BorderStroke(0.75.dp, borderColor ?: ext.cardBorder),
-        shadowElevation = if (ext.isDark) 0.dp else 0.5.dp
+        shadowElevation = if (ext.isDark || containerColor.alpha < 0.99f) 0.dp else 0.5.dp
     ) {
         Column(content = content)
     }

@@ -1,14 +1,19 @@
 package io.github.noctis.ui.screens
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +39,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
@@ -400,7 +406,8 @@ fun VirtualGalleryScreen(
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = 16.dp,
                             containerColor = if (hookActive) ext.emerald.copy(alpha = 0.10f)
-                            else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                            borderColor = if (hookActive) ext.emerald.copy(alpha = 0.30f) else null
                         ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
@@ -429,26 +436,44 @@ fun VirtualGalleryScreen(
                                             color = if (hookActive) ext.emerald else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    IconButton(
-                                        onClick = { vm.refreshRuntimeStatusOnly() },
-                                        modifier = Modifier.size(30.dp)
-                                    ) {
-                                        Icon(Icons.Outlined.Refresh, "刷新诊断状态", Modifier.size(17.dp))
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (hookActive) {
+                                            IconButton(
+                                                onClick = {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(ClipData.newPlainText("Noctis MediaHook", mediaHookStatus.orEmpty()))
+                                                    Toast.makeText(context, "已复制诊断信息", Toast.LENGTH_SHORT).show()
+                                                },
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(Icons.Outlined.ContentCopy, "复制诊断信息", Modifier.size(16.dp))
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = { vm.refreshRuntimeStatusOnly() },
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Refresh, "刷新诊断状态", Modifier.size(17.dp))
+                                        }
                                     }
                                 }
                                 if (hookActive) {
-                                    Text(
-                                        text = mediaHookStatus.orEmpty(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            text = mediaHookStatus.orEmpty(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 } else {
-                                    Text(
-                                        "请打开 LSPosed → Noctis → 右上角菜单勾选「显示系统应用」→ 勾选「媒体存储」(com.android.providers.media.module 或 com.google.android.providers.media.module) → 重启手机即可全机生效。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    SelectionContainer {
+                                        Text(
+                                            "请打开 LSPosed → Noctis → 右上角菜单勾选「显示系统应用」→ 勾选「媒体存储」(com.android.providers.media.module 或 com.google.android.providers.media.module) → 重启手机即可全机生效。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
