@@ -1,9 +1,11 @@
 package io.github.noctis.ui
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -13,6 +15,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import io.github.noctis.model.VirtualGalleryPolicy
 import io.github.noctis.model.VirtualGalleryTempItem
+import io.github.noctis.root.RootShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -36,19 +39,202 @@ object VirtualGalleryMediaHelper {
     private val thumbCache = LruCache<String, ImageBitmap>(120)
 
     fun resolveBestUriForTemp(item: VirtualGalleryTempItem): Uri? {
+        if (item.mirrorUriString.isNotBlank()) {
+            runCatching { Uri.parse(item.mirrorUriString) }.getOrNull()?.let { return it }
+        }
         if (item.uriString.isNotBlank()) {
             runCatching { Uri.parse(item.uriString) }.getOrNull()?.let { return it }
         }
         if (item.mediaId > 0L) {
-            val isVid = item.displayName.endsWith(".mp4", true) ||
-                item.displayName.endsWith(".mkv", true) ||
-                item.displayName.endsWith(".mov", true) ||
-                item.displayName.endsWith(".webm", true)
+            val isVid = isVideoName(item.displayName)
             val base = if (isVid) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             return ContentUris.withAppendedId(base, item.mediaId)
         }
         if (item.path.isNotBlank()) {
             return Uri.fromFile(File(item.path))
+        }
+        return null
+    }
+
+    private fun isVideoName(name: String): Boolean =
+        name.endsWith(".mp4", true) ||
+            name.endsWith(".mkv", true) ||
+            name.endsWith(".mov", true) ||
+            name.endsWith(".webm", true) ||
+            name.endsWith(".3gp", true)
+
+    /**
+     * Exposes a temporary photo/video inside the dedicated real album `Pictures/NoctisShare`
+     * so WeChat, Telegram, and EVERY third-party app immediately sees a dedicated "NoctisShare"
+     * album containing ONLY the shared items:
+     * 1. If Root is available and the real `/storage/emulated/0/...` path is known: creates a true
+     *    zero-copy Linux hardlink (`ln`) on `/data/media/0` and scans it into MediaStore.
+     * 2. Otherwise (Pure-LSP zero-Root default): writes a clean MediaStore mirror owned by Noctis
+     *    inside `Pictures/NoctisShare/` that is silently deleted on revoke/expiry without touching originals.
+     */
+    suspend fun mirrorToVirtualAlbum(
+        context: Context,
+        item: VirtualGalleryTempItem,
+        tryHardlinkWithRoot: Boolean = false
+    ): VirtualGalleryTempItem = withContext(Dispatchers.IO) {
+        if (item.mirrorUriString.isNotBlank() || item.mirrorPath.isNotBlank()) return@withContext item
+
+        val rawName = item.displayName.ifBlank {
+            item.path.substringAfterLast('/').ifBlank { "photo_${item.mediaId}.jpg" }
+        }.replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
+        val uniqueName = "noctis_${System.currentTimeMillis() % 100000}_$rawName"
+
+        // Resolve real filesystem path for optional Root hardlink `ln`
+        val resolvedSrcPath = resolveRealDataPath(context, item)
+
+        if (tryHardlinkWithRoot && !resolvedSrcPath.isNullOrBlank() && resolvedSrcPath.startsWith("/storage/emulated/0/")) {
+            val rel = resolvedSrcPath.removePrefix("/storage/emulated/0/")
+            val lowerSrc = "/data/media/0/$rel"
+            val lowerDir = "/data/media/0/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}"
+            val lowerDst = "$lowerDir/$uniqueName"
+            val publicDst = "/storage/emulated/0/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/$uniqueName"
+            val res = RootShell.exec(
+                "mkdir -p ${RootShell.quoteArg(lowerDir)} && ln -f ${RootShell.quoteArg(lowerSrc)} ${RootShell.quoteArg(lowerDst)}",
+                timeoutSeconds = 8
+            )
+            if (res.isSuccess) {
+                runCatching { MediaScannerConnection.scanFile(context, arrayOf(publicDst), null, null) }
+                return@withContext item.copy(
+                    path = item.path.ifBlank { resolvedSrcPath },
+                    mirrorPath = publicDst,
+                    mirrorMode = "ln"
+                )
+            }
+        }
+
+        // Zero-Root MediaStore mirror into Pictures/NoctisShare/
+        val srcUri = resolveBestUriForTemp(item) ?: return@withContext item
+        val mime = runCatching { context.contentResolver.getType(srcUri) }.getOrNull().orEmpty()
+        val isVideo = mime.startsWith("video/") || isVideoName(rawName)
+        val collection = if (isVideo) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, uniqueName)
+            if (mime.isNotBlank()) put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+        }
+
+        val insertedUri = runCatching { context.contentResolver.insert(collection, values) }.getOrNull()
+            ?: return@withContext item
+
+        val copied = runCatching {
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                context.contentResolver.openOutputStream(insertedUri)?.use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                    true
+                } ?: false
+            } ?: false
+        }.getOrDefault(false)
+
+        if (!copied) {
+            runCatching { context.contentResolver.delete(insertedUri, null, null) }
+            return@withContext item
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                context.contentResolver.update(insertedUri, done, null, null)
+            }
+        }
+
+        val mirrorDataPath = runCatching {
+            context.contentResolver.query(
+                insertedUri,
+                arrayOf(MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+            }.orEmpty()
+        }.getOrDefault("")
+
+        item.copy(
+            mirrorUriString = insertedUri.toString(),
+            mirrorPath = mirrorDataPath.ifBlank { "/storage/emulated/0/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/$uniqueName" },
+            mirrorMode = "mirror"
+        )
+    }
+
+    /**
+     * Safely deletes ONLY the mirrored/hardlinked entry inside `Pictures/NoctisShare/`.
+     * NEVER touches the original photo in DCIM/Camera or elsewhere.
+     */
+    suspend fun deleteMirrorFromVirtualAlbum(
+        context: Context,
+        item: VirtualGalleryTempItem,
+        rootAvailable: Boolean = false
+    ) = withContext(Dispatchers.IO) {
+        if (item.mirrorUriString.isNotBlank()) {
+            runCatching {
+                context.contentResolver.delete(Uri.parse(item.mirrorUriString), null, null)
+            }
+        }
+        val mp = item.mirrorPath
+        if (mp.isNotBlank() && mp.contains("/${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/")) {
+            val f = File(mp)
+            runCatching { if (f.exists()) f.delete() }
+            if (rootAvailable) {
+                val lowerPath = mp.replaceFirst("/storage/emulated/0/", "/data/media/0/")
+                RootShell.exec("rm -f ${RootShell.quoteArg(lowerPath)}", timeoutSeconds = 6)
+            }
+            runCatching {
+                context.contentResolver.delete(
+                    MediaStore.Files.getContentUri("external"),
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(mp)
+                )
+            }
+        }
+    }
+
+    /**
+     * Purges any remaining mirrored files created by Noctis inside `Pictures/NoctisShare/`.
+     */
+    suspend fun purgeAllOwnedMirrorsInVirtualAlbum(context: Context) = withContext(Dispatchers.IO) {
+        val rel = "${VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER}/"
+        for (col in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+            runCatching {
+                context.contentResolver.delete(
+                    col,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                    arrayOf(rel, "noctis_%")
+                )
+            }
+        }
+    }
+
+    private fun resolveRealDataPath(context: Context, item: VirtualGalleryTempItem): String? {
+        if (item.path.startsWith("/storage/emulated/0/") && !item.path.contains("/.transforms/synthetic/picker/")) {
+            return item.path
+        }
+        if (item.mediaId > 0L) {
+            for (col in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+                val found = runCatching {
+                    context.contentResolver.query(
+                        ContentUris.withAppendedId(col, item.mediaId),
+                        arrayOf(MediaStore.MediaColumns.DATA),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)?.takeIf { it.startsWith("/storage/emulated/0/") } else null
+                    }
+                }.getOrNull()
+                if (found != null) return found
+            }
         }
         return null
     }

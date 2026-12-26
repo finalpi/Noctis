@@ -133,16 +133,11 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **修复挂起（SUSPEND）冻结模式仍残留后台内存占用的问题（如 QQ 挂起后仍占 396 MB）**：
-            - Android 原生 \`pm suspend\` 仅阻止界面启动，仍允许广播、服务、ContentProvider、Job/Alarm 与异步 \`ACTION_MY_PACKAGE_SUSPENDED\` 偷偷拉起进程；
-            - 本版新增四重挂起零内存防护：\`ProcessList.startProcessLocked\`（仅拦非 Activity 后台进程拉起）、\`IntentFirewall.checkBroadcast\`、\`ActiveServices.startServiceLocked/bindServiceLocked\`、\`ContentProviderHelper.getContentProviderImpl\`（前置拦截，不拉起进程）；
-            - 挂起冻结时立即强停 + 置为闲置 + 700ms 延迟二次补杀，且一键冻结/熄屏冻结会自动检测并强停“已挂起但仍在运行”的残留进程；Root 回退通道挂起时亦同步执行 \`am force-stop\`。
-          - **新增 YouTube Morphe + MicroG RE 自动依赖识别**：
-            - 「冻结分组与依赖 → 自动识别套件」与「优化模板 → Morphe / ReVanced / Vanced 套件依赖联动」全面支持 **YouTube Morphe**（\`app.morphe.android.youtube\` 及全部 \`app.morphe.*\` 套件）与 **MicroG RE**（同时兼容 v8.0+ \`app.morphe.android.gms\` 与 v7.x \`app.revanced.android.gms\`，以及通用第三方 \`*.android.gms\` / microG）；
-            - 自动排除管理器（如 \`app.morphe.manager\`）与系统 Play 服务（\`com.google.android.gms\`），打开 YouTube Morphe 时自动先解冻 MicroG RE，后台播放音视频时防止误冻依赖。
-          - **经典双开新增微信/QQ 强风控提示与二次确认**：
-            - 在「经典双开」页顶部明确说明 Android 原生分身空间与微信厂商白名单校验机制、为何不宜伪装小米等机型绕过，并在双开微信/QQ/企业微信前弹出风险确认。
-          - 包含 \`v0.1.6\` 的虚拟相册可视化画廊、桌面快捷方式与 FUSE 目录遍历拦截。
+          - **虚拟相册新增独立「NoctisShare」映射相册（Root 硬链接 \`ln\` / 零 Root 自动镜像）**：
+            - 微信现已成功被虚拟相册隔离；为解决隔离后在微信/TG 里想快速挑选临时照片发图的问题，本版默认创建并放行独立相册 \`Pictures/NoctisShare\`；
+            - 每次点击「临时放行照片」或从系统相册「分享 → 放行到 Noctis 虚拟相册」时：有 Root 自动用 Linux 硬链接 \`ln\`（零额外空间占用）链接到 \`Pictures/NoctisShare\`，纯 LSP 零 Root 自动写入临时 MediaStore 镜像；微信/TG 打开相册即可直接看到 **「NoctisShare」** 相册里的放行照片，撤销或到期后自动清除映射文件，绝不动原图！
+            - 同时修复了 \`MediaProvider.getFilesInDirectoryForFuse\` 参数顺序与 \`DirectoryEntry[]\` 过滤兼容性，并为 JOIN 查询加上表前缀防 SQL 列名歧义。
+          - 包含 \`v0.1.7\` 的挂起零内存防护、YouTube Morphe + MicroG RE 自动依赖识别与经典双开风控提示。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

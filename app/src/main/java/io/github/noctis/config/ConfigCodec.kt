@@ -272,6 +272,9 @@ object ConfigCodec {
                     .put("expires", item.expiresAtMs)
                     .put("targetPkg", item.targetPackage)
                     .put("uri", item.uriString)
+                    .put("mirrorUri", item.mirrorUriString)
+                    .put("mirrorPath", item.mirrorPath)
+                    .put("mirrorMode", item.mirrorMode)
             )
         }
         obj.put("virtualGalleryTempItems", vgTempArr)
@@ -451,7 +454,10 @@ object ConfigCodec {
                         addedAtMs = it.optLong("added", 0L),
                         expiresAtMs = it.optLong("expires", 0L),
                         targetPackage = it.optString("targetPkg", ""),
-                        uriString = it.optString("uri", "")
+                        uriString = it.optString("uri", ""),
+                        mirrorUriString = it.optString("mirrorUri", ""),
+                        mirrorPath = it.optString("mirrorPath", ""),
+                        mirrorMode = it.optString("mirrorMode", "")
                     )
                 }
             }

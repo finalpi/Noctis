@@ -187,7 +187,7 @@ data class CustomOptimizationTemplate(
     val updatedAtMs: Long = 0L
 )
 
-/** 虚拟相册临时放行的单张照片/视频条目（零拷贝，按 MediaStore ID / 路径放行） */
+/** 虚拟相册临时放行的单张照片/视频条目（支持零拷贝 SQL 放行 + Pictures/NoctisShare 独立相册硬链接/镜像） */
 data class VirtualGalleryTempItem(
     val mediaId: Long = -1L,
     val path: String = "",
@@ -195,7 +195,10 @@ data class VirtualGalleryTempItem(
     val addedAtMs: Long = 0L,
     val expiresAtMs: Long = 0L, // 0L = 手动撤销（永不自动过期）
     val targetPackage: String = "", // 空字符串 = 全局临时放行；否则仅指定包名可见
-    val uriString: String = "" // 原始 content:// URI，便于在虚拟相册直接加载缩略图预览
+    val uriString: String = "", // 原始 content:// URI，便于在虚拟相册直接加载缩略图预览
+    val mirrorUriString: String = "", // 映射到 Pictures/NoctisShare 的 MediaStore URI（撤销/到期自动删除）
+    val mirrorPath: String = "", // 映射到 Pictures/NoctisShare 的物理路径（硬链接 ln 或镜像路径）
+    val mirrorMode: String = "" // "ln" | "mirror" | ""
 ) {
     fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtMs <= 0L || nowMs < expiresAtMs

@@ -6,15 +6,18 @@ package io.github.noctis.model
  */
 object VirtualGalleryPolicy {
 
+    const val VIRTUAL_ALBUM_FOLDER = "Pictures/NoctisShare"
+
     val DEFAULT_ALLOWED_FOLDERS: Set<String> = linkedSetOf(
+        VIRTUAL_ALBUM_FOLDER,
         "Pictures/Screenshots",
         "DCIM/Screenshots"
     )
 
     val COMMON_FOLDER_PRESETS: List<Pair<String, String>> = listOf(
+        VIRTUAL_ALBUM_FOLDER to "Noctis 虚拟相册 (Pictures/NoctisShare)",
         "Pictures/Screenshots" to "截图 (Pictures/Screenshots)",
         "DCIM/Screenshots" to "截图 (DCIM/Screenshots)",
-        "Pictures/NoctisShare" to "Noctis 临时目录",
         "Pictures/WeiXin" to "微信保存 (Pictures/WeiXin)",
         "Pictures/WeChat" to "微信保存 (Pictures/WeChat)",
         "Pictures/QQ" to "QQ 保存 (Pictures/QQ)",
@@ -245,6 +248,17 @@ object VirtualGalleryPolicy {
     fun escapeSqlLiteral(value: String): String = "'${value.replace("'", "''")}'"
 
     /**
+     * When MediaProvider queries a JOIN (e.g. `files LEFT OUTER JOIN ...`), unqualified `_id` or `_data`
+     * would throw `ambiguous column name`. Returns `"<firstTable>."` for JOINs, or `""` for single tables.
+     */
+    fun extractPrimaryTablePrefix(tables: String): String {
+        val lower = tables.trim().lowercase()
+        if (!lower.contains(" join ")) return ""
+        val first = lower.substringBefore(' ').substringBefore(',').trim()
+        return if (first.isNotEmpty() && first.all { it.isLetterOrDigit() || it == '_' }) "$first." else ""
+    }
+
+    /**
      * Builds a trusted internal SQL WHERE clause for `SQLiteQueryBuilder.appendWhereStandalone(...)`.
      * Runs inside MediaProvider's trusted `mWhereClause`, completely bypassing user-selection
      * `SecurityException` / `strictGrammar` rejections and preserving app `GROUP BY` / `LIMIT` clauses.
@@ -253,24 +267,32 @@ object VirtualGalleryPolicy {
         config: NoctisConfig,
         callingPkg: String,
         uriKind: MediaUriKind,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        tablePrefix: String = ""
     ): String {
+        val p = tablePrefix
         val clauses = mutableListOf<String>()
 
-        // 1. Globally allowed folders (matches both with & without trailing slash, plus subdirectories)
-        for (rawFolder in config.virtualGalleryAllowedFolders) {
-            val folder = normalizeFolderPath(rawFolder)
-            if (folder.isEmpty()) continue
-            clauses += "relative_path = ${escapeSqlLiteral("$folder/")}"
-            clauses += "relative_path = ${escapeSqlLiteral(folder)}"
-            clauses += "relative_path LIKE ${escapeSqlLiteral("$folder/%")}"
-            clauses += "_data LIKE ${escapeSqlLiteral("%/$folder/%")}"
-        }
-
-        // 2. Active temporary shared single/multi photos (matches real _id, normalized picker _id, _data, and real _display_name)
+        // 1. Globally allowed folders (plus always allow Pictures/NoctisShare when any mirrored temp item is active)
         val activeTemps = config.virtualGalleryTempItems.filter { item ->
             item.isActive(nowMs) && (item.targetPackage.isBlank() || item.targetPackage == callingPkg)
         }
+        val effectiveFolders = linkedSetOf<String>().apply {
+            addAll(config.virtualGalleryAllowedFolders)
+            if (activeTemps.any { it.mirrorPath.isNotBlank() || it.mirrorUriString.isNotBlank() }) {
+                add(VIRTUAL_ALBUM_FOLDER)
+            }
+        }
+        for (rawFolder in effectiveFolders) {
+            val folder = normalizeFolderPath(rawFolder)
+            if (folder.isEmpty()) continue
+            clauses += "${p}relative_path = ${escapeSqlLiteral("$folder/")}"
+            clauses += "${p}relative_path = ${escapeSqlLiteral(folder)}"
+            clauses += "${p}relative_path LIKE ${escapeSqlLiteral("$folder/%")}"
+            clauses += "${p}_data LIKE ${escapeSqlLiteral("%/$folder/%")}"
+        }
+
+        // 2. Active temporary shared single/multi photos (matches real _id, normalized picker _id, _data, mirrorPath, and real _display_name)
         val idSet = linkedSetOf<Long>()
         for (item in activeTemps) {
             if (item.mediaId > 0L) {
@@ -281,30 +303,33 @@ object VirtualGalleryPolicy {
                 }
             }
             if (item.path.isNotBlank() && !item.path.contains("/.transforms/synthetic/picker/")) {
-                clauses += "_data = ${escapeSqlLiteral(item.path)}"
+                clauses += "${p}_data = ${escapeSqlLiteral(item.path)}"
+            }
+            if (item.mirrorPath.isNotBlank()) {
+                clauses += "${p}_data = ${escapeSqlLiteral(item.mirrorPath)}"
             }
             val name = item.displayName.trim()
             if (name.isNotBlank() && !isSyntheticPickerName(name)) {
-                clauses += "_display_name = ${escapeSqlLiteral(name)}"
+                clauses += "${p}_display_name = ${escapeSqlLiteral(name)}"
             }
         }
         if (idSet.isNotEmpty()) {
-            clauses += "_id IN (${idSet.joinToString(",")})"
+            clauses += "${p}_id IN (${idSet.joinToString(",")})"
         }
 
         // 3. Optionally allow app to see photos it created/saved itself
         if (config.virtualGalleryAllowSelfOwned && callingPkg.isNotBlank()) {
-            clauses += "owner_package_name = ${escapeSqlLiteral(callingPkg)}"
+            clauses += "${p}owner_package_name = ${escapeSqlLiteral(callingPkg)}"
         }
 
         val allowedPredicate = if (clauses.isEmpty()) {
-            "_id = -1"
+            "${p}_id = -1"
         } else {
             clauses.joinToString(" OR ")
         }
 
         return if (uriKind == MediaUriKind.FILES_TABLE) {
-            "(media_type != 1 AND media_type != 3) OR ($allowedPredicate)"
+            "(${p}media_type != 1 AND ${p}media_type != 3) OR ($allowedPredicate)"
         } else {
             allowedPredicate
         }

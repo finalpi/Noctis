@@ -28,7 +28,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.noctis.config.ConfigRepository
+import io.github.noctis.model.VirtualGalleryPolicy
 import io.github.noctis.model.VirtualGalleryTempItem
+import io.github.noctis.root.RootShell
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisTheme
@@ -116,10 +118,19 @@ class VirtualGalleryShareActivity : ComponentActivity() {
                                 CoroutineScope(Dispatchers.IO).launch {
                                     val repo = ConfigRepository(applicationContext)
                                     val cur = repo.load(rootFallback = false)
+                                    val rootAvail = RootShell.isRootAvailable()
+                                    val expiredOld = cur.virtualGalleryTempItems.filterNot { it.isActive(now) }
+                                    expiredOld.forEach {
+                                        VirtualGalleryMediaHelper.deleteMirrorFromVirtualAlbum(applicationContext, it, rootAvail)
+                                    }
                                     val activeOld = cur.virtualGalleryTempItems.filter { it.isActive(now) }
-                                    val merged = mergeTempItems(activeOld, stamped)
+                                    val mirrored = stamped.map {
+                                        VirtualGalleryMediaHelper.mirrorToVirtualAlbum(applicationContext, it, tryHardlinkWithRoot = rootAvail)
+                                    }
+                                    val merged = mergeTempItems(activeOld, mirrored)
                                     val next = cur.copy(
                                         virtualGalleryEnabled = true,
+                                        virtualGalleryAllowedFolders = cur.virtualGalleryAllowedFolders + VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER,
                                         virtualGalleryTempItems = merged,
                                         updatedAtMs = maxOf(now, cur.updatedAtMs + 1L)
                                     )
@@ -128,7 +139,7 @@ class VirtualGalleryShareActivity : ComponentActivity() {
                                     withContext(Dispatchers.Main) {
                                         Toast.makeText(
                                             applicationContext,
-                                            "已放行 ${stamped.size} 项到虚拟相册（$ttlLabel）",
+                                            "已映射到 NoctisShare 虚拟相册：${mirrored.size} 项（$ttlLabel）",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                         finish()

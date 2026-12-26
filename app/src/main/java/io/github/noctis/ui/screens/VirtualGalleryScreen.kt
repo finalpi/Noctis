@@ -140,7 +140,11 @@ fun VirtualGalleryScreen(
         if (hasMediaPerm) folderMediaRefreshSeq++
     }
 
-    LaunchedEffect(hasMediaPerm, cfg.virtualGalleryAllowedFolders, folderMediaRefreshSeq) {
+    LaunchedEffect(Unit) {
+        vm.pruneExpiredVirtualGalleryTempItems()
+    }
+
+    LaunchedEffect(hasMediaPerm, cfg.virtualGalleryAllowedFolders, folderMediaRefreshSeq, cfg.virtualGalleryTempItems.size) {
         folderPhotos = if (hasMediaPerm) {
             VirtualGalleryMediaHelper.queryAllowedFolderMedia(context, cfg.virtualGalleryAllowedFolders, limit = 90)
         } else emptyList()
@@ -187,14 +191,19 @@ fun VirtualGalleryScreen(
                 val remainMin = ((item.expiresAtMs - now).coerceAtLeast(0L) / 60_000L) + 1L
                 if (remainMin >= 60L) "剩${remainMin / 60}h${remainMin % 60}m" else "剩${remainMin}分"
             }
+            val modeTag = when (item.mirrorMode) {
+                "ln" -> "ln · "
+                "mirror" -> "映射 · "
+                else -> ""
+            }
             val isVid = item.displayName.endsWith(".mp4", true) ||
                 item.displayName.endsWith(".mkv", true) ||
                 item.displayName.endsWith(".mov", true)
             VirtualGalleryPreviewItem(
-                key = "temp_${item.mediaId}_${item.displayName}",
+                key = "temp_${item.mediaId}_${item.displayName}_${item.mirrorPath}",
                 contentUri = uri,
                 displayName = item.displayName.ifBlank { "媒体 #${item.mediaId}" },
-                subtitle = ttlText,
+                subtitle = "$modeTag$ttlText",
                 isVideo = isVid,
                 tempItem = item
             )
@@ -295,7 +304,7 @@ fun VirtualGalleryScreen(
                         item(key = "vg_temp_empty") {
                             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                                 Text(
-                                    "暂无临时放行照片。点击上方「临时放行照片」或在系统相册点「分享 → 放行到 Noctis 虚拟相册」，即可零拷贝放行给微信/TG。",
+                                    "暂无临时放行照片。点击上方「临时放行照片」或在系统相册点「分享 → 放行到 Noctis 虚拟相册」，将自动通过硬链接 ln（Root 零占用）或临时镜像映射到独立相册「NoctisShare」，微信/TG 打开相册即可直接选择，撤销或到期后自动清除映射、绝不动原图。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(14.dp)

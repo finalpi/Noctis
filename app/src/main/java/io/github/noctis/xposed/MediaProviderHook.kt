@@ -245,16 +245,21 @@ class MediaProviderHook(
                     getQbCount++
                 }
 
-            // 2b. Hook FUSE directory listing (`getFilesInDirectoryForFuse`) so apps like WeChat
-            // cannot bypass MediaStore by scanning /storage/emulated/0/DCIM/Camera via File.listFiles()!
+            // 2b. Hook FUSE directory listing (`getFilesInDirectoryForFuse`) dynamically handling
+            // both AOSP (int uid, String path) and OEM (String path, int uid), filtering the real
+            // DirectoryEntry[] / String[] returned by MediaProvider without ever causing ClassCastException.
             mpClass.declaredMethods
                 .filter { it.name == "getFilesInDirectoryForFuse" && it.parameterTypes.size >= 2 }
                 .forEach { method ->
+                    val pathIdx = method.parameterTypes.indexOfFirst { it == String::class.java }
+                    val uidIdx = method.parameterTypes.indexOfFirst { it == Int::class.javaPrimitiveType }
+                    if (pathIdx < 0 || uidIdx < 0) return@forEach
                     xposed.hook(method).intercept { chain ->
-                        val path = chain.args.getOrNull(0) as? String
-                        val uid = (chain.args.getOrNull(1) as? Int) ?: -1
+                        val path = chain.args.getOrNull(pathIdx) as? String
+                        val uid = (chain.args.getOrNull(uidIdx) as? Int) ?: -1
                         val provider = chain.thisObject as? ContentProvider
-                        if (provider != null && !path.isNullOrBlank() && uid >= 10000) {
+                        val rawResult = chain.proceed()
+                        if (rawResult != null && rawResult.javaClass.isArray && provider != null && !path.isNullOrBlank() && uid >= 10000) {
                             maybeSyncFromSystemIpc(provider.context, force = false)
                             val cfg = config
                             if (cfg.virtualGalleryEnabled) {
@@ -267,11 +272,13 @@ class MediaProviderHook(
                                     recordCaller(caller.pkg)
                                     reportStatusToSystemIpc(provider.context, force = false)
                                     val allowedNames = VirtualGalleryPolicy.tempFilenamesInFolder(cfg, caller.pkg, path)
-                                    return@intercept allowedNames.toTypedArray()
+                                        .map { it.lowercase() }
+                                        .toSet()
+                                    return@intercept filterFuseDirectoryArray(rawResult, allowedNames)
                                 }
                             }
                         }
-                        chain.proceed()
+                        rawResult
                     }
                     mpCount++
                 }
@@ -336,10 +343,12 @@ class MediaProviderHook(
         } else {
             VirtualGalleryPolicy.MediaUriKind.IMAGES_OR_VIDEO
         }
+        val tablePrefix = VirtualGalleryPolicy.extractPrimaryTablePrefix(tables)
         val clause = VirtualGalleryPolicy.buildStandaloneWhereClause(
             config = ctx.config,
             callingPkg = ctx.callerPkg,
-            uriKind = effectiveKind
+            uriKind = effectiveKind,
+            tablePrefix = tablePrefix
         )
         runCatching {
             val appendMethod = appendWhereMethodCache.computeIfAbsent(cls) { c ->
@@ -403,6 +412,39 @@ class MediaProviderHook(
         } finally {
             activeQuery.remove()
         }
+    }
+
+    private fun filterFuseDirectoryArray(arrayObj: Any, allowedLowerNames: Set<String>): Any {
+        return runCatching {
+            val compType = arrayObj.javaClass.componentType ?: return arrayObj
+            val len = java.lang.reflect.Array.getLength(arrayObj)
+            val kept = ArrayList<Any?>(allowedLowerNames.size + 2)
+            for (i in 0 until len) {
+                val entry = java.lang.reflect.Array.get(arrayObj, i) ?: continue
+                val name = when (entry) {
+                    is String -> entry
+                    else -> extractEntryName(entry)
+                }
+                if (name == "." || name == ".." || (name != null && name.lowercase() in allowedLowerNames)) {
+                    kept += entry
+                }
+            }
+            val out = java.lang.reflect.Array.newInstance(compType, kept.size)
+            for (i in kept.indices) {
+                java.lang.reflect.Array.set(out, i, kept[i])
+            }
+            out
+        }.getOrDefault(arrayObj)
+    }
+
+    private fun extractEntryName(entry: Any): String? {
+        return runCatching {
+            val f = entry.javaClass.declaredFields.firstOrNull {
+                it.type == String::class.java && (it.name == "dName" || it.name == "name" || it.name == "mName")
+            } ?: entry.javaClass.declaredFields.firstOrNull { it.type == String::class.java }
+            f?.isAccessible = true
+            f?.get(entry) as? String
+        }.getOrNull()
     }
 
     private fun isTargetMediaTable(tables: String): Boolean {

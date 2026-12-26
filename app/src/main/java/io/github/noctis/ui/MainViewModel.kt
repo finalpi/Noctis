@@ -721,32 +721,85 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addVirtualGalleryTempItems(items: List<VirtualGalleryTempItem>, ttlMs: Long, ttlLabel: String) {
-        val now = System.currentTimeMillis()
-        val stamped = items.map {
-            it.copy(addedAtMs = now, expiresAtMs = if (ttlMs > 0L) now + ttlMs else 0L)
+        val ctx = getApplication<Application>()
+        val rootAvail = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val curItems = _uiState.value.config.virtualGalleryTempItems
+            val expiredOld = curItems.filterNot { it.isActive(now) }
+            val activeOld = curItems.filter { it.isActive(now) }
+            expiredOld.forEach { old ->
+                VirtualGalleryMediaHelper.deleteMirrorFromVirtualAlbum(ctx, old, rootAvail)
+            }
+            val mirrored = items.map { raw ->
+                val synced = VirtualGalleryMediaHelper.mirrorToVirtualAlbum(ctx, raw, tryHardlinkWithRoot = rootAvail)
+                synced.copy(addedAtMs = now, expiresAtMs = if (ttlMs > 0L) now + ttlMs else 0L)
+            }
+            val lnCount = mirrored.count { it.mirrorMode == "ln" }
+            val mirrorCount = mirrored.count { it.mirrorMode == "mirror" }
+            updateConfig { cfg ->
+                val merged = VirtualGalleryShareActivity.mergeTempItems(activeOld, mirrored)
+                cfg.copy(
+                    virtualGalleryEnabled = true,
+                    virtualGalleryAllowedFolders = cfg.virtualGalleryAllowedFolders + VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER,
+                    virtualGalleryTempItems = merged
+                )
+            }
+            val modeDesc = when {
+                lnCount > 0 && mirrorCount == 0 -> "已硬链接 ln 到「NoctisShare」相册（零占用）"
+                mirrorCount > 0 -> "已映射到「NoctisShare」独立相册（撤销自动清理）"
+                else -> "已临时放行到虚拟相册"
+            }
+            _uiState.update { it.copy(message = "$modeDesc：${mirrored.size} 项（$ttlLabel）") }
         }
-        updateConfig { cfg ->
-            val activeOld = cfg.virtualGalleryTempItems.filter { it.isActive(now) }
-            val merged = VirtualGalleryShareActivity.mergeTempItems(activeOld, stamped)
-            cfg.copy(virtualGalleryEnabled = true, virtualGalleryTempItems = merged)
-        }
-        _uiState.update { it.copy(message = "已临时放行 ${stamped.size} 张媒体到虚拟相册（$ttlLabel）") }
     }
 
     fun removeVirtualGalleryTempItem(item: VirtualGalleryTempItem) {
+        val ctx = getApplication<Application>()
+        val rootAvail = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            VirtualGalleryMediaHelper.deleteMirrorFromVirtualAlbum(ctx, item, rootAvail)
+        }
         updateConfig { cfg ->
             cfg.copy(
                 virtualGalleryTempItems = cfg.virtualGalleryTempItems.filterNot {
                     (item.mediaId > 0L && it.mediaId == item.mediaId) ||
-                        (item.path.isNotBlank() && it.path == item.path)
+                        (item.path.isNotBlank() && it.path == item.path) ||
+                        (item.mirrorUriString.isNotBlank() && it.mirrorUriString == item.mirrorUriString)
                 }
             )
         }
     }
 
     fun clearVirtualGalleryTempItems() {
+        val ctx = getApplication<Application>()
+        val rootAvail = _uiState.value.rootAvailable
+        val existing = _uiState.value.config.virtualGalleryTempItems
+        viewModelScope.launch {
+            existing.forEach { item ->
+                VirtualGalleryMediaHelper.deleteMirrorFromVirtualAlbum(ctx, item, rootAvail)
+            }
+            VirtualGalleryMediaHelper.purgeAllOwnedMirrorsInVirtualAlbum(ctx)
+        }
         updateConfig { cfg -> cfg.copy(virtualGalleryTempItems = emptyList()) }
-        _uiState.update { it.copy(message = "已清空全部临时放行照片") }
+        _uiState.update { it.copy(message = "已清空全部临时放行照片并清理 NoctisShare 映射") }
+    }
+
+    fun pruneExpiredVirtualGalleryTempItems() {
+        val now = System.currentTimeMillis()
+        val cur = _uiState.value.config.virtualGalleryTempItems
+        val expired = cur.filterNot { it.isActive(now) }
+        if (expired.isEmpty()) return
+        val ctx = getApplication<Application>()
+        val rootAvail = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            expired.forEach { item ->
+                VirtualGalleryMediaHelper.deleteMirrorFromVirtualAlbum(ctx, item, rootAvail)
+            }
+        }
+        updateConfig { cfg ->
+            cfg.copy(virtualGalleryTempItems = cfg.virtualGalleryTempItems.filter { it.isActive(now) })
+        }
     }
 
     fun applyImportedFullConfig(newConfig: NoctisConfig) {

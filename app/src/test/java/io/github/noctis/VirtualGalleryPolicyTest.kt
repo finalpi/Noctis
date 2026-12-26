@@ -157,6 +157,23 @@ class VirtualGalleryPolicyTest {
         assertTrue(standalone.contains("owner_package_name = 'com.tencent.mm'"))
         assertFalse(standalone.contains("9999"))
 
+        // JOIN table prefix prevents ambiguous column name errors
+        assertEquals("", VirtualGalleryPolicy.extractPrimaryTablePrefix("images"))
+        assertEquals("files.", VirtualGalleryPolicy.extractPrimaryTablePrefix("files LEFT OUTER JOIN local_metadata ON files._id = local_metadata._id"))
+        val joinedClause = VirtualGalleryPolicy.buildStandaloneWhereClause(
+            config = cfg,
+            callingPkg = "com.tencent.mm",
+            uriKind = VirtualGalleryPolicy.MediaUriKind.FILES_TABLE,
+            nowMs = now,
+            tablePrefix = "files."
+        )
+        assertTrue(joinedClause.contains("files.media_type != 1"))
+        assertTrue(joinedClause.contains("files._id IN (4242)"))
+
+        // Default allowed folders include Pictures/NoctisShare dedicated album
+        assertTrue(VirtualGalleryPolicy.VIRTUAL_ALBUM_FOLDER in VirtualGalleryPolicy.DEFAULT_ALLOWED_FOLDERS)
+        assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(NoctisConfig(virtualGalleryEnabled = true), "/storage/emulated/0/Pictures/NoctisShare"))
+
         // FUSE album restriction allows Pictures/Screenshots and Android/data, blocks DCIM/Camera except active temp files
         assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/Pictures/Screenshots"))
         assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/Pictures"))
