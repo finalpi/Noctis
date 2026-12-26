@@ -1530,6 +1530,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(message = if (ok) "已请求固定「一键加速」到桌面" else "当前桌面不支持固定快捷方式") }
     }
 
+    fun pinVirtualGalleryShortcut() {
+        val ok = ShortcutHelper.pinVirtualGalleryShortcut(getApplication())
+        _uiState.update { it.copy(message = if (ok) "已请求固定「虚拟相册」快捷方式到桌面" else "当前桌面不支持固定快捷方式") }
+    }
+
     // --- Standalone Proxy Apps (独立代理应用) ---
     fun createProxyApp(
         target: UserPkg,

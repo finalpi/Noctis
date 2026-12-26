@@ -194,7 +194,8 @@ data class VirtualGalleryTempItem(
     val displayName: String = "",
     val addedAtMs: Long = 0L,
     val expiresAtMs: Long = 0L, // 0L = 手动撤销（永不自动过期）
-    val targetPackage: String = "" // 空字符串 = 全局临时放行；否则仅指定包名可见
+    val targetPackage: String = "", // 空字符串 = 全局临时放行；否则仅指定包名可见
+    val uriString: String = "" // 原始 content:// URI，便于在虚拟相册直接加载缩略图预览
 ) {
     fun isActive(nowMs: Long = System.currentTimeMillis()): Boolean =
         expiresAtMs <= 0L || nowMs < expiresAtMs

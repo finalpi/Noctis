@@ -64,10 +64,61 @@ object VirtualGalleryPolicy {
     fun normalizeFolderPath(raw: String): String {
         val cleaned = raw.trim()
             .replace('\\', '/')
-            .removePrefix("/storage/emulated/0/")
+            .replace(Regex("^/storage/emulated/\\d+/"), "")
             .removePrefix("/sdcard/")
             .trim('/')
         return cleaned
+    }
+
+    /**
+     * Checks whether [relDir] (relative to /storage/emulated/<user>/) is inside an allowed folder
+     * OR is a parent directory of an allowed folder (so directory traversal to reach Pictures/Screenshots works).
+     */
+    fun isAllowedOrAncestorFolder(config: NoctisConfig, relDir: String): Boolean {
+        val norm = normalizeFolderPath(relDir).lowercase()
+        if (norm.isEmpty()) return true // root /storage/emulated/0
+        for (rawAllowed in config.virtualGalleryAllowedFolders) {
+            val allowed = normalizeFolderPath(rawAllowed).lowercase()
+            if (allowed.isEmpty()) continue
+            if (norm == allowed || norm.startsWith("$allowed/") || allowed.startsWith("$norm/")) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks whether [relDir] is a photo/video album directory that should be hidden in FUSE
+     * when not in [NoctisConfig.virtualGalleryAllowedFolders]. Never touches Android/data or root.
+     */
+    fun isRestrictedMediaAlbumForFuse(config: NoctisConfig, relDir: String): Boolean {
+        val norm = normalizeFolderPath(relDir).lowercase()
+        if (norm.isEmpty()) return false
+        if (norm.startsWith("android/")) return false
+        val inMediaRoot = norm.startsWith("dcim/") || norm.startsWith("pictures/") || norm.startsWith("movies/")
+        if (!inMediaRoot) return false
+        return !isAllowedOrAncestorFolder(config, norm)
+    }
+
+    fun tempFilenamesInFolder(
+        config: NoctisConfig,
+        callingPkg: String,
+        relDir: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<String> {
+        val normDir = normalizeFolderPath(relDir).lowercase()
+        if (normDir.isEmpty()) return emptyList()
+        return config.virtualGalleryTempItems
+            .asSequence()
+            .filter { it.isActive(nowMs) && (it.targetPackage.isBlank() || it.targetPackage == callingPkg) }
+            .mapNotNull { item ->
+                val p = normalizeFolderPath(item.path)
+                val parent = p.substringBeforeLast('/', "").lowercase()
+                val name = item.displayName.ifBlank { p.substringAfterLast('/') }
+                if (parent == normDir && name.isNotBlank()) name else null
+            }
+            .distinct()
+            .toList()
     }
 
     fun shouldIsolateCaller(

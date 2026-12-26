@@ -133,11 +133,10 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **彻底修复 Android 11–17 虚拟相册 Hook 目标类错误**：
-            - MediaProvider APEX 内部使用的是自有类 `com.android.providers.media.util.SQLiteQueryBuilder`（而非框架类 `android.database.sqlite.SQLiteQueryBuilder`）；
-            - 现改为双保险同时 Hook `MediaProvider.getQueryBuilder(...)`（与类路径无关，直接拦截返回的 QueryBuilder 实例）与 `com.android.providers.media.util.SQLiteQueryBuilder.query(...)`，通过 `appendWhereStandalone` 注入受信任过滤条件，并在诊断条输出 `mp/gqb/mqb/fqb`、`seen/filt` 与 `tbl`。
-          - **修复 Android 14–17 推送代收（实验性）系统广播跨用户派发问题**：
-            - `system_server` 转发代收通知改用 `sendBroadcastAsUser(..., UserHandle.of(0))`（清除调用身份并记录失败诊断），并记录 `skip_running` 事件便于排查目标 IM 是否在后台存活。
+          - **虚拟相册升级为可视化画廊 + 桌面快捷方式**：
+            - 支持一键「固定桌面」创建「虚拟相册」桌面快捷方式，点击直达照片预览；
+            - 新增「照片预览」三列大图缩略图网格，直接查看当前临时放行的照片与默认允许目录（如截图文件夹）中的所有照片/视频，支持点击全屏看大图、一键添加临时放行与单张撤销；
+            - 新增 FUSE 目录遍历拦截（`MediaProvider.getFilesInDirectoryForFuse`）与更宽松的媒体表名匹配，防止微信等应用通过直接扫描 `/storage/emulated/0/DCIM/Camera` 绕过 MediaStore 隔离。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

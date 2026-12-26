@@ -271,6 +271,7 @@ object ConfigCodec {
                     .put("added", item.addedAtMs)
                     .put("expires", item.expiresAtMs)
                     .put("targetPkg", item.targetPackage)
+                    .put("uri", item.uriString)
             )
         }
         obj.put("virtualGalleryTempItems", vgTempArr)
@@ -449,7 +450,8 @@ object ConfigCodec {
                         displayName = it.optString("name", ""),
                         addedAtMs = it.optLong("added", 0L),
                         expiresAtMs = it.optLong("expires", 0L),
-                        targetPackage = it.optString("targetPkg", "")
+                        targetPackage = it.optString("targetPkg", ""),
+                        uriString = it.optString("uri", "")
                     )
                 }
             }

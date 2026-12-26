@@ -12,7 +12,9 @@ import android.graphics.drawable.Icon
 import io.github.noctis.R
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAppController
+import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.FreezeDrawerActivity
+import io.github.noctis.ui.MainActivity
 import io.github.noctis.ui.ShortcutLaunchActivity
 
 object ShortcutHelper {
@@ -92,6 +94,24 @@ object ShortcutHelper {
             .setShortLabel("一键加速")
             .setLongLabel("Noctis 一键安全加速")
             .setIcon(Icon.createWithResource(context, R.mipmap.ic_launcher))
+            .setIntent(intent)
+            .build()
+        return sm.requestPinShortcut(shortcut, null)
+    }
+
+    fun pinVirtualGalleryShortcut(context: Context): Boolean {
+        val sm = context.getSystemService(ShortcutManager::class.java) ?: return false
+        if (!sm.isRequestPinShortcutSupported) return false
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            putExtra(MainActivity.EXTRA_ROUTE, FeatureRoute.VIRTUAL_GALLERY.name)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val shortcut = ShortcutInfo.Builder(context, "noctis_virtual_gallery")
+            .setShortLabel("虚拟相册")
+            .setLongLabel("Noctis 虚拟相册")
+            .setIcon(Icon.createWithResource(context, R.drawable.ic_shortcut_virtual_gallery))
             .setIntent(intent)
             .build()
         return sm.requestPinShortcut(shortcut, null)

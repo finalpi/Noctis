@@ -76,6 +76,7 @@ class MediaProviderHook(
 
     private val seenIsolatedQueries = AtomicInteger(0)
     private val filteredCount = AtomicInteger(0)
+    private val fuseFilteredCount = AtomicInteger(0)
     private val recentCallers = LinkedHashSet<String>()
     private val callerCache = ConcurrentHashMap<Int, CallerMeta>()
     private val getTablesMethodCache = ConcurrentHashMap<Class<*>, Method>()
@@ -172,7 +173,7 @@ class MediaProviderHook(
             append(hostPackageName.substringAfterLast('.'))
             append(" · cfg=$configSource")
             append(" · en=${if (config.virtualGalleryEnabled) "on" else "off"}")
-            append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}")
+            append(" · seen=${seenIsolatedQueries.get()}/filt=${filteredCount.get()}/fuse=${fuseFilteredCount.get()}")
             if (lastTable.isNotBlank()) append(" · tbl=$lastTable")
             if (lastFilteredCallers.isNotBlank()) append(" · last=$lastFilteredCallers")
             if (lastError.isNotBlank()) append(" · err=$lastError")
@@ -242,6 +243,37 @@ class MediaProviderHook(
                         qb
                     }
                     getQbCount++
+                }
+
+            // 2b. Hook FUSE directory listing (`getFilesInDirectoryForFuse`) so apps like WeChat
+            // cannot bypass MediaStore by scanning /storage/emulated/0/DCIM/Camera via File.listFiles()!
+            mpClass.declaredMethods
+                .filter { it.name == "getFilesInDirectoryForFuse" && it.parameterTypes.size >= 2 }
+                .forEach { method ->
+                    xposed.hook(method).intercept { chain ->
+                        val path = chain.args.getOrNull(0) as? String
+                        val uid = (chain.args.getOrNull(1) as? Int) ?: -1
+                        val provider = chain.thisObject as? ContentProvider
+                        if (provider != null && !path.isNullOrBlank() && uid >= 10000) {
+                            maybeSyncFromSystemIpc(provider.context, force = false)
+                            val cfg = config
+                            if (cfg.virtualGalleryEnabled) {
+                                val caller = resolveCaller(provider, uid, null)
+                                if (caller != null &&
+                                    VirtualGalleryPolicy.shouldIsolateCaller(cfg, uid, caller.pkg, caller.isSystem) &&
+                                    VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, path)
+                                ) {
+                                    fuseFilteredCount.incrementAndGet()
+                                    recordCaller(caller.pkg)
+                                    reportStatusToSystemIpc(provider.context, force = false)
+                                    val allowedNames = VirtualGalleryPolicy.tempFilenamesInFolder(cfg, caller.pkg, path)
+                                    return@intercept allowedNames.toTypedArray()
+                                }
+                            }
+                        }
+                        chain.proceed()
+                    }
+                    mpCount++
                 }
         }.onFailure {
             lastError = "mp:${it.javaClass.simpleName}"
@@ -375,18 +407,10 @@ class MediaProviderHook(
 
     private fun isTargetMediaTable(tables: String): Boolean {
         if (tables.isEmpty()) return false
-        if (tables.contains("picker") || tables.contains("media_grants") || tables.contains("local_metadata")) {
+        if (tables.contains("picker") || tables.contains("media_grants") || tables.contains("local_metadata") || tables.contains("audio")) {
             return false
         }
-        return tables == "files" ||
-            tables == "images" ||
-            tables == "video" ||
-            tables.startsWith("files ") ||
-            tables.startsWith("images ") ||
-            tables.startsWith("video ") ||
-            tables.contains("files_view") ||
-            tables.contains("images_view") ||
-            tables.contains("video_view")
+        return tables.contains("files") || tables.contains("images") || tables.contains("video")
     }
 
     private fun resolveCaller(provider: ContentProvider, callingUid: Int, callingPkgHint: String?): CallerMeta? {

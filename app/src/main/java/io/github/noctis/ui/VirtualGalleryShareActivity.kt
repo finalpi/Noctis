@@ -231,7 +231,8 @@ class VirtualGalleryShareActivity : ComponentActivity() {
             return VirtualGalleryTempItem(
                 mediaId = mediaId,
                 path = dataPath,
-                displayName = displayName.ifBlank { "媒体 #$mediaId" }
+                displayName = displayName.ifBlank { "媒体 #$mediaId" },
+                uriString = uri.toString()
             )
         }
     }

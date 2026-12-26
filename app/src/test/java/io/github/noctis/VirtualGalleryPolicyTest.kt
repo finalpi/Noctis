@@ -156,6 +156,16 @@ class VirtualGalleryPolicyTest {
         assertTrue(standalone.contains("_display_name = 'IMG_001.jpg'"))
         assertTrue(standalone.contains("owner_package_name = 'com.tencent.mm'"))
         assertFalse(standalone.contains("9999"))
+
+        // FUSE album restriction allows Pictures/Screenshots and Android/data, blocks DCIM/Camera except active temp files
+        assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/Pictures/Screenshots"))
+        assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/Pictures"))
+        assertFalse(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/Android/data/com.tencent.mm"))
+        assertTrue(VirtualGalleryPolicy.isRestrictedMediaAlbumForFuse(cfg, "/storage/emulated/0/DCIM/Camera"))
+        assertEquals(
+            listOf("IMG_001.jpg"),
+            VirtualGalleryPolicy.tempFilenamesInFolder(cfg, "com.tencent.mm", "/storage/emulated/0/DCIM/Camera", nowMs = now)
+        )
     }
 
     @Test
