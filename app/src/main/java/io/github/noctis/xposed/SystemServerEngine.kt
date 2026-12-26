@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -154,6 +155,7 @@ class SystemServerEngine(
         atmsProvider = { atmsInstance },
         contextProvider = { systemContext },
         mediaFocusProvider = { mediaFocusControl },
+        handlerProvider = { workerHandler },
         onUnlockToken = ::applyUnlockToken,
         onLaunchAllowToken = ::applyLaunchAllowToken,
         onTriggerImRelayPulse = ::triggerImRelayPulseNow,
@@ -343,6 +345,7 @@ class SystemServerEngine(
         hookIntentFirewallBroadcastOnly()
         hookActiveServicesStartAndBind()
         hookContentProviderStartBlocker()
+        hookProcessListStartProcess()
     }
 
     private fun hookAmsSystemReady() {
@@ -1332,13 +1335,14 @@ class SystemServerEngine(
                 val cfg = config
                 val needStartBlock = cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()
                 val needImWake = cfg.imRelayEnabled && cfg.imRelayPushWakeEnabled && cfg.imRelayPkgs.isNotEmpty()
-                if (!needStartBlock && !needImWake) return@registerHook chain.proceed()
+                val needFrozenGuard = cfg.smartFreezePkgs.isNotEmpty() || cfg.freezeGroups.isNotEmpty() || cfg.imRelayPkgs.isNotEmpty()
+                if (!needStartBlock && !needImWake && !needFrozenGuard) return@registerHook chain.proceed()
                 val args = chain.args
                 if (args.size >= 5) {
                     val intent = args[0] as? Intent
                     val callerUid = (args[1] as? Int) ?: -1
                     val receivingUid = (args[4] as? Int) ?: -1
-                    if (receivingUid >= 10000 && callerUid != receivingUid) {
+                    if (receivingUid >= 10000) {
                         val userId = receivingUid / 100000
                         val pkgs = bridge.getPackagesForUid(receivingUid)
                         val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
@@ -1346,11 +1350,16 @@ class SystemServerEngine(
                         val compName = intent?.component?.className
                         for (pkg in pkgs) {
                             val target = UserPkg(userId, pkg)
-                            if (needImWake && PolicyEngine.shouldWakeForImRelayPush(cfg, target, action, compName)) {
+                            if (needImWake && callerUid != receivingUid && PolicyEngine.shouldWakeForImRelayPush(cfg, target, action, compName)) {
                                 wakeImRelayTarget(target, "im_broadcast:${action?.substringAfterLast('.') ?: "push"}")
                                 continue
                             }
-                            if (needStartBlock && PolicyEngine.shouldBlockBackgroundStart(cfg, target, callerUid, receivingUid, fg, action, compName, isService = false)) {
+                            // Guard SUSPEND-frozen apps from being woken by background broadcasts (including ACTION_MY_PACKAGE_SUSPENDED)
+                            if (needFrozenGuard && PolicyEngine.isManagedFreezePackage(cfg, target) && bridge.isPackageSuspended(pkg, userId)) {
+                                statusWriter.recordStartBlocked(pkg, userId, "uid=$callerUid", "frozen_broadcast", action ?: "null")
+                                return@registerHook false
+                            }
+                            if (needStartBlock && callerUid != receivingUid && PolicyEngine.shouldBlockBackgroundStart(cfg, target, callerUid, receivingUid, fg, action, compName, isService = false)) {
                                 statusWriter.recordStartBlocked(pkg, userId, "uid=$callerUid", "broadcast", action ?: "null")
                                 return@registerHook false
                             }
@@ -1402,6 +1411,15 @@ class SystemServerEngine(
                         if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
                             unfreezeIfNeeded(target, "fg_service_start:$callingPkg")
                         }
+                    }
+
+                    // Guard SUSPEND-frozen apps from restarting services (e.g. QQ :MSF daemon / push / cross-wake)
+                    if (PolicyEngine.isManagedFreezePackage(cfg, target) && bridge.isPackageSuspended(targetPkg, userId)) {
+                        statusWriter.recordStartBlocked(
+                            targetPkg, userId, callingPkg.ifBlank { "self" }, "frozen_svc",
+                            intent.component?.shortClassName ?: (intent.action ?: "service")
+                        )
+                        return@registerHook null
                     }
 
                     val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
@@ -1459,20 +1477,28 @@ class SystemServerEngine(
                     val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
 
                     // Smart Wake: ONLY if the foreground app binds a frozen payment/login SDK service (e.g. Alipay IAlixPay)
+                    val target = UserPkg(userId, targetPkg)
                     if (cfg.enableOnLaunchEnabled && callingPkg.isNotEmpty() && targetPkg != callingPkg &&
                         fg != null && fg.packageName == callingPkg
                     ) {
-                        val target = UserPkg(userId, targetPkg)
                         if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
                             unfreezeIfNeeded(target, "fg_service_bind:$callingPkg")
                         }
+                    }
+
+                    // Guard SUSPEND-frozen apps from background service binds
+                    if (PolicyEngine.isManagedFreezePackage(cfg, target) && bridge.isPackageSuspended(targetPkg, userId)) {
+                        statusWriter.recordStartBlocked(
+                            targetPkg, userId, callingPkg.ifBlank { "self" }, "frozen_bind",
+                            intent.component?.shortClassName ?: (intent.action ?: "bind")
+                        )
+                        return@registerHook 0
                     }
 
                     val needCheck = (cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()) ||
                         (cfg.smartStandbyEnabled && cfg.standbyBlockBgServiceStart && cfg.smartStandbyPkgs.isNotEmpty())
                     if (!needCheck) return@registerHook chain.proceed()
 
-                    val target = UserPkg(userId, targetPkg)
                     // 1. Smart Standby: blocks background service binds (including self-binds) when not foreground
                     if (PolicyEngine.shouldBlockStandbyBgServiceStart(
                             config = cfg,
@@ -1525,16 +1551,33 @@ class SystemServerEngine(
         runCatching {
             val clazz = Class.forName("com.android.server.am.ContentProviderHelper", false, classLoader)
             val methods = clazz.declaredMethods.filter { it.name == "getContentProviderImpl" }
+            val systemAuthorities = setOf("settings", "media", "contacts", "com.android.contacts", "downloads", "telephony", "sms", "mms", "call_log")
             methods.forEach { m ->
                 registerHook(m) { chain ->
                     val cfg = config
-                    if (!cfg.startBlockerEnabled || cfg.startBlockPkgs.isEmpty()) return@registerHook chain.proceed()
+                    val needStartBlock = cfg.startBlockerEnabled && cfg.startBlockPkgs.isNotEmpty()
+                    val needFrozenGuard = cfg.smartFreezePkgs.isNotEmpty() || cfg.freezeGroups.isNotEmpty() || cfg.imRelayPkgs.isNotEmpty()
+                    if (!needStartBlock && !needFrozenGuard) return@registerHook chain.proceed()
                     val args = chain.args
                     val callingPkg = args.getOrNull(1) as? String ?: ""
                     val callingUid = (args.getOrNull(3) as? Int) ?: -1
                     val authority = args.getOrNull(4) as? String ?: ""
                     val userId = (args.getOrNull(7) as? Int)?.let { if (it < 0) 0 else it } ?: 0
+
+                    // Pre-check BEFORE chain.proceed() so a SUSPEND-frozen app's process is never even spawned!
+                    if (needFrozenGuard && authority.isNotEmpty() && authority !in systemAuthorities) {
+                        val preTargetPkg = bridge.resolveContentProviderPackage(authority, userId)
+                        if (preTargetPkg != null && preTargetPkg != callingPkg) {
+                            val preTarget = UserPkg(userId, preTargetPkg)
+                            if (PolicyEngine.isManagedFreezePackage(cfg, preTarget) && bridge.isPackageSuspended(preTargetPkg, userId)) {
+                                statusWriter.recordStartBlocked(preTargetPkg, userId, callingPkg.ifBlank { "uid=$callingUid" }, "frozen_provider", authority)
+                                return@registerHook null
+                            }
+                        }
+                    }
+
                     val res = chain.proceed() ?: return@registerHook null
+                    if (!needStartBlock) return@registerHook res
                     val info = bridge.readField(res, "info") as? android.content.pm.ProviderInfo
                     val targetPkg = info?.packageName ?: return@registerHook res
                     val targetUid = info.applicationInfo?.uid ?: -1
@@ -1550,6 +1593,68 @@ class SystemServerEngine(
                 }
             }
             statusWriter.recordHook(hookName, if (methods.isNotEmpty()) "OK(${methods.size})" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * Ultimate zero-RAM guard for SUSPEND-frozen apps:
+     * Hooks ProcessList.startProcessLocked and rejects ONLY non-activity background process spawns
+     * (JobScheduler, AlarmManager, Sync, Push, Broadcast, Service, ContentProvider, Restart)
+     * when the target package is managed by Noctis AND currently suspended.
+     * UI/Activity launches ALWAYS pass through untouched.
+     */
+    private fun hookProcessListStartProcess() {
+        val hookName = "ProcessList.frozenGuard"
+        runCatching {
+            val clazz = Class.forName("com.android.server.am.ProcessList", false, classLoader)
+            val hostingClass = Class.forName("com.android.server.am.HostingRecord", false, classLoader)
+            val getTypeMethod = runCatching { hostingClass.getMethod("getType") }.getOrNull()
+            val methods = clazz.declaredMethods.filter { m ->
+                m.name == "startProcessLocked" &&
+                    m.returnType.simpleName == "ProcessRecord" &&
+                    m.parameterTypes.any { it == ApplicationInfo::class.java } &&
+                    m.parameterTypes.any { it == hostingClass }
+            }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { m ->
+                val procNameIdx = m.parameterTypes.indexOfFirst { it == String::class.java }
+                val appInfoIdx = m.parameterTypes.indexOfFirst { it == ApplicationInfo::class.java }
+                val hostingIdx = m.parameterTypes.indexOfFirst { it == hostingClass }
+                registerHook(m) { chain ->
+                    val cfg = config
+                    if (cfg.smartFreezePkgs.isEmpty() && cfg.freezeGroups.isEmpty() && cfg.imRelayPkgs.isEmpty()) {
+                        return@registerHook chain.proceed()
+                    }
+                    val appInfo = chain.args.getOrNull(appInfoIdx) as? ApplicationInfo
+                        ?: return@registerHook chain.proceed()
+                    if (appInfo.uid < 10000) return@registerHook chain.proceed()
+                    val hosting = chain.args.getOrNull(hostingIdx)
+                        ?: return@registerHook chain.proceed()
+                    val hostingType = runCatching {
+                        (getTypeMethod?.invoke(hosting) as? String)
+                            ?: (bridge.readField(hosting, "mHostingType") as? String)
+                    }.getOrNull()
+                    if (!PolicyEngine.isBackgroundProcessHostingType(hostingType)) {
+                        return@registerHook chain.proceed()
+                    }
+                    val userId = appInfo.uid / 100000
+                    val pkg = appInfo.packageName ?: return@registerHook chain.proceed()
+                    val target = UserPkg(userId, pkg)
+                    if (PolicyEngine.isManagedFreezePackage(cfg, target) && bridge.isPackageSuspended(pkg, userId)) {
+                        val procName = (if (procNameIdx >= 0) chain.args.getOrNull(procNameIdx) as? String else null) ?: pkg
+                        statusWriter.recordStartBlocked(pkg, userId, "proc:${hostingType ?: "bg"}", "frozen_proc", procName)
+                        return@registerHook null
+                    }
+                    chain.proceed()
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
@@ -1628,11 +1733,25 @@ class SystemServerEngine(
         val changed = when (method) {
             FreezeMethod.DISABLE -> !bridge.isPackageDisabled(target.packageName, target.userId) &&
                 bridge.setApplicationEnabledSetting(target.packageName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER, target.userId)
-            FreezeMethod.SUSPEND -> !bridge.isPackageSuspended(target.packageName, target.userId) &&
-                bridge.setPackageSuspended(target.packageName, true, target.userId)
+            FreezeMethod.SUSPEND -> {
+                val alreadySuspended = bridge.isPackageSuspended(target.packageName, target.userId)
+                val newlySuspended = !alreadySuspended &&
+                    bridge.setPackageSuspended(target.packageName, true, target.userId)
+                // Even if already suspended, if it was woken into RAM, force-stop it to reclaim memory
+                newlySuspended || (alreadySuspended && bridge.isPackageRunning(amsInstance, target))
+            }
         }
         if (changed) {
             amsInstance?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+            if (method == FreezeMethod.SUSPEND) {
+                bridge.setAppInactive(target.packageName, true, target.userId)
+                workerHandler?.postDelayed({
+                    val ams = amsInstance ?: return@postDelayed
+                    if (bridge.isPackageSuspended(target.packageName, target.userId) && bridge.isPackageRunning(ams, target)) {
+                        bridge.forceStopPackage(ams, target.packageName, target.userId)
+                    }
+                }, 700L)
+            }
             statusWriter.recordEvent(RuntimeStatusWriter.EVENT_FREEZE, target.toKey(), reason)
             if (config.smartFreezeShowTips) {
                 bridge.showSystemToast(systemContext, "已冻结 ${target.packageName}")

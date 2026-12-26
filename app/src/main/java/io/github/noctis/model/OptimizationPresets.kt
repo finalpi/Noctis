@@ -282,8 +282,8 @@ object OptimizationPresets {
         ),
         OptimizationPreset(
             id = "revanced_suite",
-            title = "ReVanced / Vanced 套件依赖联动",
-            subtitle = "自动识别 ReVanced 与 microG / GmsCore，建立依赖与分组，打开主应用自动解冻框架",
+            title = "Morphe / ReVanced / Vanced 套件依赖联动",
+            subtitle = "自动识别 YouTube Morphe、ReVanced 与 MicroG RE / GmsCore，建立依赖与分组，打开主应用自动解冻框架",
             tags = listOf("自动依赖", "分组联动"),
             defaultActions = linkedSetOf(TemplateRuleAction.SMART_FREEZE),
             defaultFreezeMethod = FreezeMethod.SUSPEND,
@@ -294,10 +294,10 @@ object OptimizationPresets {
                     deps.values.forEach { addAll(it) }
                 }
                 val groups = if (allPkgs.size >= 2) {
-                    listOf(FreezeGroup("fg_revanced_auto", "ReVanced 套件", allPkgs, autoUnfreezeTogether = true))
+                    listOf(FreezeGroup("fg_revanced_auto", "Morphe / ReVanced 套件", allPkgs, autoUnfreezeTogether = true))
                 } else emptyList()
                 OptimizationTemplate(
-                    name = "ReVanced 套件依赖联动",
+                    name = "Morphe / ReVanced 套件依赖联动",
                     mode = "merge",
                     freezeMethod = FreezeMethod.SUSPEND,
                     smartFreeze = allPkgs,
@@ -424,7 +424,7 @@ object OptimizationPresets {
             PolicyEngine.autoDetectFreezeDependencies(selectedPackages)
         } else emptyMap()
         val extraGroups = if (preset.id == "revanced_suite" && selectedPackages.size >= 2) {
-            listOf(FreezeGroup("fg_revanced_auto", "ReVanced 套件", selectedPackages, autoUnfreezeTogether = true))
+            listOf(FreezeGroup("fg_revanced_auto", "Morphe / ReVanced 套件", selectedPackages, autoUnfreezeTogether = true))
         } else emptyList()
         val opsReminder = if (preset.id == "privacy_hardening") true else null
 
@@ -797,7 +797,7 @@ object OptimizationPresets {
               "taskBlur": ["多任务卡片模糊防窥的金融/聊天包名"],
               "imRelay": ["开启推送代收（实验性，可能丢消息）的国内 IM 包名"],
               "dependencies": {
-                "主应用包名(如 ReVanced)": ["依赖框架包名(如 microG)"]
+                "主应用包名(如 YouTube Morphe / ReVanced)": ["依赖框架包名(如 MicroG RE)"]
               },
               "freezeGroups": [
                 { "name": "分组名", "autoUnfreeze": true, "packages": ["包名1", "包名2"] }
@@ -811,7 +811,7 @@ object OptimizationPresets {
         appendLine("1. 只使用下方清单里真实存在的包名；双开应用请保留 `999:包名` 前缀。")
         appendLine("2. 代理工具、输入法、密码管理器、核心工具放 `resident`，不要放进 `smartFreeze`。")
         appendLine("3. 购物/外卖/视频/内容类国内 App 重点加入 `sensorOffOnStart`、`startBlock`、`bgRestrict`、`launchOtherAsk`。")
-        appendLine("4. 国内 IM（微信/QQ/钉钉/飞书等）可放 `imRelay` + `smartFreeze`，ReVanced 与 microG 用 `dependencies` 关联。")
+        appendLine("4. 国内 IM（微信/QQ/钉钉/飞书等）可放 `imRelay` + `smartFreeze`，YouTube Morphe / ReVanced 与 MicroG RE 用 `dependencies` 关联。")
         appendLine()
         appendLine("### 当前已配置概览")
         appendLine("- 智能冻结: ${currentConfig.smartFreezePkgs.size} | 后台限制: ${currentConfig.bgRestrictPkgs.size} | 自启拦截: ${currentConfig.startBlockPkgs.size} | 推送代收: ${currentConfig.imRelayPkgs.size}")

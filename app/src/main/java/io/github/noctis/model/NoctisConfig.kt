@@ -218,6 +218,40 @@ object PolicyEngine {
     }
 
     /**
+     * Whether [target] is managed by Noctis's freeze list (smartFreeze / dependencies / groups / imRelay).
+     * Combined with a live `isPackageSuspended` check so SUSPEND-frozen apps cannot silently respawn in the
+     * background and consume RAM, without interfering with apps suspended by Digital Wellbeing.
+     */
+    fun isManagedFreezePackage(config: NoctisConfig, target: UserPkg): Boolean {
+        if (isProtectedCorePackage(target.packageName)) return false
+        if (target in config.residentPkgs) return false
+        return target in config.smartFreezePkgs ||
+            target in config.freezeDependencies ||
+            config.freezeDependencies.values.any { target in it } ||
+            config.freezeGroups.any { target in it.packages } ||
+            (config.imRelayEnabled && target in config.imRelayPkgs)
+    }
+
+    /**
+     * Returns true ONLY for non-UI background process spawns (broadcast, service, content provider,
+     * restart, backup, job). Activity / UI launches ALWAYS return false (never blocked).
+     */
+    fun isBackgroundProcessHostingType(hostingType: String?): Boolean {
+        if (hostingType.isNullOrBlank()) return false
+        val t = hostingType.lowercase()
+        if (t.contains("activity")) return false
+        return t == "broadcast" ||
+            t == "service" ||
+            t == "content provider" ||
+            t == "restart" ||
+            t == "backup" ||
+            t.contains("job") ||
+            t.contains("broadcast") ||
+            t.contains("service") ||
+            t.contains("provider")
+    }
+
+    /**
      * Resolves all companion packages that must be unfrozen together when [target] is launched/unfrozen:
      * 1. Directed dependencies in [NoctisConfig.freezeDependencies] (transitively up to depth 4, cycle-safe)
      * 2. Sibling members of any [FreezeGroup] containing [target] with autoUnfreezeTogether=true
@@ -250,29 +284,44 @@ object PolicyEngine {
     }
 
     /**
-     * Auto-detects well-known ReVanced / Vanced -> microG / GmsCore dependency pairs among installed apps.
+     * Auto-detects well-known Morphe / ReVanced / Vanced -> MicroG RE / GmsCore dependency pairs among installed apps.
      */
     fun autoDetectFreezeDependencies(installed: Collection<UserPkg>): Map<UserPkg, Set<UserPkg>> {
         val byUser = installed.groupBy { it.userId }
         val detected = linkedMapOf<UserPkg, MutableSet<UserPkg>>()
         for ((_, pkgs) in byUser) {
+            val morpheGms = pkgs.firstOrNull { it.packageName == "app.morphe.android.gms" }
             val revancedGms = pkgs.firstOrNull { it.packageName == "app.revanced.android.gms" }
             val vancedMicroG = pkgs.firstOrNull { it.packageName == "com.mgoogle.android.gms" }
-            val microgGeneric = pkgs.firstOrNull { it.packageName == "org.microg.gms" }
-            val preferredGms = revancedGms ?: vancedMicroG ?: microgGeneric ?: continue
+            val microgGeneric = pkgs.firstOrNull {
+                it.packageName == "org.microg.gms" ||
+                    (it.packageName != "com.google.android.gms" &&
+                        (it.packageName.endsWith(".android.gms", ignoreCase = true) ||
+                            it.packageName.contains("microg", ignoreCase = true)))
+            }
+            val preferredGms = morpheGms ?: revancedGms ?: vancedMicroG ?: microgGeneric ?: continue
 
             for (up in pkgs) {
                 val p = up.packageName.lowercase()
-                if (up == preferredGms || up.packageName in DomesticImPresets.MICROG_PACKAGES) continue
-                val isRevancedOrVanced =
-                    p.startsWith("app.revanced.") ||
-                        p.startsWith("app.rvx.") ||
-                        p.contains(".vanced.") ||
-                        p.contains("revanced")
-                if (isRevancedOrVanced) {
+                if (up == preferredGms ||
+                    up == morpheGms ||
+                    up == revancedGms ||
+                    up == vancedMicroG ||
+                    up == microgGeneric ||
+                    up.packageName in DomesticImPresets.MICROG_PACKAGES ||
+                    p.endsWith(".android.gms") ||
+                    p.contains("microg") ||
+                    p.endsWith(".manager") ||
+                    p.contains(".manager.")
+                ) continue
+                val isMorphe = p.startsWith("app.morphe.") || p.contains(".morphe.") || p.contains("morphe")
+                val isRevanced = p.startsWith("app.revanced.") || p.startsWith("app.rvx.") || p.contains("revanced")
+                val isVanced = p.contains(".vanced.")
+                if (isMorphe || isRevanced || isVanced) {
                     val dep = when {
-                        p.contains(".vanced.") && vancedMicroG != null -> vancedMicroG
-                        revancedGms != null -> revancedGms
+                        isMorphe -> morpheGms ?: revancedGms ?: preferredGms
+                        isVanced -> vancedMicroG ?: revancedGms ?: morpheGms ?: preferredGms
+                        isRevanced -> revancedGms ?: morpheGms ?: preferredGms
                         else -> preferredGms
                     }
                     detected.getOrPut(up) { linkedSetOf() } += dep

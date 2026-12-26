@@ -133,10 +133,16 @@ jobs:
           开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
 
           ### 本版亮点
-          - **虚拟相册升级为可视化画廊 + 桌面快捷方式**：
-            - 支持一键「固定桌面」创建「虚拟相册」桌面快捷方式，点击直达照片预览；
-            - 新增「照片预览」三列大图缩略图网格，直接查看当前临时放行的照片与默认允许目录（如截图文件夹）中的所有照片/视频，支持点击全屏看大图、一键添加临时放行与单张撤销；
-            - 新增 FUSE 目录遍历拦截（`MediaProvider.getFilesInDirectoryForFuse`）与更宽松的媒体表名匹配，防止微信等应用通过直接扫描 `/storage/emulated/0/DCIM/Camera` 绕过 MediaStore 隔离。
+          - **修复挂起（SUSPEND）冻结模式仍残留后台内存占用的问题（如 QQ 挂起后仍占 396 MB）**：
+            - Android 原生 \`pm suspend\` 仅阻止界面启动，仍允许广播、服务、ContentProvider、Job/Alarm 与异步 \`ACTION_MY_PACKAGE_SUSPENDED\` 偷偷拉起进程；
+            - 本版新增四重挂起零内存防护：\`ProcessList.startProcessLocked\`（仅拦非 Activity 后台进程拉起）、\`IntentFirewall.checkBroadcast\`、\`ActiveServices.startServiceLocked/bindServiceLocked\`、\`ContentProviderHelper.getContentProviderImpl\`（前置拦截，不拉起进程）；
+            - 挂起冻结时立即强停 + 置为闲置 + 700ms 延迟二次补杀，且一键冻结/熄屏冻结会自动检测并强停“已挂起但仍在运行”的残留进程；Root 回退通道挂起时亦同步执行 \`am force-stop\`。
+          - **新增 YouTube Morphe + MicroG RE 自动依赖识别**：
+            - 「冻结分组与依赖 → 自动识别套件」与「优化模板 → Morphe / ReVanced / Vanced 套件依赖联动」全面支持 **YouTube Morphe**（\`app.morphe.android.youtube\` 及全部 \`app.morphe.*\` 套件）与 **MicroG RE**（同时兼容 v8.0+ \`app.morphe.android.gms\` 与 v7.x \`app.revanced.android.gms\`，以及通用第三方 \`*.android.gms\` / microG）；
+            - 自动排除管理器（如 \`app.morphe.manager\`）与系统 Play 服务（\`com.google.android.gms\`），打开 YouTube Morphe 时自动先解冻 MicroG RE，后台播放音视频时防止误冻依赖。
+          - **经典双开新增微信/QQ 强风控提示与二次确认**：
+            - 在「经典双开」页顶部明确说明 Android 原生分身空间与微信厂商白名单校验机制、为何不宜伪装小米等机型绕过，并在双开微信/QQ/企业微信前弹出风险确认。
+          - 包含 \`v0.1.6\` 的虚拟相册可视化画廊、桌面快捷方式与 FUSE 目录遍历拦截。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
@@ -145,7 +151,7 @@ jobs:
           - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
 
           ### 使用说明
-          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：`系统框架 system`，如需「虚拟相册」额外勾选 `媒体存储 MediaProvider`）并重启一次即可零 Root 生效。
+          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：\`系统框架 system\`，如需「虚拟相册」额外勾选 \`媒体存储 MediaProvider\`）并重启一次即可零 Root 生效。
           2. 无需授予 Root 权限；重启前自动回退可选 Root 通道，重启后自动切换纯 LSP 零 Root 通道。
           3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
           EOF

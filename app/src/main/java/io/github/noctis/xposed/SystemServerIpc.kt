@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -44,6 +45,7 @@ class SystemServerIpc(
     private val atmsProvider: () -> Any?,
     private val contextProvider: () -> Context?,
     private val mediaFocusProvider: () -> Any?,
+    private val handlerProvider: () -> Handler? = { null },
     private val onUnlockToken: (String) -> Unit,
     private val onLaunchAllowToken: (String) -> Unit,
     private val onTriggerImRelayPulse: () -> Int = { 0 },
@@ -360,9 +362,20 @@ class SystemServerIpc(
                 )
             }
         val candidates = rawTargets.filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) }.distinct()
+        val runningSet = hashSetOf<UserPkg>()
+        amsProvider()?.let { ams ->
+            for (proc in bridge.getRunningAppProcesses(ams)) {
+                val uid = proc.uid / 100000
+                proc.pkgList?.forEach { p -> runningSet += UserPkg(uid, p) }
+                proc.processName?.substringBefore(':')?.takeIf { it.isNotBlank() }?.let { runningSet += UserPkg(uid, it) }
+            }
+        }
         val alreadyFrozen = hashSetOf<UserPkg>()
         for (t in candidates) {
-            if (bridge.isPackageDisabled(t.packageName, t.userId) || bridge.isPackageSuspended(t.packageName, t.userId)) {
+            val isDis = bridge.isPackageDisabled(t.packageName, t.userId)
+            val isSus = bridge.isPackageSuspended(t.packageName, t.userId)
+            // A suspended app that is STILL occupying RAM is not fully frozen — re-kill it to reclaim memory
+            if (isDis || (isSus && t !in runningSet)) {
                 alreadyFrozen += t
             }
         }
@@ -852,8 +865,19 @@ class SystemServerIpc(
                 dis
             }
             FreezeMethod.SUSPEND -> {
-                val sus = bridge.setPackageSuspended(target.packageName, true, target.userId)
-                if (sus) amsProvider()?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+                val alreadySus = bridge.isPackageSuspended(target.packageName, target.userId)
+                val sus = alreadySus || bridge.setPackageSuspended(target.packageName, true, target.userId)
+                if (sus) {
+                    amsProvider()?.let { ams -> bridge.forceStopPackage(ams, target.packageName, target.userId) }
+                    bridge.setAppInactive(target.packageName, true, target.userId)
+                    // Neutralize async ACTION_MY_PACKAGE_SUSPENDED respawn race
+                    handlerProvider()?.postDelayed({
+                        val ams = amsProvider() ?: return@postDelayed
+                        if (bridge.isPackageSuspended(target.packageName, target.userId) && bridge.isPackageRunning(ams, target)) {
+                            bridge.forceStopPackage(ams, target.packageName, target.userId)
+                        }
+                    }, 700L)
+                }
                 sus
             }
         }

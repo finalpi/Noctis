@@ -262,8 +262,8 @@ object RootAppController {
         }
         val pkg = RootShell.quoteArg(target.packageName)
         val cmd = when (method) {
-            FreezeMethod.DISABLE -> "pm disable-user --user ${target.userId} $pkg"
-            FreezeMethod.SUSPEND -> "pm suspend --user ${target.userId} $pkg"
+            FreezeMethod.DISABLE -> "pm disable-user --user ${target.userId} $pkg && am force-stop --user ${target.userId} $pkg"
+            FreezeMethod.SUSPEND -> "pm suspend --user ${target.userId} $pkg && am force-stop --user ${target.userId} $pkg"
         }
         return RootShell.exec(cmd, timeoutSeconds = 10)
     }
@@ -314,8 +314,8 @@ object RootAppController {
             for (t in activeToFreeze) {
                 val pkg = RootShell.quoteArg(t.packageName)
                 val cmd = when (method) {
-                    FreezeMethod.DISABLE -> "pm disable-user --user ${t.userId} $pkg >/dev/null 2>&1"
-                    FreezeMethod.SUSPEND -> "pm suspend --user ${t.userId} $pkg >/dev/null 2>&1"
+                    FreezeMethod.DISABLE -> "(pm disable-user --user ${t.userId} $pkg >/dev/null 2>&1 && am force-stop --user ${t.userId} $pkg >/dev/null 2>&1)"
+                    FreezeMethod.SUSPEND -> "(pm suspend --user ${t.userId} $pkg >/dev/null 2>&1 && am force-stop --user ${t.userId} $pkg >/dev/null 2>&1)"
                 }
                 appendLine("if $cmd; then echo 'OK:${t.toKey()}'; fi")
             }

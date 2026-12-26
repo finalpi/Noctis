@@ -114,7 +114,7 @@ fun FreezeGroupsAndDepsSheet(
 
             if (tab == 0) {
                 Text(
-                    "打开主应用时自动先解冻其依赖框架（如 YouTube ReVanced → microG），且主应用活跃时不会误冻依赖。",
+                    "打开主应用时自动先解冻其依赖框架（如 YouTube Morphe / ReVanced → MicroG RE），且主应用活跃时不会误冻依赖。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -136,14 +136,14 @@ fun FreezeGroupsAndDepsSheet(
                     ) {
                         Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("自动识别 Vanced", maxLines = 1)
+                        Text("自动识别套件", maxLines = 1)
                     }
                 }
 
                 if (cfg.freezeDependencies.isEmpty()) {
                     NoctisEmptyState(
                         title = "暂未配置应用依赖",
-                        subtitle = "点击「自动识别 Vanced」或手动添加主应用与依赖框架",
+                        subtitle = "点击「自动识别套件」（支持 Morphe / ReVanced / Vanced + MicroG RE）或手动添加",
                         icon = Icons.Outlined.Link
                     )
                 } else {
@@ -209,7 +209,7 @@ fun FreezeGroupsAndDepsSheet(
                 if (cfg.freezeGroups.isEmpty()) {
                     NoctisEmptyState(
                         title = "暂无冻结分组",
-                        subtitle = "例如建立「ReVanced 套件」「办公应用」「购物组」",
+                        subtitle = "例如建立「Morphe 套件」「办公应用」「购物组」",
                         icon = Icons.Outlined.FolderOpen
                     )
                 } else {
@@ -288,7 +288,7 @@ fun FreezeGroupsAndDepsSheet(
         }
         AlertDialog(
             onDismissRequest = { pickingDepMainApp = false },
-            title = { Text("选择主应用（如 YouTube ReVanced）") },
+            title = { Text("选择主应用（如 YouTube Morphe / ReVanced）") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "搜索主应用")
@@ -337,7 +337,7 @@ fun FreezeGroupsAndDepsSheet(
             title = { Text("为「${mainApp.label}」选择依赖应用") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "搜索依赖（如 microG / GmsCore）")
+                    NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "搜索依赖（如 MicroG RE / GmsCore）")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("已选 ${selectedDeps.size} 个依赖", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -411,7 +411,7 @@ fun FreezeGroupsAndDepsSheet(
                     OutlinedTextField(
                         value = groupName,
                         onValueChange = { groupName = it },
-                        label = { Text("分组名称（如 ReVanced 套件）") },
+                        label = { Text("分组名称（如 Morphe / ReVanced 套件）") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()

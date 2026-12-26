@@ -580,7 +580,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val installed = _uiState.value.apps.map { it.userPkg }
         val detected = PolicyEngine.autoDetectFreezeDependencies(installed)
         if (detected.isEmpty()) {
-            _uiState.update { it.copy(message = "未检测到 ReVanced / Vanced 与 microG 套件，可手动添加依赖") }
+            _uiState.update { it.copy(message = "未检测到 Morphe / ReVanced / Vanced 与 MicroG RE 套件，可手动添加依赖") }
             return
         }
         updateConfig { cfg ->
@@ -597,7 +597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 enableOnLaunchPkgs = if (cfg.enableOnLaunchByDefault) cfg.enableOnLaunchPkgs + allPkgs else cfg.enableOnLaunchPkgs
             )
         }
-        _uiState.update { it.copy(message = "已自动关联 ${detected.size} 组 ReVanced / microG 依赖") }
+        _uiState.update { it.copy(message = "已自动关联 ${detected.size} 组 Morphe / ReVanced 与 MicroG RE 依赖") }
     }
 
     fun freezeGroupNow(group: FreezeGroup) {

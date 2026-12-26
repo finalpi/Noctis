@@ -221,6 +221,7 @@ object DomesticImPresets {
     )
 
     val MICROG_PACKAGES: Set<String> = setOf(
+        "app.morphe.android.gms",
         "app.revanced.android.gms",
         "com.mgoogle.android.gms",
         "org.microg.gms",

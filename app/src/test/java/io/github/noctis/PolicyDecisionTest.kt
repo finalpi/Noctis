@@ -341,12 +341,37 @@ class PolicyDecisionTest {
         val ytRevanced = UserPkg(0, "app.revanced.android.youtube")
         val microG = UserPkg(0, "app.revanced.android.gms")
         val ytMusic = UserPkg(0, "app.revanced.android.apps.youtube.music")
+        val ytMorphe = UserPkg(0, "app.morphe.android.youtube")
+        val ytMusicMorphe = UserPkg(0, "app.morphe.android.apps.youtube.music")
+        val morpheMicroG = UserPkg(0, "app.morphe.android.gms")
+        val morpheManager = UserPkg(0, "app.morphe.manager")
 
         // Auto-detect ReVanced -> microG pairs
         val detected = PolicyEngine.autoDetectFreezeDependencies(listOf(ytRevanced, ytMusic, microG, wechat0))
         assertEquals(setOf(microG), detected[ytRevanced])
         assertEquals(setOf(microG), detected[ytMusic])
         assertNull(detected[wechat0])
+
+        // Auto-detect YouTube Morphe + MicroG RE v8+ (app.morphe.android.gms)
+        val detectedMorpheV8 = PolicyEngine.autoDetectFreezeDependencies(
+            listOf(ytMorphe, ytMusicMorphe, morpheMicroG, morpheManager, wechat0)
+        )
+        assertEquals(setOf(morpheMicroG), detectedMorpheV8[ytMorphe])
+        assertEquals(setOf(morpheMicroG), detectedMorpheV8[ytMusicMorphe])
+        assertNull(detectedMorpheV8[morpheMicroG])
+        assertNull(detectedMorpheV8[morpheManager])
+
+        // Auto-detect YouTube Morphe + MicroG RE v7.x (app.revanced.android.gms)
+        val detectedMorpheV7 = PolicyEngine.autoDetectFreezeDependencies(listOf(ytMorphe, microG, wechat0))
+        assertEquals(setOf(microG), detectedMorpheV7[ytMorphe])
+        assertNull(detectedMorpheV7[microG])
+
+        // Both installed: Morphe prefers app.morphe.android.gms, ReVanced prefers app.revanced.android.gms
+        val detectedBoth = PolicyEngine.autoDetectFreezeDependencies(
+            listOf(ytMorphe, ytRevanced, morpheMicroG, microG)
+        )
+        assertEquals(setOf(morpheMicroG), detectedBoth[ytMorphe])
+        assertEquals(setOf(microG), detectedBoth[ytRevanced])
 
         val cfg = NoctisConfig(
             smartFreezeScreenOffEnabled = true,
@@ -369,6 +394,22 @@ class PolicyDecisionTest {
             audioFocusPkgs = setOf(ytRevanced)
         )
         assertEquals(listOf(taobao), screenOffTargets)
+
+        // Managed freeze package & background process hosting guard for SUSPEND zero-RAM enforcement
+        assertTrue(PolicyEngine.isManagedFreezePackage(cfg, ytRevanced))
+        assertTrue(PolicyEngine.isManagedFreezePackage(cfg, microG))
+        assertFalse(PolicyEngine.isManagedFreezePackage(cfg, systemUi))
+        assertFalse(PolicyEngine.isManagedFreezePackage(cfg.copy(residentPkgs = setOf(taobao)), taobao))
+
+        assertFalse(PolicyEngine.isBackgroundProcessHostingType("activity"))
+        assertFalse(PolicyEngine.isBackgroundProcessHostingType("top-activity"))
+        assertFalse(PolicyEngine.isBackgroundProcessHostingType("next-top-activity"))
+        assertFalse(PolicyEngine.isBackgroundProcessHostingType(null))
+        assertTrue(PolicyEngine.isBackgroundProcessHostingType("broadcast"))
+        assertTrue(PolicyEngine.isBackgroundProcessHostingType("service"))
+        assertTrue(PolicyEngine.isBackgroundProcessHostingType("content provider"))
+        assertTrue(PolicyEngine.isBackgroundProcessHostingType("restart"))
+        assertTrue(PolicyEngine.isBackgroundProcessHostingType("backup"))
     }
 
     @Test

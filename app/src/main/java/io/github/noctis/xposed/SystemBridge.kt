@@ -84,6 +84,9 @@ class SystemBridge(
     @Volatile
     private var setAppInactiveMethod: Method? = null
 
+    @Volatile
+    private var resolveProviderMethod: Method? = null
+
     private val fieldCache = ConcurrentHashMap<String, Field>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -1339,6 +1342,33 @@ class SystemBridge(
                 (m.invoke(pm, uid) as? Array<String>) ?: emptyArray()
             }.getOrDefault(emptyArray())
         }
+    }
+
+    fun resolveContentProviderPackage(authority: String, userId: Int): String? {
+        if (authority.isEmpty()) return null
+        val pm = getIPackageManager() ?: return null
+        return withClearedIdentity {
+            runCatching {
+                val m = resolveProviderMethod ?: pm.javaClass.methods
+                    .firstOrNull { it.name == "resolveContentProvider" && it.parameterTypes.size == 3 }
+                    ?.also { resolveProviderMethod = it }
+                    ?: return@runCatching null
+                val flagsArg: Any = if (m.parameterTypes[1] == Long::class.javaPrimitiveType) 0L else 0
+                val info = m.invoke(pm, authority, flagsArg, userId) as? android.content.pm.ProviderInfo
+                info?.packageName
+            }.getOrNull()
+        }
+    }
+
+    fun isPackageRunning(ams: Any?, target: UserPkg): Boolean {
+        if (ams == null) return false
+        for (proc in getRunningAppProcesses(ams)) {
+            val uid = proc.uid / 100000
+            if (uid != target.userId) continue
+            if (proc.pkgList?.any { it == target.packageName } == true) return true
+            if (proc.processName?.substringBefore(':') == target.packageName) return true
+        }
+        return false
     }
 
     fun getActiveAudioFocusPackages(mediaFocusControl: Any?): Set<UserPkg> {

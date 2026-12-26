@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -760,6 +761,12 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
 }
 
 /** 经典双开 (Dual Apps / Multi-User Clone) */
+private val DUAL_RISK_PACKAGES = setOf(
+    "com.tencent.mm",
+    "com.tencent.wework",
+    "com.tencent.mobileqq"
+)
+
 @Composable
 fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
     val ext = LocalNoctisColors.current
@@ -767,6 +774,7 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
     val cloneUsers = remember(state.users) { state.users.filter { it.id != 0 } }
     var selectedCloneUserId by remember(cloneUsers) { mutableIntStateOf(cloneUsers.firstOrNull()?.id ?: -1) }
     var query by remember { mutableStateOf("") }
+    var pendingRiskCloneApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
 
     val clonedPkgs = remember(state.apps, selectedCloneUserId) {
         state.apps.filter { it.userPkg.userId == selectedCloneUserId }.associateBy { it.userPkg.packageName }
@@ -783,6 +791,34 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item(key = "dual_risk_banner") {
+            NoctisCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 18.dp,
+                containerColor = ext.amber.copy(alpha = 0.12f)
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = ext.amber, modifier = Modifier.size(18.dp))
+                        Text(
+                            "微信等强风控应用双开风险提示",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ext.amber
+                        )
+                    }
+                    Text(
+                        "• Noctis 使用 Android 原生多用户/分身空间（非虚拟容器改包），但微信、QQ 等强风控应用内置了厂商分身白名单，会通过底层 UID（User ID）、/data/user 路径与 ROM 系统属性校验是否为厂商官方分身。\n" +
+                            "• 在非厂商白名单空间（如新建的 User 10/11）中登录微信，会拉高账号环境风控权重（哪怕当下未立即提示，后续叠加协议、插件或异常环境时也极易直接进小黑屋/封号）。\n" +
+                            "• 无法通过伪装小米等机型安全绕过：微信原生库直接校验内核 UID、数据路径与系统属性，强行注入或伪装机型反而更容易触发重度风控。\n" +
+                            "• 建议：如手机 ROM 自带系统应用分身（通常为 User 999），请优先使用系统自带分身；自建空间请勿登录重要微信号，仅用于普通应用、浏览器、Telegram 或测试账号。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         item(key = "dual_header") {
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -843,6 +879,7 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
             }
             items(user0Apps, key = { it.userPkg.packageName }) { app ->
                 val cloned = clonedPkgs[app.userPkg.packageName]
+                val isRiskApp = app.userPkg.packageName in DUAL_RISK_PACKAGES
                 NoctisCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 16.dp,
@@ -855,6 +892,7 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (cloned != null) NoctisPillBadge("已双开", ext.emerald)
+                                if (isRiskApp && selectedCloneUserId != 999) NoctisPillBadge("风控提示", ext.amber)
                             }
                             Text(app.userPkg.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -863,7 +901,13 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
                             IconButton(onClick = { vm.removeClonedApp(app.userPkg.packageName, selectedCloneUserId) }) { Icon(Icons.Outlined.DeleteOutline, "移除双开", tint = ext.rose) }
                         } else {
                             FilledTonalButton(
-                                onClick = { vm.cloneAppToUser(app.userPkg.packageName, selectedCloneUserId) },
+                                onClick = {
+                                    if (isRiskApp) {
+                                        pendingRiskCloneApp = app
+                                    } else {
+                                        vm.cloneAppToUser(app.userPkg.packageName, selectedCloneUserId)
+                                    }
+                                },
                                 enabled = !state.busy,
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
@@ -875,6 +919,29 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
                 }
             }
         }
+    }
+
+    pendingRiskCloneApp?.let { targetApp ->
+        AlertDialog(
+            onDismissRequest = { pendingRiskCloneApp = null },
+            title = { Text("双开「${targetApp.label}」风险确认") },
+            text = {
+                Text(
+                    "目标空间为 User $selectedCloneUserId。\n\n" +
+                        "微信 / QQ / 企业微信等应用会校验多用户白名单与 ROM 属性：在非厂商官方分身空间中登录会被记入异常环境，后续若叠加协议/插件等行为极易直接进小黑屋或封号，且无法通过伪装小米等机型安全绕过。\n\n" +
+                        "如手机支持系统自带应用分身（通常为 User 999），建议优先使用系统分身，切勿在自建空间登录重要账号。是否仍要继续双开？"
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.cloneAppToUser(targetApp.userPkg.packageName, selectedCloneUserId)
+                    pendingRiskCloneApp = null
+                }) { Text("已知晓风险，继续双开") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRiskCloneApp = null }) { Text("取消") }
+            }
+        )
     }
 }
 

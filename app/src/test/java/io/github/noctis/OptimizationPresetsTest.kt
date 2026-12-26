@@ -42,11 +42,22 @@ class OptimizationPresetsTest {
         assertEquals(LaunchOtherAppMode.ASK, applied.launchOtherAppRules[taobao]?.mode)
         assertFalse(zhihu in applied.bgRestrictPkgs)
 
-        // ReVanced preset auto-wires dependency + group
+        // ReVanced / Morphe preset auto-wires dependency + group
         val revancedPreset = OptimizationPresets.allPresets().first { it.id == "revanced_suite" }
         val revApplied = OptimizationPresets.applyTemplate(NoctisConfig(), revancedPreset.buildTemplate(installed))
         assertEquals(setOf(microG), revApplied.freezeDependencies[ytRevanced])
         assertEquals(1, revApplied.freezeGroups.size)
+
+        val ytMorphe = UserPkg(0, "app.morphe.android.youtube")
+        val microGRe = UserPkg(0, "app.morphe.android.gms")
+        val morpheApplied = OptimizationPresets.applyTemplate(
+            NoctisConfig(),
+            revancedPreset.buildTemplate(listOf(ytMorphe, microGRe, wechat))
+        )
+        assertEquals(setOf(microGRe), morpheApplied.freezeDependencies[ytMorphe])
+        assertTrue(ytMorphe in morpheApplied.smartFreezePkgs)
+        assertTrue(microGRe in morpheApplied.smartFreezePkgs)
+        assertEquals(1, morpheApplied.freezeGroups.size)
     }
 
     @Test
