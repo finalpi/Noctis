@@ -42,6 +42,14 @@ class SystemRpcProtocolTest {
         // Missing cmd arg returns null
         val broken = NoctisRpcProtocol.extractRpcCall(listOf("attrSource", NoctisRpcProtocol.METHOD_NOCTIS_RPC, 123))
         assertNull(broken)
+
+        // Self-update FD RPC command extraction
+        val selfUpd = NoctisRpcProtocol.extractRpcCall(
+            listOf("attrSource", "settings", NoctisRpcProtocol.METHOD_NOCTIS_RPC, NoctisRpcProtocol.CMD_INSTALL_SELF_UPDATE, "bundle")
+        )
+        assertNotNull(selfUpd)
+        assertEquals(NoctisRpcProtocol.CMD_INSTALL_SELF_UPDATE, selfUpd!!.cmd)
+        assertEquals(4, selfUpd.extrasIndex)
     }
 
     @Test

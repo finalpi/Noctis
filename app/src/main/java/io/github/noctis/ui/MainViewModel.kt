@@ -53,7 +53,9 @@ import io.github.noctis.service.SystemRpcClient
 import io.github.noctis.service.UpdateChecker
 import io.github.noctis.service.XposedBridgeClient
 import io.github.noctis.service.XposedConnectionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,6 +66,28 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.SecureRandom
+
+enum class UpdateStage {
+    IDLE,
+    DOWNLOADING,
+    VERIFYING,
+    INSTALLING,
+    ERROR
+}
+
+data class UpdateInstallProgress(
+    val stage: UpdateStage = UpdateStage.IDLE,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val statusText: String = "",
+    val errorMessage: String = ""
+) {
+    val isRunning: Boolean
+        get() = stage == UpdateStage.DOWNLOADING || stage == UpdateStage.VERIFYING || stage == UpdateStage.INSTALLING
+
+    val fraction: Float?
+        get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+}
 
 data class MainUiState(
     val loading: Boolean = true,
@@ -99,6 +123,7 @@ data class MainUiState(
     val updateInfo: AppUpdateInfo? = null,
     val showUpdateDialog: Boolean = false,
     val checkingUpdate: Boolean = false,
+    val updateProgress: UpdateInstallProgress = UpdateInstallProgress(),
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -110,9 +135,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(MainUiState())
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private val pendingConfigSaves = Channel<NoctisConfig>(Channel.CONFLATED)
+    private var updateInstallJob: Job? = null
 
     init {
         XposedBridgeClient.init()
+        viewModelScope.launch(Dispatchers.IO) {
+            UpdateChecker.cleanupStaleUpdateApks(application)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             for (cfgToSave in pendingConfigSaves) {
                 // Coalesce rapid consecutive switch toggles without blocking UI or spawning parallel saves
@@ -1732,16 +1761,276 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openUpdateDialog() {
+        if (_uiState.value.updateInfo != null) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+        }
+    }
+
     fun dismissUpdateDialog() {
-        _uiState.update { it.copy(showUpdateDialog = false) }
+        val stage = _uiState.value.updateProgress.stage
+        if (stage == UpdateStage.VERIFYING || stage == UpdateStage.INSTALLING) return
+        if (stage == UpdateStage.DOWNLOADING) {
+            updateInstallJob?.cancel()
+            updateInstallJob = null
+        }
+        _uiState.update { it.copy(showUpdateDialog = false, updateProgress = UpdateInstallProgress()) }
+    }
+
+    fun cancelInAppUpdate() {
+        updateInstallJob?.cancel()
+        updateInstallJob = null
+        _uiState.update {
+            it.copy(
+                updateProgress = UpdateInstallProgress(),
+                message = "已取消更新下载"
+            )
+        }
+    }
+
+    fun startInAppUpdate(onFallbackIntent: (Intent) -> Unit) {
+        val st = _uiState.value
+        if (st.updateProgress.isRunning) return
+        val upd = st.updateInfo ?: return
+        if (upd.apkDownloadUrl.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    updateProgress = UpdateInstallProgress(
+                        stage = UpdateStage.ERROR,
+                        errorMessage = "未解析到有效 APK 下载地址，请使用浏览器打开 Releases 页下载。"
+                    )
+                )
+            }
+            return
+        }
+
+        val ctx = getApplication<Application>()
+        updateInstallJob?.cancel()
+        updateInstallJob = viewModelScope.launch {
+            try {
+                val apkFile = UpdateChecker.updateApkFile(ctx, upd.latestVersion)
+                _uiState.update {
+                    it.copy(
+                        updateProgress = UpdateInstallProgress(
+                            stage = UpdateStage.DOWNLOADING,
+                            downloadedBytes = 0L,
+                            totalBytes = upd.apkSizeBytes,
+                            statusText = "正在连接 GitHub 下载 ${upd.tagName}..."
+                        )
+                    )
+                }
+
+                val dlResult = UpdateChecker.downloadApkWithVerification(
+                    apkUrl = upd.apkDownloadUrl,
+                    sha256Url = upd.sha256DownloadUrl,
+                    targetFile = apkFile,
+                    expectedSizeBytes = upd.apkSizeBytes,
+                    userAgentVersion = BuildConfig.VERSION_NAME
+                ) { downloaded, total ->
+                    _uiState.update { cur ->
+                        cur.copy(
+                            updateProgress = cur.updateProgress.copy(
+                                stage = UpdateStage.DOWNLOADING,
+                                downloadedBytes = downloaded,
+                                totalBytes = total,
+                                statusText = if (total > 0L) {
+                                    "正在下载 ${upd.tagName}..."
+                                } else {
+                                    "正在下载 ${upd.tagName}（已接收 %.1f MB）...".format(downloaded / (1024.0 * 1024.0))
+                                }
+                            )
+                        )
+                    }
+                }
+
+                val downloaded = dlResult.getOrElse { err ->
+                    _uiState.update {
+                        it.copy(
+                            updateProgress = UpdateInstallProgress(
+                                stage = UpdateStage.ERROR,
+                                errorMessage = err.message ?: "下载安装包失败，请检查网络或代理"
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                _uiState.update {
+                    it.copy(
+                        updateProgress = UpdateInstallProgress(
+                            stage = UpdateStage.VERIFYING,
+                            downloadedBytes = downloaded.file.length(),
+                            totalBytes = downloaded.file.length(),
+                            statusText = if (downloaded.sha256Verified) {
+                                "SHA-256 校验通过，正在校验应用签名..."
+                            } else {
+                                "正在校验安装包完整性与应用签名..."
+                            }
+                        )
+                    )
+                }
+
+                val (preflightOk, preflightDetail) = withContext(Dispatchers.IO) {
+                    UpdateChecker.preflightVerifySelfUpdateApk(ctx, downloaded.file)
+                }
+                if (!preflightOk) {
+                    _uiState.update {
+                        it.copy(
+                            updateProgress = UpdateInstallProgress(
+                                stage = UpdateStage.ERROR,
+                                errorMessage = preflightDetail
+                            )
+                        )
+                    }
+                    return@launch
+                }
+
+                // Tier 1: Pure-LSP zero-Root silent self-update via system_server FD IPC
+                var lspAttemptedButUnsupported = false
+                if (_uiState.value.lspEngineActive || SystemRpcClient.isAvailable) {
+                    _uiState.update {
+                        it.copy(
+                            updateProgress = UpdateInstallProgress(
+                                stage = UpdateStage.INSTALLING,
+                                downloadedBytes = downloaded.file.length(),
+                                totalBytes = downloaded.file.length(),
+                                statusText = "正在通过纯 LSP 零 Root 通道静默安装，完成后自动重启 Noctis..."
+                            )
+                        )
+                    }
+                    val lspRes = withContext(Dispatchers.IO) {
+                        SystemRpcClient.installSelfUpdate(ctx, downloaded.file, relaunch = true)
+                    }
+                    if (lspRes != null && lspRes.first) {
+                        _uiState.update {
+                            it.copy(
+                                updateProgress = UpdateInstallProgress(
+                                    stage = UpdateStage.INSTALLING,
+                                    downloadedBytes = downloaded.file.length(),
+                                    totalBytes = downloaded.file.length(),
+                                    statusText = "静默安装完成，正在重启 Noctis..."
+                                )
+                            )
+                        }
+                        return@launch
+                    } else if (lspRes == null || lspRes.second.contains("unknown cmd", ignoreCase = true)) {
+                        // Older system_server module loaded before upgrading to self-update IPC -> fall through cleanly
+                        lspAttemptedButUnsupported = true
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                updateProgress = UpdateInstallProgress(
+                                    stage = UpdateStage.ERROR,
+                                    errorMessage = formatSelfUpdateInstallError(lspRes.second)
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                // Tier 2: Root silent self-update fallback (e.g. first upgrade before system_server loads new IPC)
+                val canRoot = _uiState.value.rootAvailable || withContext(Dispatchers.IO) { RootShell.isRootAvailable() }
+                if (canRoot) {
+                    _uiState.update {
+                        it.copy(
+                            updateProgress = UpdateInstallProgress(
+                                stage = UpdateStage.INSTALLING,
+                                downloadedBytes = downloaded.file.length(),
+                                totalBytes = downloaded.file.length(),
+                                statusText = if (lspAttemptedButUnsupported) {
+                                    "当前 system_server 为旧版模块，已切换 Root 静默安装（升级后将启用纯 LSP 静默更新）..."
+                                } else {
+                                    "正在通过 Root 通道静默安装，完成后自动重启 Noctis..."
+                                }
+                            )
+                        )
+                    }
+                    val quotedPath = RootShell.quoteArg(downloaded.file.absolutePath)
+                    val apkSize = downloaded.file.length()
+                    val rootRes = withContext(Dispatchers.IO) {
+                        RootShell.exec(
+                            "pm install -r -S $apkSize < $quotedPath && (sleep 1; am start -n io.github.noctis/.ui.MainActivity >/dev/null 2>&1 &)",
+                            timeoutSeconds = 45
+                        )
+                    }
+                    if (rootRes.isSuccess && rootRes.stdout.contains("Success", ignoreCase = true)) {
+                        _uiState.update {
+                            it.copy(
+                                updateProgress = UpdateInstallProgress(
+                                    stage = UpdateStage.INSTALLING,
+                                    downloadedBytes = apkSize,
+                                    totalBytes = apkSize,
+                                    statusText = "静默安装完成，正在重启 Noctis..."
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                    val combinedErr = "${rootRes.stdout} ${rootRes.stderr}".trim()
+                    if (combinedErr.contains("INSTALL_FAILED_", ignoreCase = true)) {
+                        _uiState.update {
+                            it.copy(
+                                updateProgress = UpdateInstallProgress(
+                                    stage = UpdateStage.ERROR,
+                                    errorMessage = formatSelfUpdateInstallError(combinedErr)
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                // Tier 3: Universal zero-Root in-app installer fallback via FileProvider (still stays on phone, no browser jump)
+                val installIntent = UpdateChecker.buildFileProviderInstallIntent(ctx, downloaded.file)
+                _uiState.update {
+                    it.copy(
+                        showUpdateDialog = false,
+                        updateProgress = UpdateInstallProgress(),
+                        message = if (lspAttemptedButUnsupported) {
+                            "安装包已下载校验完成，请在系统弹窗确认更新（升级到本版后后续将自动支持纯 LSP 静默更新）"
+                        } else {
+                            "安装包已下载并校验完成，请在系统安装界面确认更新"
+                        }
+                    )
+                }
+                onFallbackIntent(installIntent)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        updateProgress = UpdateInstallProgress(
+                            stage = UpdateStage.ERROR,
+                            errorMessage = t.message ?: "更新过程出现异常"
+                        )
+                    )
+                }
+            } finally {
+                updateInstallJob = null
+            }
+        }
+    }
+
+    private fun formatSelfUpdateInstallError(raw: String): String = when {
+        raw.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
+            raw.contains("SIGNATURES", ignoreCase = true) ->
+            "签名不一致，无法覆盖安装。请先导出配置，卸载当前版本后重新安装一次正式版。"
+        raw.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ->
+            "目标安装包版本号低于当前版本，无法降级安装。"
+        raw.contains("INSTALL_FAILED_INSUFFICIENT_STORAGE", ignoreCase = true) ->
+            "手机剩余存储空间不足，清理空间后请重试。"
+        raw.isBlank() -> "静默安装失败（未知原因）"
+        else -> "静默安装失败：$raw"
     }
 
     fun checkForUpdates(silent: Boolean = false) {
-        if (_uiState.value.checkingUpdate) return
+        if (_uiState.value.checkingUpdate || _uiState.value.updateProgress.isRunning) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     checkingUpdate = true,
+                    updateProgress = UpdateInstallProgress(),
                     message = if (silent) it.message else "正在检测 GitHub 最新版本..."
                 )
             }

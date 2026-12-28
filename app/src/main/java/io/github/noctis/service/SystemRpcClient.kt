@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.config.NoctisRpcProtocol
@@ -28,6 +29,7 @@ import io.github.noctis.root.RunningServiceEntry
 import io.github.noctis.root.SystemOverviewStats
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -617,6 +619,25 @@ object SystemRpcClient {
             putString(NoctisRpcProtocol.KEY_PKG, proxyPackageName)
         }) ?: return null
         return res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
+    }
+
+    fun installSelfUpdate(context: Context, apkFile: File, relaunch: Boolean = true): Pair<Boolean, String>? {
+        if (!apkFile.isFile) return false to "安装包不存在"
+        val pfd = runCatching {
+            ParcelFileDescriptor.open(apkFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        }.getOrElse {
+            return false to "无法打开安装包文件: ${it.message}"
+        }
+        return pfd.use { fd ->
+            val args = Bundle().apply {
+                putParcelable(NoctisRpcProtocol.KEY_APK_FD, fd)
+                putLong(NoctisRpcProtocol.KEY_APK_SIZE, apkFile.length())
+                putBoolean(NoctisRpcProtocol.KEY_RELAUNCH, relaunch)
+            }
+            val res = call(context, NoctisRpcProtocol.CMD_INSTALL_SELF_UPDATE, args) ?: return@use null
+            val ok = res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
+            ok to res.getString(NoctisRpcProtocol.KEY_ERROR).orEmpty()
+        }
     }
 
     fun triggerImRelayPulseNow(context: Context): Int? {

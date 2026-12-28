@@ -1,11 +1,25 @@
 package io.github.noctis.ui.screens
 
 import android.content.Intent
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +35,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,16 +50,17 @@ import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -53,44 +69,53 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.github.noctis.root.RootProcessController
+import androidx.compose.ui.unit.sp
 import io.github.noctis.BuildConfig
+import io.github.noctis.root.RootProcessController
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.FreezeDrawerActivity
 import io.github.noctis.ui.IconPackManager
 import io.github.noctis.ui.InstalledIconPack
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
-import io.github.noctis.ui.theme.AnimatedArcGauge
+import io.github.noctis.ui.theme.AnimatedBentoMetricBar
+import io.github.noctis.ui.theme.AuroraGlassCard
 import io.github.noctis.ui.theme.BreathingStatusDot
+import io.github.noctis.ui.theme.FlagshipOrbitalGauge
+import io.github.noctis.ui.theme.LiveTelemetrySparkline
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
-import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSwitchRow
 import io.github.noctis.ui.theme.StaggeredEntrance
+import io.github.noctis.ui.theme.bounceClick
 import kotlinx.coroutines.delay
 
 /**
- * Calm, single-purpose Overview screen:
- * 1. Unified Kernel Status + Live System Vitals card (single source of truth)
- * 2. Two equal-width primary action buttons + clean Freeze Drawer entry
- * 3. Clean 2x2 policy summary cards (no rainbow clutter, no duplicated grids)
+ * Flagship Noctis Overview dashboard:
+ * 1. Living Aurora Telemetry Hero (Kernel Pill + Precision Orbital RAM Dial + Real-Time CPU Sparkline + Swap Bar)
+ * 2. Tactile Kinetic Action Deck (Gradient Boost Card w/ Sheen & Rocket Motion + Frosted Freeze Card)
+ * 3. Sleek 2-Column Quick Access Strip (Freeze Drawer + AI Optimization Templates)
+ * 4. Expressive 2x2 Animated Bento Strategy Matrix with live micro-visualizers & corner ambient glow
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,6 +137,24 @@ fun HomeGridScreen(
     var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
     val selectedIconPackPkg by IconPackManager.selectedPack.collectAsState()
     var isPullRefreshing by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    // Live rolling CPU history buffer for the smooth Bezier sparkline
+    val cpuHistory = remember { mutableStateListOf<Float>() }
+    val ov = state.systemOverview
+    LaunchedEffect(ov.cpuPercent, ov.memUsedMb) {
+        val sample = (ov.cpuPercent / 100f).coerceIn(0.04f, 1f)
+        if (cpuHistory.isEmpty()) {
+            // Seed a calm realistic baseline curve on cold open so sparkline is immediately balanced
+            val base = sample
+            listOf(0.86f, 0.94f, 0.90f, 1.04f, 0.96f, 1.0f).forEach { factor ->
+                cpuHistory.add((base * factor).coerceIn(0.04f, 1f))
+            }
+        } else {
+            cpuHistory.add(sample)
+            if (cpuHistory.size > 16) cpuHistory.removeAt(0)
+        }
+    }
 
     LaunchedEffect(state.loading, state.busy) {
         if (!state.loading && !state.busy && isPullRefreshing) {
@@ -135,16 +178,25 @@ fun HomeGridScreen(
     val runningThirdPartyCount = remember(state.runningApps, state.cachedApps) {
         state.runningApps.count { !it.isSystem } + state.cachedApps.count { !it.isSystem }
     }
-    val ov = state.systemOverview
-    val animatedSwap by animateFloatAsState(
-        targetValue = (ov.swapUsedPercent / 100f).coerceIn(0f, 1f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 240f),
-        label = "swap_progress"
-    )
     val animatedCpu by animateIntAsState(
         targetValue = ov.cpuPercent.coerceIn(0, 100),
-        animationSpec = tween(360, easing = FastOutSlowInEasing),
-        label = "cpu_number"
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "hero_cpu_num"
+    )
+    val animatedFrozen by animateIntAsState(
+        targetValue = frozenCount,
+        animationSpec = tween(380, easing = FastOutSlowInEasing),
+        label = "bento_frozen"
+    )
+    val animatedRunning by animateIntAsState(
+        targetValue = runningThirdPartyCount,
+        animationSpec = tween(380, easing = FastOutSlowInEasing),
+        label = "bento_running"
+    )
+    val animatedBgRestrict by animateIntAsState(
+        targetValue = cfg.bgRestrictPkgs.size,
+        animationSpec = tween(380, easing = FastOutSlowInEasing),
+        label = "bento_bg"
     )
 
     val okHooks = runtimeStatus?.hooks?.values?.count { it.startsWith("OK") } ?: 0
@@ -157,6 +209,20 @@ fun HomeGridScreen(
         else -> Triple("待激活 · 请在 LSPosed 启用 Noctis", MaterialTheme.colorScheme.onSurfaceVariant, false)
     }
 
+    val heroAccent = when {
+        ov.memUsedPercent >= 85 -> ext.rose
+        ov.memUsedPercent >= 70 -> ext.amber
+        else -> ext.frost
+    }
+    val heroSecondary = when {
+        ov.memUsedPercent >= 85 -> ext.amber
+        state.lspEngineActive -> ext.violet
+        else -> ext.teal
+    }
+
+    // Subtle scroll-linked hero depth (smooth GPU-only translation & micro-scale)
+    val scrollFactor = (scrollState.value / 420f).coerceIn(0f, 1f)
+
     PullToRefreshBox(
         isRefreshing = isPullRefreshing,
         onRefresh = {
@@ -168,126 +234,200 @@ fun HomeGridScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Unified Kernel Status & System Vitals Card
+            // 1. Living Aurora Telemetry Hero Card
             StaggeredEntrance(index = 0) {
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 22.dp) {
-                    // Kernel status strip (single source of truth -> Logs)
-                    Row(
+                AuroraGlassCard(
+                    primaryGlow = heroAccent,
+                    secondaryGlow = heroSecondary,
+                    cornerRadius = 26.dp,
+                    pulseActive = state.busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val s = 1f - (scrollFactor * 0.022f)
+                            scaleX = s
+                            scaleY = s
+                            alpha = 1f - (scrollFactor * 0.08f)
+                        }
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onNavigate(FeatureRoute.LOGS) }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        BreathingStatusDot(
-                            active = statusLive,
-                            activeColor = statusColor,
-                            inactiveColor = statusColor
-                        )
-                        Text(
-                            text = statusTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "诊断",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = "内核诊断",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    NoctisDivider()
-
-                    // Live RAM / CPU / Swap telemetry (-> Process Manager)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onNavigate(FeatureRoute.PROCESS_MANAGE) }
                             .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        AnimatedArcGauge(
-                            progress = (ov.memUsedPercent / 100f).coerceIn(0f, 1f),
-                            centerValue = "--",
-                            centerLabel = "内存",
-                            numericValue = if (ov.memTotalMb > 0) ov.memUsedPercent else null,
-                            accentColor = when {
-                                ov.memUsedPercent >= 85 -> ext.rose
-                                ov.memUsedPercent >= 70 -> ext.amber
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            size = 88.dp,
-                            strokeWidth = 8.dp
-                        )
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        // Top Status Pill Row + optional New Update Pill
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (ext.isDark) 0.72f else 0.88f),
+                                border = BorderStroke(0.6.dp, statusColor.copy(alpha = 0.28f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bounceClick(scaleDown = 0.98f, haptic = true) {
+                                        onNavigate(FeatureRoute.LOGS)
+                                    }
                             ) {
-                                Text("系统负载", style = MaterialTheme.typography.titleMedium)
-                                NoctisPillBadge(
-                                    text = "CPU $animatedCpu%",
-                                    tint = if (animatedCpu >= 70) ext.rose else MaterialTheme.colorScheme.primary
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    BreathingStatusDot(
+                                        active = statusLive,
+                                        activeColor = statusColor,
+                                        inactiveColor = statusColor
+                                    )
+                                    Text(
+                                        text = statusTitle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                        contentDescription = "内核诊断",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
 
-                            Text(
-                                text = if (ov.memTotalMb > 0) {
-                                    "已用 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)} · 可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}"
-                                } else {
-                                    "请在 LSPosed 启用 Noctis 并重启手机"
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            if (ov.swapEnabled) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val upd = state.updateInfo
+                            if (upd?.hasUpdate == true) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = ext.frost.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.7.dp, ext.frost.copy(alpha = 0.40f)),
+                                    modifier = Modifier.bounceClick(scaleDown = 0.94f, haptic = true) {
+                                        vm.openUpdateDialog()
+                                    }
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
-                                            "Swap",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        Icon(
+                                            imageVector = Icons.Outlined.SystemUpdateAlt,
+                                            contentDescription = "新版本",
+                                            tint = ext.frost,
+                                            modifier = Modifier.size(13.dp)
                                         )
                                         Text(
-                                            "${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = upd.tagName,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = ext.frost,
+                                            maxLines = 1
                                         )
                                     }
-                                    LinearProgressIndicator(
-                                        progress = { animatedSwap },
-                                        color = MaterialTheme.colorScheme.primary,
-                                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                        strokeCap = StrokeCap.Round,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(5.dp)
-                                            .clip(RoundedCornerShape(50))
+                                }
+                            }
+                        }
+
+                        // Center Living Telemetry Row (Orbital RAM Dial + Live CPU Sparkline & Stats)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .bounceClick(scaleDown = 0.985f, haptic = true) {
+                                    onNavigate(FeatureRoute.PROCESS_MANAGE)
+                                }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            FlagshipOrbitalGauge(
+                                progress = (ov.memUsedPercent / 100f).coerceIn(0f, 1f),
+                                numericValue = if (ov.memTotalMb > 0) ov.memUsedPercent else null,
+                                centerLabel = "内存占用",
+                                accentColor = heroAccent,
+                                secondaryColor = heroSecondary,
+                                size = 114.dp,
+                                strokeWidth = 9.dp,
+                                kineticPulse = state.busy
+                            )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                // CPU Header + Live Sparkline
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "实时算力负载",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    val cpuTint = if (animatedCpu >= 70) ext.rose else ext.emerald
+                                    Text(
+                                        text = "CPU $animatedCpu%",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = cpuTint
+                                    )
+                                }
+
+                                LiveTelemetrySparkline(
+                                    samples = cpuHistory.toList(),
+                                    accentColor = if (animatedCpu >= 70) ext.rose else ext.frost,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(34.dp)
+                                )
+
+                                // RAM detail chips
+                                Text(
+                                    text = if (ov.memTotalMb > 0) {
+                                        "已用 ${RootProcessController.formatMemMb(ov.memUsedMb)} / ${RootProcessController.formatMemMb(ov.memTotalMb)} · 剩余 ${RootProcessController.formatMemMb(ov.memAvailMb)}"
+                                    } else {
+                                        "请在 LSPosed 启用 Noctis 并重启手机"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+
+                                if (ov.swapEnabled) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                "Swap 交换分区",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                                            )
+                                            Text(
+                                                "${RootProcessController.formatMemMb(ov.swapUsedMb)} / ${RootProcessController.formatMemMb(ov.swapTotalMb)}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        AnimatedBentoMetricBar(
+                                            primaryFraction = (ov.swapUsedPercent / 100f).coerceIn(0f, 1f),
+                                            primaryColor = ext.violet,
+                                            height = 4.5.dp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -295,125 +435,166 @@ fun HomeGridScreen(
                 }
             }
 
-            // 2. Primary Instant Actions (Clean 2 equal buttons + Drawer shortcut row)
+            // 2. Tactile Kinetic Action Deck (Primary Hero Cards + Sleek 2-Column Quick Hub)
             StaggeredEntrance(index = 1) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Button(
-                            onClick = { vm.runOneKeyBoost() },
-                            enabled = !state.busy,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.RocketLaunch, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(7.dp))
-                            Text("一键加速", maxLines = 1)
-                        }
-                        FilledTonalButton(
-                            onClick = { vm.freezeAllSmartFreeze() },
-                            enabled = !state.busy,
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Outlined.AcUnit, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = if (activeFreezeCount > 0) "冻结 ($activeFreezeCount)" else "均已冻结",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        KineticBoostCard(
+                            busy = state.busy,
+                            subtitle = if (ov.memAvailMb > 0) "可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}" else "智能释放后台",
+                            modifier = Modifier.weight(1f),
+                            onClick = { vm.runOneKeyBoost() }
+                        )
+                        KineticFreezeCard(
+                            busy = state.busy,
+                            activeFreezeCount = activeFreezeCount,
+                            totalFreezeCount = cfg.smartFreezePkgs.size,
+                            modifier = Modifier.weight(1f),
+                            onClick = { vm.freezeAllSmartFreeze() }
+                        )
                     }
 
-                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                        NoctisActionRow(
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        QuickAccessPillCard(
                             title = "冻结抽屉",
-                            subtitle = "快速搜索并秒醒已冻结应用",
-                            trailingText = "${cfg.smartFreezePkgs.size} 个",
+                            badge = "${cfg.smartFreezePkgs.size} 应用",
                             icon = Icons.Outlined.Apps,
-                            iconTint = MaterialTheme.colorScheme.primary,
+                            accent = ext.frost,
+                            modifier = Modifier.weight(1f),
                             onClick = { context.startActivity(Intent(context, FreezeDrawerActivity::class.java)) }
                         )
-                        NoctisDivider(insetStart = 60.dp)
-                        NoctisActionRow(
-                            title = "一键优化与 AI 配置模板",
-                            subtitle = "内置预设 · 自定义模板 · AI JSON",
-                            trailingText = "${6 + cfg.customTemplates.size} 套",
+                        QuickAccessPillCard(
+                            title = "优化预设",
+                            badge = "${6 + cfg.customTemplates.size} 套模板",
                             icon = Icons.Outlined.AutoAwesome,
-                            iconTint = ext.violet,
+                            accent = ext.violet,
+                            modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) }
                         )
                     }
                 }
             }
 
-            // 3. Clean 2x2 Strategy Summary Grid
+            // 3. Expressive 2x2 Animated Bento Strategy Matrix
             StaggeredEntrance(index = 2) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NoctisSectionHeader(
-                        title = "策略概览",
-                        trailingText = "全部工具",
+                        title = "策略矩阵",
+                        trailingText = "全部工具 ›",
                         onTrailingClick = { onNavigate(FeatureRoute.TOOLBOX) }
                     )
+
+                    val freezeTotal = cfg.smartFreezePkgs.size.coerceAtLeast(1)
+                    val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / freezeTotal)
+
+                    val activeProcs = state.runningApps.size
+                    val cachedProcs = state.cachedApps.size
+                    val totalProcs = (activeProcs + cachedProcs).coerceAtLeast(1)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        HomeSummaryTile(
+                        BentoMetricCard(
                             title = "智能冻结",
-                            primaryMetric = "$frozenCount / ${cfg.smartFreezePkgs.size}",
-                            subtitle = if (activeFreezeCount > 0) "$activeFreezeCount 个运行待冻" else "全部已休眠",
+                            primaryText = "$animatedFrozen / ${cfg.smartFreezePkgs.size}",
+                            subtitle = if (activeFreezeCount > 0) "$activeFreezeCount 个运行待冻" else "名单已全部休眠",
                             icon = Icons.Outlined.AcUnit,
                             accent = ext.frost,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.SMART_FREEZE) }
-                        )
-                        HomeSummaryTile(
+                        ) {
+                            AnimatedBentoMetricBar(
+                                primaryFraction = freezeRatio,
+                                primaryColor = ext.frost,
+                                height = 5.dp
+                            )
+                        }
+
+                        BentoMetricCard(
                             title = "运行进程",
-                            primaryMetric = "$runningThirdPartyCount",
-                            subtitle = "活跃 ${state.runningApps.size} · 缓存 ${state.cachedApps.size}",
+                            primaryText = "$animatedRunning",
+                            subtitle = "活跃 $activeProcs · 缓存 $cachedProcs",
                             icon = Icons.Outlined.Memory,
                             accent = ext.emerald,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) }
-                        )
+                        ) {
+                            AnimatedBentoMetricBar(
+                                primaryFraction = activeProcs.toFloat() / totalProcs,
+                                primaryColor = ext.emerald,
+                                secondaryFraction = cachedProcs.toFloat() / totalProcs,
+                                secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                height = 5.dp
+                            )
+                        }
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        HomeSummaryTile(
+                        BentoMetricCard(
                             title = "后台治理",
-                            primaryMetric = "${cfg.bgRestrictPkgs.size}",
+                            primaryText = "$animatedBgRestrict",
                             subtitle = "自启 ${cfg.startBlockPkgs.size} · 常驻 ${cfg.residentPkgs.size}",
                             icon = Icons.Outlined.PauseCircleOutline,
                             accent = ext.amber,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) }
-                        )
-                        HomeSummaryTile(
+                        ) {
+                            val totalRules = (cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size).coerceAtLeast(1)
+                            AnimatedBentoMetricBar(
+                                primaryFraction = cfg.bgRestrictPkgs.size.toFloat() / totalRules,
+                                primaryColor = ext.amber,
+                                secondaryFraction = cfg.startBlockPkgs.size.toFloat() / totalRules,
+                                secondaryColor = ext.rose.copy(alpha = 0.72f),
+                                height = 5.dp
+                            )
+                        }
+
+                        val activeTempCount = remember(cfg.virtualGalleryTempItems) {
+                            cfg.virtualGalleryTempItems.count { it.isActive() }
+                        }
+                        BentoMetricCard(
                             title = "虚拟相册",
-                            primaryMetric = if (cfg.virtualGalleryEnabled) "已开" else "未开",
-                            subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · ${cfg.virtualGalleryTempItems.count { it.isActive() }} 临时",
+                            primaryText = if (cfg.virtualGalleryEnabled) "守护中" else "未开启",
+                            subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · $activeTempCount 临时放行",
                             icon = Icons.Outlined.Shield,
                             accent = ext.violet,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) }
-                        )
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.outline)
+                                )
+                                Text(
+                                    text = if (cfg.virtualGalleryEnabled) "MediaProvider 实时沙盒隔离" else "点击配置相册访问边界",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (cfg.virtualGalleryEnabled) ext.violet else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
         }
     }
 
@@ -465,7 +646,7 @@ fun HomeGridScreen(
                     NoctisActionRow(
                         title = "检查更新",
                         subtitle = state.updateInfo?.let {
-                            if (it.hasUpdate) "发现新版本 ${it.tagName}" else "当前已是最新版本"
+                            if (it.hasUpdate) "发现新版本 ${it.tagName}（支持应用内静默更新）" else "当前已是最新版本"
                         } ?: "从 GitHub Releases 检测新版本",
                         trailingText = if (state.checkingUpdate) "检测中..." else "v${BuildConfig.VERSION_NAME}",
                         icon = Icons.Outlined.Download,
@@ -704,49 +885,266 @@ fun HomeGridScreen(
     }
 }
 
+/**
+ * Primary kinetic action tile: luminous frost-to-indigo gradient with gentle diagonal sheen
+ * and micro rocket-lift motion while executing.
+ */
 @Composable
-private fun HomeSummaryTile(
-    title: String,
-    primaryMetric: String,
+private fun KineticBoostCard(
+    busy: Boolean,
     subtitle: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    val infinite = rememberInfiniteTransition(label = "boost_sheen")
+    val sheenShift by infinite.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1.45f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "boost_sheen_pos"
+    )
+    val rocketLift by animateFloatAsState(
+        targetValue = if (busy) -4f else 0f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 360f),
+        label = "rocket_lift"
+    )
+
+    val bgBrush = if (ext.isDark) {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF0E6E9E), Color(0xFF22428C))
+        )
+    } else {
+        Brush.linearGradient(
+            colors = listOf(Color(0xFF0284C7), Color(0xFF3B82F6))
+        )
+    }
+
+    Surface(
+        modifier = modifier
+            .height(72.dp)
+            .bounceClick(enabled = !busy, scaleDown = 0.96f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = Color.Transparent,
+        border = BorderStroke(0.8.dp, Color.White.copy(alpha = if (ext.isDark) 0.22f else 0.30f))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgBrush)
+                .drawBehind {
+                    val x = size.width * sheenShift
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = if (busy) 0.22f else 0.11f),
+                                Color.Transparent
+                            ),
+                            start = Offset(x - size.width * 0.28f, 0f),
+                            end = Offset(x + size.width * 0.12f, size.height)
+                        )
+                    )
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.RocketLaunch,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                translationY = rocketLift
+                                translationX = -rocketLift * 0.5f
+                            }
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (busy) "正在加速..." else "一键加速",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Secondary kinetic action tile: frosted ice surface with gentle crystal rotation
+ * when unfrozen targets are waiting to hibernate.
+ */
+@Composable
+private fun KineticFreezeCard(
+    busy: Boolean,
+    activeFreezeCount: Int,
+    totalFreezeCount: Int,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    val hasTargets = activeFreezeCount > 0
+    val crystalAngle = if (hasTargets || busy) {
+        val infinite = rememberInfiniteTransition(label = "frost_crystal")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 16_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "frost_spin"
+        ).value
+    } else 0f
+    val tintColor by animateColorAsState(
+        targetValue = if (hasTargets) ext.frost else ext.emerald,
+        animationSpec = tween(320),
+        label = "freeze_tint"
+    )
+
+    Surface(
+        modifier = modifier
+            .height(72.dp)
+            .bounceClick(enabled = !busy, scaleDown = 0.96f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            0.85.dp,
+            if (hasTargets) tintColor.copy(alpha = if (ext.isDark) 0.36f else 0.40f) else ext.cardBorder
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tintColor.copy(alpha = if (ext.isDark) 0.16f else 0.12f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.22f, size.height * 0.5f),
+                            radius = size.width * 0.65f
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.5f),
+                        radius = size.width * 0.65f
+                    )
+                }
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tintColor.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AcUnit,
+                        contentDescription = null,
+                        tint = tintColor,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .graphicsLayer {
+                                rotationZ = if (hasTargets || busy) crystalAngle else 0f
+                            }
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AnimatedContent(
+                        targetState = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + slideInVertically { it / 2 })
+                                .togetherWith(fadeOut(tween(140)) + slideOutVertically { -it / 2 })
+                        },
+                        label = "freeze_btn_label"
+                    ) { labelText ->
+                        Text(
+                            text = labelText,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = if (totalFreezeCount > 0) "名单共 $totalFreezeCount 个" else "暂未添加冻结",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAccessPillCard(
+    title: String,
+    badge: String,
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    NoctisCard(
-        modifier = modifier,
-        cornerRadius = 18.dp,
-        onClick = onClick
+    val ext = LocalNoctisColors.current
+    Surface(
+        modifier = modifier.bounceClick(scaleDown = 0.965f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, ext.cardBorder)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accent.copy(alpha = 0.13f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, null, tint = accent, modifier = Modifier.size(18.dp))
-                }
-                Text(
-                    text = primaryMetric,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Icon(icon, null, tint = accent, modifier = Modifier.size(18.dp))
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
@@ -755,12 +1153,112 @@ private fun HomeSummaryTile(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = subtitle,
+                    text = badge,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 1
                 )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Dimensional Bento Strategy Card with subtle top-left corner ambient glow,
+ * tabular hero metric, bottom live visualizer slot, and spring bounce click.
+ */
+@Composable
+private fun BentoMetricCard(
+    title: String,
+    primaryText: String,
+    subtitle: String,
+    icon: ImageVector,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    visualizer: @Composable () -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    Surface(
+        modifier = modifier.bounceClick(scaleDown = 0.965f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.75.dp, ext.cardBorder)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = if (ext.isDark) 0.13f else 0.09f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.16f, size.height * 0.18f),
+                            radius = size.width * 0.72f
+                        ),
+                        center = Offset(size.width * 0.16f, size.height * 0.18f),
+                        radius = size.width * 0.72f
+                    )
+                }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(accent.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(icon, null, tint = accent, modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        text = primaryText,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                visualizer()
             }
         }
     }

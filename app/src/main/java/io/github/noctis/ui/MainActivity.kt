@@ -8,8 +8,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.DialogProperties
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -18,30 +20,38 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -82,12 +92,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.noctis.BuildConfig
 import io.github.noctis.ui.screens.AllAppsScreen
 import io.github.noctis.ui.screens.AppDetailScreen
 import io.github.noctis.ui.screens.AppLockScreen
@@ -285,11 +298,43 @@ private fun NoctisRoot(
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
                 title = {
-                    Text(
-                        text = currentRoute.title,
-                        style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    if (currentRoute == FeatureRoute.HOME) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Noctis",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.onSurface,
+                                            LocalNoctisColors.current.frost
+                                        )
+                                    )
+                                )
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.6.dp, LocalNoctisColors.current.cardBorder)
+                            ) {
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = currentRoute.title,
+                            style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 },
                 navigationIcon = {
                     if (!isPrimaryScreen) {
@@ -502,14 +547,27 @@ private fun NoctisRoot(
         val upd = state.updateInfo
         if (upd != null) {
             val ctx = LocalContext.current
+            val prog = state.updateProgress
             val sizeMb = if (upd.apkSizeBytes > 0L) "（%.1f MB）".format(upd.apkSizeBytes / (1024.0 * 1024.0)) else ""
             val hasErr = upd.errorMessage.isNotBlank()
+            val installModeLabel = when {
+                state.lspEngineActive -> "纯 LSP 零 Root 静默更新"
+                state.rootAvailable -> "Root 静默更新"
+                else -> "应用内下载 · 系统安装器"
+            }
             AlertDialog(
-                onDismissRequest = { vm.dismissUpdateDialog() },
+                onDismissRequest = { if (!prog.isRunning) vm.dismissUpdateDialog() },
+                properties = DialogProperties(
+                    dismissOnBackPress = !prog.isRunning,
+                    dismissOnClickOutside = !prog.isRunning
+                ),
                 title = {
                     Text(
                         when {
                             hasErr -> "自动检测受限"
+                            prog.stage == UpdateStage.DOWNLOADING -> "正在下载 ${upd.tagName}"
+                            prog.stage == UpdateStage.VERIFYING -> "正在校验安装包"
+                            prog.stage == UpdateStage.INSTALLING -> "正在静默安装"
                             upd.hasUpdate -> "发现新版本 ${upd.tagName}"
                             else -> "已是最新版本"
                         },
@@ -518,8 +576,8 @@ private fun NoctisRoot(
                 },
                 text = {
                     Column(
-                        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             if (hasErr) "当前版本：v${upd.currentVersion}"
@@ -527,6 +585,71 @@ private fun NoctisRoot(
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
+
+                        if (upd.hasUpdate && !hasErr) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            ) {
+                                Text(
+                                    text = "更新通道：$installModeLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        if (prog.stage != UpdateStage.IDLE) {
+                            when (prog.stage) {
+                                UpdateStage.DOWNLOADING -> {
+                                    val frac = prog.fraction
+                                    if (frac != null) {
+                                        LinearProgressIndicator(
+                                            progress = { frac },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        val dlMb = prog.downloadedBytes / (1024.0 * 1024.0)
+                                        val totMb = prog.totalBytes / (1024.0 * 1024.0)
+                                        Text(
+                                            "%.1f MB / %.1f MB（%d%%）".format(dlMb, totMb, (frac * 100f).toInt()),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        Text(
+                                            prog.statusText.ifBlank { "正在下载..." },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                UpdateStage.VERIFYING, UpdateStage.INSTALLING -> {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    Text(
+                                        prog.statusText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                UpdateStage.ERROR -> {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer
+                                    ) {
+                                        Text(
+                                            text = prog.errorMessage.ifBlank { "应用内更新失败" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+                                UpdateStage.IDLE -> Unit
+                            }
+                        }
+
                         if (upd.releaseNotes.isNotBlank()) {
                             Text(
                                 upd.releaseNotes.take(1600),
@@ -534,35 +657,71 @@ private fun NoctisRoot(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+
+                        if (upd.hasUpdate && !prog.isRunning && upd.releaseUrl.isNotBlank()) {
+                            Text(
+                                text = "在浏览器中查看 GitHub Release 页面",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        runCatching {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp)
+                            )
+                        }
                     }
                 },
                 confirmButton = {
-                    if (upd.hasUpdate && upd.apkDownloadUrl.isNotBlank()) {
-                        Button(onClick = {
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.apkDownloadUrl)))
+                    when {
+                        prog.stage == UpdateStage.DOWNLOADING -> {
+                            TextButton(onClick = { vm.cancelInAppUpdate() }) { Text("取消下载") }
+                        }
+                        prog.stage == UpdateStage.VERIFYING || prog.stage == UpdateStage.INSTALLING -> {
+                            Text(
+                                "请勿关闭应用...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                        upd.hasUpdate && upd.apkDownloadUrl.isNotBlank() -> {
+                            Button(onClick = {
+                                vm.startInAppUpdate { fallbackIntent ->
+                                    runCatching { ctx.startActivity(fallbackIntent) }
+                                }
+                            }) {
+                                Text(
+                                    when {
+                                        prog.stage == UpdateStage.ERROR -> "重试更新"
+                                        state.hasBackend -> "应用内静默更新"
+                                        else -> "应用内下载安装"
+                                    }
+                                )
                             }
-                            vm.dismissUpdateDialog()
-                        }) { Text("下载 APK") }
-                    } else {
-                        Button(onClick = {
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
-                            }
-                            vm.dismissUpdateDialog()
-                        }) { Text("打开下载页") }
+                        }
+                        else -> {
+                            Button(onClick = {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
+                                }
+                                vm.dismissUpdateDialog()
+                            }) { Text("打开下载页") }
+                        }
                     }
                 },
                 dismissButton = {
-                    if (upd.hasUpdate && upd.apkDownloadUrl.isNotBlank()) {
-                        TextButton(onClick = {
-                            runCatching {
-                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upd.releaseUrl)))
-                            }
-                            vm.dismissUpdateDialog()
-                        }) { Text("打开下载页") }
-                    } else {
-                        TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("关闭") }
+                    when {
+                        prog.isRunning -> Unit
+                        upd.hasUpdate && upd.apkDownloadUrl.isNotBlank() -> {
+                            TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("稍后") }
+                        }
+                        else -> {
+                            TextButton(onClick = { vm.dismissUpdateDialog() }) { Text("关闭") }
+                        }
                     }
                 }
             )
@@ -571,8 +730,9 @@ private fun NoctisRoot(
 }
 
 /**
- * Clean docked Material 3 bottom navigation bar with crisp top divider.
- * Never obscures list items, FABs, or snackbars.
+ * Fluid spring-gliding Material 3 Expressive bottom navigation bar:
+ * a single floating highlight capsule glides across tabs with bouncy spring physics
+ * paired with subtle icon spring-pop feedback.
  */
 @Composable
 private fun NoctisBottomNavBar(
@@ -589,63 +749,89 @@ private fun NoctisBottomNavBar(
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
             HorizontalDivider(thickness = 0.6.dp, color = ext.cardBorder)
-            Row(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(62.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .height(64.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
-                PrimaryTab.entries.forEachIndexed { index, tab ->
-                    val selected = index == selectedIndex
-                    val contentColor by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = tween(160),
-                        label = "nav_color"
-                    )
-                    val pillBg by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        animationSpec = tween(160),
-                        label = "nav_pill"
-                    )
+                val tabWidth = maxWidth / PrimaryTab.entries.size
+                val indicatorOffset by animateDpAsState(
+                    targetValue = tabWidth * selectedIndex,
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = 440f
+                    ),
+                    label = "nav_glide_offset"
+                )
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (!selected) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelect(tab.route)
-                                }
-                            }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Box(
+                // Spring-gliding luminous selection capsule
+                Surface(
+                    modifier = Modifier
+                        .offset(x = indicatorOffset)
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .padding(horizontal = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (ext.isDark) 0.72f else 0.90f),
+                    border = BorderStroke(0.65.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f))
+                ) {}
+
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PrimaryTab.entries.forEachIndexed { index, tab ->
+                        val selected = index == selectedIndex
+                        val contentColor by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = tween(180),
+                            label = "nav_color"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.08f else 0.96f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = 460f
+                            ),
+                            label = "nav_icon_scale"
+                        )
+
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(pillBg)
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    if (!selected) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelect(tab.route)
+                                    }
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
                         ) {
                             Icon(
                                 imageVector = if (selected) tab.activeIcon else tab.icon,
                                 contentDescription = tab.label,
                                 tint = contentColor,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                            )
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor
                             )
                         }
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = contentColor
-                        )
                     }
                 }
             }

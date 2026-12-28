@@ -11,6 +11,7 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
@@ -194,6 +195,7 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_SCAN_LEGACY_CONFIG -> handleScanLegacyConfig()
             NoctisRpcProtocol.CMD_INSTALL_PROXY_APK -> handleInstallProxyApk(args)
             NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK -> handleUninstallProxyApk(args)
+            NoctisRpcProtocol.CMD_INSTALL_SELF_UPDATE -> handleInstallSelfUpdate(args)
             NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW -> okBundle().apply {
                 putInt(NoctisRpcProtocol.KEY_COUNT, onTriggerImRelayPulse())
             }
@@ -851,6 +853,28 @@ class SystemServerIpc(
         if (!pkg.startsWith("io.github.noctis.proxy.")) return errBundle("refusing non-proxy uninstall: $pkg")
         val ok = bridge.deletePackageAsUser(pkg, 0)
         return if (ok) okBundle() else errBundle("deletePackageAsUser failed")
+    }
+
+    private fun handleInstallSelfUpdate(args: Bundle): Bundle {
+        val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            args.getParcelable(NoctisRpcProtocol.KEY_APK_FD, ParcelFileDescriptor::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            args.getParcelable(NoctisRpcProtocol.KEY_APK_FD)
+        } ?: return errBundle("missing apk_fd")
+        val expectedSize = args.getLong(NoctisRpcProtocol.KEY_APK_SIZE, -1L)
+        val relaunch = args.getBoolean(NoctisRpcProtocol.KEY_RELAUNCH, true)
+        val callingUserId = (Binder.getCallingUid() / 100_000).coerceAtLeast(0)
+        val (ok, detail) = bridge.installSelfUpdateFromFd(
+            context = contextProvider(),
+            pfd = pfd,
+            expectedSizeBytes = expectedSize,
+            expectedPkg = PolicyEngine.SELF_PACKAGE,
+            callingUserId = callingUserId,
+            relaunch = relaunch
+        )
+        statusWriter.recordEvent("SELF_UPDATE", PolicyEngine.SELF_PACKAGE, if (ok) "silent_ok" else detail)
+        return if (ok) okBundle() else errBundle(detail)
     }
 
     private fun freezePackageDirect(target: UserPkg, method: FreezeMethod, reason: String): Boolean {

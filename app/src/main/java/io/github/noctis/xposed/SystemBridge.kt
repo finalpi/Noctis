@@ -868,6 +868,125 @@ class SystemBridge(
         }
     }
 
+    /**
+     * Silently installs a self-update APK for Noctis directly inside system_server via a Binder-passed
+     * read-only ParcelFileDescriptor (zero Binder size limit, zero SELinux path access, zero Root,
+     * zero user confirmation dialog). Locked to [PolicyEngine.SELF_PACKAGE] at PackageInstaller level.
+     */
+    fun installSelfUpdateFromFd(
+        context: Context?,
+        pfd: ParcelFileDescriptor,
+        expectedSizeBytes: Long,
+        expectedPkg: String,
+        callingUserId: Int,
+        relaunch: Boolean
+    ): Pair<Boolean, String> {
+        var fdOwnedByStream = false
+        try {
+            val ctx = context ?: return false to "systemContext unavailable"
+            if (expectedPkg != PolicyEngine.SELF_PACKAGE) {
+                return false to "refusing non-self package update: $expectedPkg"
+            }
+            val maxBytes = 64L * 1024L * 1024L
+            val minBytes = 100_000L
+            return withClearedIdentity {
+                val action = "io.github.noctis.INTERNAL_SELF_UPDATE_${System.nanoTime()}"
+                val latch = CountDownLatch(1)
+                val resultRef = AtomicReference<Pair<Boolean, String>>(false to "install timeout")
+                val receiver = object : BroadcastReceiver() {
+                    override fun onReceive(c: Context?, intent: Intent?) {
+                        val status = intent?.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+                            ?: PackageInstaller.STATUS_FAILURE
+                        val msg = intent?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                        if (status == PackageInstaller.STATUS_SUCCESS) {
+                            resultRef.set(true to "OK")
+                            showSystemToast(ctx, "Noctis 已静默更新完成")
+                            if (relaunch) {
+                                mainHandler.postDelayed({
+                                    launchAppAsUser(ctx, expectedPkg, callingUserId)
+                                }, 700L)
+                            }
+                        } else {
+                            resultRef.set(false to "status=$status $msg".trim())
+                        }
+                        latch.countDown()
+                    }
+                }
+                var session: PackageInstaller.Session? = null
+                try {
+                    val filter = IntentFilter(action)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        ctx.registerReceiver(receiver, filter)
+                    }
+                    val installer = ctx.packageManager.packageInstaller
+                    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                        setAppPackageName(expectedPkg)
+                        val hintSize = expectedSizeBytes.takeIf { it in minBytes..maxBytes }
+                            ?: pfd.statSize.takeIf { it in minBytes..maxBytes }
+                        if (hintSize != null) setSize(hintSize)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                        }
+                    }
+                    val sessionId = installer.createSession(params)
+                    session = installer.openSession(sessionId)
+
+                    var totalWritten = 0L
+                    val buf = ByteArray(64 * 1024)
+                    session.openWrite("base.apk", 0L, -1L).use { out ->
+                        fdOwnedByStream = true
+                        ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                if (n == 0) continue
+                                totalWritten += n
+                                if (totalWritten > maxBytes) {
+                                    error("self-update apk exceeds 64MB limit")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        session.fsync(out)
+                    }
+
+                    if (totalWritten < minBytes) {
+                        session.abandon()
+                        session = null
+                        return@withClearedIdentity false to "invalid self-update apk size: $totalWritten"
+                    }
+
+                    val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    val pi = PendingIntent.getBroadcast(
+                        ctx,
+                        sessionId,
+                        Intent(action).setPackage(ctx.packageName),
+                        piFlags
+                    )
+                    session.commit(pi.intentSender)
+                    session.close()
+                    session = null
+
+                    latch.await(45, TimeUnit.SECONDS)
+                    resultRef.get()
+                } catch (t: Throwable) {
+                    runCatching { session?.abandon() }
+                    logWarn("installSelfUpdateFromFd failed", t)
+                    false to (t.message ?: t.javaClass.simpleName)
+                } finally {
+                    runCatching { ctx.unregisterReceiver(receiver) }
+                }
+            }
+        } finally {
+            if (!fdOwnedByStream) {
+                runCatching { pfd.close() }
+            }
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     fun getInstalledPackages(flags: Int, userId: Int): List<PackageInfo> {
         val pm = getIPackageManager() ?: return emptyList()

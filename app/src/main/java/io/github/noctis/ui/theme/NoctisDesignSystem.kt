@@ -66,12 +66,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -932,6 +936,534 @@ fun NoctisSectionHeader(
                     .clickable(onClick = onTrailingClick)
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
+        }
+    }
+}
+
+/**
+ * Dimensional aurora glass hero container inspired by iOS 18 / Nothing OS / Linear:
+ * renders two slowly drifting, GPU-accelerated radial ambient glows with a top-edge specular rim border.
+ */
+@Composable
+fun AuroraGlassCard(
+    primaryGlow: Color,
+    secondaryGlow: Color,
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 26.dp,
+    pulseActive: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseColor = if (ext.isDark) ext.heroEnd else Color.White
+
+    val animPrimary by animateColorAsState(
+        targetValue = primaryGlow,
+        animationSpec = tween(550, easing = FastOutSlowInEasing),
+        label = "aurora_primary"
+    )
+    val animSecondary by animateColorAsState(
+        targetValue = secondaryGlow,
+        animationSpec = tween(550, easing = FastOutSlowInEasing),
+        label = "aurora_secondary"
+    )
+
+    val infinite = rememberInfiniteTransition(label = "aurora_drift")
+    val drift by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 12_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "aurora_phase"
+    )
+    val breathe by infinite.animateFloat(
+        initialValue = 0.88f,
+        targetValue = 1.12f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "aurora_breathe"
+    )
+    val boostGlow by animateFloatAsState(
+        targetValue = if (pulseActive) 1.55f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
+        label = "aurora_boost_glow"
+    )
+
+    val rimBrush = remember(ext.isDark, ext.cardBorder, animPrimary) {
+        Brush.linearGradient(
+            colors = listOf(
+                animPrimary.copy(alpha = if (ext.isDark) 0.42f else 0.30f),
+                ext.cardBorder.copy(alpha = if (ext.isDark) 0.75f else 0.90f),
+                animSecondary.copy(alpha = if (ext.isDark) 0.24f else 0.16f)
+            )
+        )
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = shape,
+        color = baseColor,
+        border = BorderStroke(0.9.dp, rimBrush),
+        shadowElevation = if (ext.isDark) 0.dp else 2.dp
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    val alphaScale = (if (ext.isDark) 1f else 0.62f) * boostGlow
+
+                    // Orb 1: top-left frost/status orb slowly orbiting
+                    val cx1 = w * (0.20f + 0.08f * cos(drift))
+                    val cy1 = h * (0.22f + 0.09f * sin(drift))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                animPrimary.copy(alpha = (0.22f * alphaScale).coerceAtMost(0.42f)),
+                                animPrimary.copy(alpha = (0.07f * alphaScale).coerceAtMost(0.18f)),
+                                Color.Transparent
+                            ),
+                            center = Offset(cx1, cy1),
+                            radius = w * 0.62f * breathe
+                        ),
+                        center = Offset(cx1, cy1),
+                        radius = w * 0.62f * breathe
+                    )
+
+                    // Orb 2: bottom-right atmospheric counter-orb
+                    val cx2 = w * (0.84f - 0.07f * sin(drift * 0.8f))
+                    val cy2 = h * (0.78f - 0.08f * cos(drift * 0.8f))
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                animSecondary.copy(alpha = (0.18f * alphaScale).coerceAtMost(0.35f)),
+                                animSecondary.copy(alpha = (0.05f * alphaScale).coerceAtMost(0.14f)),
+                                Color.Transparent
+                            ),
+                            center = Offset(cx2, cy2),
+                            radius = w * 0.56f * (2f - breathe)
+                        ),
+                        center = Offset(cx2, cy2),
+                        radius = w * 0.56f * (2f - breathe)
+                    )
+                }
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+/**
+ * Precision 250-degree orbital telemetry dial with calibrated micro-ticks, ambient halo,
+ * traveling specular sweep, kinetic boost pulse ring, and smooth rolling counter.
+ */
+@Composable
+fun FlagshipOrbitalGauge(
+    progress: Float,
+    numericValue: Int?,
+    centerLabel: String,
+    accentColor: Color,
+    secondaryColor: Color = accentColor,
+    size: Dp = 114.dp,
+    strokeWidth: Dp = 9.5.dp,
+    kineticPulse: Boolean = false
+) {
+    val ext = LocalNoctisColors.current
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 190f),
+        label = "orbital_progress"
+    )
+    val animatedAccent by animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "orbital_accent"
+    )
+    val animatedSecondary by animateColorAsState(
+        targetValue = secondaryColor,
+        animationSpec = tween(420, easing = FastOutSlowInEasing),
+        label = "orbital_secondary"
+    )
+    val animatedNumber by animateIntAsState(
+        targetValue = numericValue ?: 0,
+        animationSpec = tween(460, easing = FastOutSlowInEasing),
+        label = "orbital_number"
+    )
+
+    val infinite = rememberInfiniteTransition(label = "orbital_motion")
+    val glintPhase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbital_glint"
+    )
+    val radarPhase = if (kineticPulse) {
+        val radarInfinite = rememberInfiniteTransition(label = "orbital_radar_tx")
+        radarInfinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "orbital_radar"
+        ).value
+    } else 0f
+
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (ext.isDark) 0.72f else 0.90f)
+    val tickColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (ext.isDark) 0.22f else 0.20f)
+
+    Box(modifier = Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(size)) {
+            val strokePx = strokeWidth.toPx()
+            val outerTickInset = 2.dp.toPx()
+            val arcInset = strokePx * 1.15f + 5.dp.toPx()
+            val arcSize = Size(this.size.width - arcInset * 2f, this.size.height - arcInset * 2f)
+            val topLeft = Offset(arcInset, arcInset)
+            val sweepTotal = 250f
+            val activeSweep = sweepTotal * animatedProgress
+
+            // Kinetic radar wave when boost/freeze is running
+            if (kineticPulse) {
+                val r = (this.size.minDimension * 0.34f) + (this.size.minDimension * 0.17f * radarPhase)
+                drawCircle(
+                    color = animatedAccent.copy(alpha = (1f - radarPhase) * 0.42f),
+                    radius = r,
+                    center = center,
+                    style = Stroke(width = 2.dp.toPx())
+                )
+            }
+
+            // Soft central aura glow
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        animatedAccent.copy(alpha = if (ext.isDark) 0.16f else 0.11f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = this.size.minDimension * 0.48f
+                ),
+                radius = this.size.minDimension * 0.48f,
+                center = center
+            )
+
+            // Rotate coordinate system so 0° sits at bottom-left start of 250° dial (145° screen angle)
+            rotate(degrees = 145f, pivot = center) {
+                // Calibrated micro tick marks along outer rim (26 ticks)
+                val tickCount = 25
+                val outerR = this.size.minDimension / 2f - outerTickInset
+                for (i in 0..tickCount) {
+                    val frac = i / tickCount.toFloat()
+                    val deg = frac * sweepTotal
+                    val rad = deg * (PI.toFloat() / 180f)
+                    val isMajor = i % 5 == 0
+                    val len = if (isMajor) 4.2.dp.toPx() else 2.2.dp.toPx()
+                    val activeTick = frac <= animatedProgress + 0.01f
+                    val color = if (activeTick) animatedAccent.copy(alpha = if (isMajor) 0.72f else 0.42f) else tickColor
+                    drawLine(
+                        color = color,
+                        start = Offset(center.x + cos(rad) * (outerR - len), center.y + sin(rad) * (outerR - len)),
+                        end = Offset(center.x + cos(rad) * outerR, center.y + sin(rad) * outerR),
+                        strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Base background track
+                drawArc(
+                    color = trackColor,
+                    startAngle = 0f,
+                    sweepAngle = sweepTotal,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
+
+                if (activeSweep > 1f) {
+                    // Ambient halo behind active arc
+                    drawArc(
+                        color = animatedAccent.copy(alpha = if (ext.isDark) 0.22f else 0.14f),
+                        startAngle = 0f,
+                        sweepAngle = activeSweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx * 1.9f, cap = StrokeCap.Round)
+                    )
+
+                    // Smooth multi-stop active arc
+                    drawArc(
+                        brush = Brush.sweepGradient(
+                            0.0f to animatedSecondary.copy(alpha = 0.65f),
+                            0.42f to animatedAccent.copy(alpha = 0.92f),
+                            1.0f to animatedAccent
+                        ),
+                        startAngle = 0f,
+                        sweepAngle = activeSweep,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                    )
+
+                    // Subtle traveling specular highlight pulse gliding across the active arc
+                    val glintSpan = (activeSweep * 0.22f).coerceIn(8f, 32f)
+                    val glintStart = (activeSweep - glintSpan) * glintPhase
+                    val glintAlpha = sin(glintPhase * PI.toFloat()) * 0.35f
+                    if (glintAlpha > 0.02f && activeSweep > 14f) {
+                        drawArc(
+                            color = Color.White.copy(alpha = glintAlpha),
+                            startAngle = glintStart,
+                            sweepAngle = glintSpan,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx * 0.45f, cap = StrokeCap.Round)
+                        )
+                    }
+
+                    // Crisp glowing terminal bead
+                    val radius = arcSize.width / 2f
+                    val endRad = activeSweep * (PI.toFloat() / 180f)
+                    val tipOffset = Offset(
+                        x = center.x + cos(endRad) * radius,
+                        y = center.y + sin(endRad) * radius
+                    )
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.94f),
+                        radius = strokePx * 0.24f,
+                        center = tipOffset
+                    )
+                }
+            }
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = if (numericValue != null) "$animatedNumber" else "--",
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 24.sp,
+                        lineHeight = 26.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (numericValue != null) {
+                    Text(
+                        text = "%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 3.dp, start = 1.dp)
+                    )
+                }
+            }
+            Text(
+                text = centerLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/**
+ * Smooth real-time cubic Bezier area sparkline with glowing live endpoint dot.
+ * Ideal for live CPU / load telemetry in the hero card.
+ */
+@Composable
+fun LiveTelemetrySparkline(
+    samples: List<Float>,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalNoctisColors.current
+    val animAccent by animateColorAsState(
+        targetValue = accentColor,
+        animationSpec = tween(360),
+        label = "spark_accent"
+    )
+    val infinite = rememberInfiniteTransition(label = "spark_dot")
+    val dotPulse by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 2.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spark_dot_scale"
+    )
+    val dotAlpha by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spark_dot_alpha"
+    )
+
+    val safePoints = remember(samples) {
+        when {
+            samples.isEmpty() -> listOf(0.12f, 0.14f, 0.12f, 0.15f)
+            samples.size == 1 -> listOf(samples[0], samples[0], samples[0], samples[0])
+            else -> samples
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 4f || h <= 4f) return@Canvas
+
+        val padY = 5.dp.toPx()
+        val padRight = 6.dp.toPx()
+        val usableW = (w - padRight).coerceAtLeast(1f)
+        val usableH = (h - padY * 2f).coerceAtLeast(1f)
+        val stepX = usableW / (safePoints.size - 1).coerceAtLeast(1)
+
+        // Subtle baseline grid line
+        drawLine(
+            color = animAccent.copy(alpha = if (ext.isDark) 0.10f else 0.12f),
+            start = Offset(0f, h - padY),
+            end = Offset(usableW, h - padY),
+            strokeWidth = 0.8.dp.toPx()
+        )
+
+        val coords = safePoints.mapIndexed { idx, v ->
+            val clamped = v.coerceIn(0.03f, 1f)
+            Offset(
+                x = idx * stepX,
+                y = padY + usableH * (1f - clamped)
+            )
+        }
+
+        val linePath = Path().apply {
+            moveTo(coords.first().x, coords.first().y)
+            for (i in 0 until coords.lastIndex) {
+                val p0 = coords[i]
+                val p1 = coords[i + 1]
+                val midX = (p0.x + p1.x) / 2f
+                cubicTo(midX, p0.y, midX, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(linePath)
+            lineTo(coords.last().x, h)
+            lineTo(coords.first().x, h)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    animAccent.copy(alpha = if (ext.isDark) 0.28f else 0.20f),
+                    animAccent.copy(alpha = 0.02f),
+                    Color.Transparent
+                ),
+                startY = padY,
+                endY = h
+            )
+        )
+
+        drawPath(
+            path = linePath,
+            color = animAccent,
+            style = Stroke(
+                width = 2.dp.toPx(),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
+        )
+
+        val last = coords.last()
+        drawCircle(
+            color = animAccent.copy(alpha = dotAlpha),
+            radius = 3.2.dp.toPx() * dotPulse,
+            center = last
+        )
+        drawCircle(
+            color = animAccent,
+            radius = 3.dp.toPx(),
+            center = last
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.9f),
+            radius = 1.2.dp.toPx(),
+            center = last
+        )
+    }
+}
+
+/**
+ * Smooth spring-animated micro-visualizer bar for Bento metric cards (supports 1 or 2 segments).
+ */
+@Composable
+fun AnimatedBentoMetricBar(
+    primaryFraction: Float,
+    primaryColor: Color,
+    modifier: Modifier = Modifier,
+    secondaryFraction: Float = 0f,
+    secondaryColor: Color = Color.Transparent,
+    height: Dp = 5.dp
+) {
+    val ext = LocalNoctisColors.current
+    val animPrimary by animateFloatAsState(
+        targetValue = primaryFraction.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f),
+        label = "bento_bar_1"
+    )
+    val animSecondary by animateFloatAsState(
+        targetValue = secondaryFraction.coerceIn(0f, (1f - animPrimary).coerceAtLeast(0f)),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f),
+        label = "bento_bar_2"
+    )
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = if (ext.isDark) 0.85f else 0.95f)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(RoundedCornerShape(50))
+    ) {
+        val r = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(color = trackColor, cornerRadius = r)
+        val w1 = size.width * animPrimary
+        if (w1 > 1f) {
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(primaryColor.copy(alpha = 0.72f), primaryColor)
+                ),
+                size = Size(w1, size.height),
+                cornerRadius = r
+            )
+        }
+        val w2 = size.width * animSecondary
+        if (w2 > 1f && secondaryColor.alpha > 0f) {
+            val gap = if (w1 > 1f) 2.dp.toPx() else 0f
+            val startX = (w1 + gap).coerceAtMost(size.width)
+            val drawW = (w2 - gap).coerceAtLeast(0f).coerceAtMost(size.width - startX)
+            if (drawW > 1f) {
+                drawRoundRect(
+                    color = secondaryColor,
+                    topLeft = Offset(startX, 0f),
+                    size = Size(drawW, size.height),
+                    cornerRadius = r
+                )
+            }
         }
     }
 }

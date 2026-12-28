@@ -37,6 +37,9 @@ object NoctisRpcProtocol {
     const val KEY_NAME = "name"
     const val KEY_TOKEN = "token"
     const val KEY_APK_BYTES = "apk_bytes"
+    const val KEY_APK_FD = "apk_fd"
+    const val KEY_APK_SIZE = "apk_size"
+    const val KEY_RELAUNCH = "relaunch"
 
     // RPC commands
     const val CMD_PING = "ping"
@@ -77,6 +80,7 @@ object NoctisRpcProtocol {
     const val CMD_SCAN_LEGACY_CONFIG = "scan_legacy_config"
     const val CMD_INSTALL_PROXY_APK = "install_proxy_apk"
     const val CMD_UNINSTALL_PROXY_APK = "uninstall_proxy_apk"
+    const val CMD_INSTALL_SELF_UPDATE = "install_self_update"
     const val CMD_IM_RELAY_PULSE_NOW = "im_relay_pulse_now"
     const val CMD_REPORT_MEDIA_HOOK = "report_media_hook"
 
