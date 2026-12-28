@@ -51,6 +51,8 @@ import io.github.noctis.root.RunningServiceEntry
 import io.github.noctis.root.SystemOverviewStats
 import io.github.noctis.BuildConfig
 import io.github.noctis.service.AppUpdateInfo
+import io.github.noctis.service.LanConfigForegroundService
+import io.github.noctis.service.LanConfigServer
 import io.github.noctis.service.ShortcutHelper
 import io.github.noctis.service.SystemIpcPingInfo
 import io.github.noctis.service.SystemRpcClient
@@ -2119,6 +2121,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun postMessage(text: String) {
         _uiState.update { it.copy(message = text) }
+    }
+
+    fun ensureLanServerInitialized() {
+        LanConfigServer.init(getApplication()) { updatedCfg, notice ->
+            _uiState.update { it.copy(config = updatedCfg, message = notice) }
+            viewModelScope.launch { refreshAppsQuietly() }
+        }
+    }
+
+    fun startLanServer() {
+        ensureLanServerInitialized()
+        val ctx = getApplication<Application>()
+        runCatching {
+            LanConfigForegroundService.startService(ctx)
+        }.onFailure {
+            // Fallback to direct in-process start if FGS is restricted
+            LanConfigServer.start(ctx)
+        }
+    }
+
+    fun stopLanServer() {
+        LanConfigForegroundService.stopService(getApplication())
+        _uiState.update { it.copy(message = "局域网配置服务已停止") }
+    }
+
+    fun rollbackLastLanConfig() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                LanConfigServer.rollbackLastRemoteConfig(ctx)
+            }
+            res.onSuccess { restored ->
+                _uiState.update { it.copy(config = restored, message = "已撤销上次远程修改并恢复备份") }
+                refreshAppsQuietly()
+            }.onFailure { e ->
+                _uiState.update { it.copy(message = e.message ?: "没有可撤销的备份") }
+            }
+        }
     }
 
     fun refreshMemoryOptSnapshot() {

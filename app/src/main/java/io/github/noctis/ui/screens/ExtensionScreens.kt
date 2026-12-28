@@ -80,6 +80,9 @@ import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.NoctisMultiAppPickerSheet
+import io.github.noctis.ui.NoctisSelectedAppField
+import io.github.noctis.ui.NoctisSingleAppPickerSheet
 import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
@@ -200,41 +203,30 @@ fun TrampolineScreen(state: MainUiState, vm: MainViewModel) {
         )
 
         if (pickerMode != null) {
-            var pQuery by remember { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { pickerMode = null },
-                title = { Text(if (pickerAppPkg == null) "选择应用" else "选择 Activity (${pickerAppPkg})") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        NoctisSearchBar(
-                            query = pQuery,
-                            onQueryChange = { pQuery = it },
-                            placeholder = if (pickerAppPkg == null) "搜索应用" else "搜索 Activity"
-                        )
-                        if (pickerAppPkg == null) {
-                            val list = state.apps.filter {
-                                val q = pQuery.trim().lowercase()
-                                it.userPkg.userId == 0 && (q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q))
-                            }
-                            LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(list, key = { it.userPkg.packageName }) { app ->
-                                    NoctisCard(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        cornerRadius = 12.dp,
-                                        onClick = {
-                                            pickerAppPkg = app.userPkg.packageName
-                                            pQuery = ""
-                                            vm.loadActivitiesForPicker(app.userPkg.packageName) { pickerActivities = it }
-                                        }
-                                    ) {
-                                        Column(Modifier.padding(10.dp)) {
-                                            Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                            Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
+            if (pickerAppPkg == null) {
+                NoctisSingleAppPickerSheet(
+                    title = if (pickerMode == "from") "选择源应用" else "选择目标应用",
+                    apps = state.apps,
+                    onlyUserZero = true,
+                    onDismiss = { pickerMode = null },
+                    onSelect = { app ->
+                        pickerAppPkg = app.userPkg.packageName
+                        vm.loadActivitiesForPicker(app.userPkg.packageName) { pickerActivities = it }
+                    }
+                )
+            } else {
+                var pQuery by remember(pickerAppPkg) { mutableStateOf("") }
+                val pickedAppLabel = state.apps.firstOrNull { it.userPkg.packageName == pickerAppPkg }?.label ?: pickerAppPkg.orEmpty()
+                AlertDialog(
+                    onDismissRequest = { pickerMode = null },
+                    title = { Text("选择 Activity · $pickedAppLabel") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            NoctisSearchBar(
+                                query = pQuery,
+                                onQueryChange = { pQuery = it },
+                                placeholder = "搜索 Activity 类名"
+                            )
                             val list = pickerActivities.filter { pQuery.isBlank() || it.lowercase().contains(pQuery.trim().lowercase()) }
                             LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(list, key = { it }) { act ->
@@ -260,10 +252,10 @@ fun TrampolineScreen(state: MainUiState, vm: MainViewModel) {
                                 }
                             }
                         }
-                    }
-                },
-                confirmButton = { TextButton(onClick = { pickerMode = null }) { Text("关闭") } }
-            )
+                    },
+                    confirmButton = { TextButton(onClick = { pickerMode = null }) { Text("关闭") } }
+                )
+            }
         }
     }
 }
@@ -346,6 +338,15 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
         var delayStr by remember { mutableStateOf("0") }
         var action by remember { mutableStateOf(ProfileAction.FORCE_STOP) }
         var target by remember { mutableStateOf("") }
+        var pickingField by remember { mutableStateOf<String?>(null) } // "match" or "target"
+        val matchApp = remember(state.apps, matchPkg) { state.apps.firstOrNull { it.userPkg.packageName == matchPkg } }
+        val targetApp = remember(state.apps, target) {
+            val cleanPkg = target.substringAfter(':', target)
+            state.apps.firstOrNull { it.userPkg.toKey() == target || it.userPkg.packageName == cleanPkg }
+        }
+        val needsAppTarget = action != ProfileAction.FREEZE_ALL &&
+            action != ProfileAction.FORCE_STOP_ALL_BG &&
+            action != ProfileAction.SHOW_TOAST
 
         AlertDialog(
             onDismissRequest = { showAdd = false },
@@ -362,7 +363,12 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
                             FilterChip(selected = trigger == t, onClick = { trigger = t }, label = { Text(t.label, style = MaterialTheme.typography.labelSmall) })
                         }
                     }
-                    OutlinedTextField(value = matchPkg, onValueChange = { matchPkg = it }, label = { Text("触发匹配包名（* 为全部）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    NoctisSelectedAppField(
+                        label = "触发匹配应用",
+                        selectedApp = matchApp,
+                        fallbackText = if (matchPkg == "*") "全部应用 (*)" else matchPkg,
+                        onClick = { pickingField = "match" }
+                    )
                     OutlinedTextField(value = delayStr, onValueChange = { if (it.all(Char::isDigit)) delayStr = it }, label = { Text("延迟秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("执行动作", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -370,7 +376,17 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
                             FilterChip(selected = action == a, onClick = { action = a }, label = { Text(a.label, style = MaterialTheme.typography.labelSmall) })
                         }
                     }
-                    OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("动作目标（如 0:com.pkg 或提示文本）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (needsAppTarget) {
+                        NoctisSelectedAppField(
+                            label = "动作目标应用",
+                            selectedApp = targetApp,
+                            fallbackText = target,
+                            placeholder = "点击选择目标应用（图标 + 名称）",
+                            onClick = { pickingField = "target" }
+                        )
+                    } else if (action == ProfileAction.SHOW_TOAST) {
+                        OutlinedTextField(value = target, onValueChange = { target = it }, label = { Text("提示文本") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             },
             confirmButton = {
@@ -394,6 +410,34 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
         )
+
+        if (pickingField == "match") {
+            NoctisSingleAppPickerSheet(
+                title = "选择触发匹配应用",
+                apps = state.apps,
+                onlyUserZero = true,
+                allowWildcardAll = true,
+                onDismiss = { pickingField = null },
+                onSelectWildcard = {
+                    matchPkg = "*"
+                    pickingField = null
+                },
+                onSelect = { app ->
+                    matchPkg = app.userPkg.packageName
+                    pickingField = null
+                }
+            )
+        } else if (pickingField == "target") {
+            NoctisSingleAppPickerSheet(
+                title = "选择动作目标应用",
+                apps = state.apps,
+                onDismiss = { pickingField = null },
+                onSelect = { app ->
+                    target = app.userPkg.toKey()
+                    pickingField = null
+                }
+            )
+        }
     }
 }
 
@@ -738,6 +782,8 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
     }
 
     if (showAdd) {
+        var pickedApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
+        var showAppPick by remember { mutableStateOf(false) }
         var pkg by remember { mutableStateOf("") }
         var tag by remember { mutableStateOf("*") }
         AlertDialog(
@@ -745,8 +791,13 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
             title = { Text("添加拦截唤醒锁") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = pkg, onValueChange = { pkg = it }, label = { Text("应用包名") }, singleLine = true)
-                    OutlinedTextField(value = tag, onValueChange = { tag = it }, label = { Text("WakeLock Tag（* 拦截全部）") }, singleLine = true)
+                    NoctisSelectedAppField(
+                        label = "目标应用",
+                        selectedApp = pickedApp,
+                        fallbackText = pkg,
+                        onClick = { showAppPick = true }
+                    )
+                    OutlinedTextField(value = tag, onValueChange = { tag = it }, label = { Text("WakeLock Tag（* 拦截全部）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -760,6 +811,19 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
         )
+        if (showAppPick) {
+            NoctisSingleAppPickerSheet(
+                title = "选择要拦截唤醒锁的应用",
+                apps = state.apps,
+                onlyUserZero = true,
+                onDismiss = { showAppPick = false },
+                onSelect = { app ->
+                    pickedApp = app
+                    pkg = app.userPkg.packageName
+                    showAppPick = false
+                }
+            )
+        }
     }
 }
 
@@ -1004,56 +1068,20 @@ fun LaunchOtherAppScreen(state: MainUiState, vm: MainViewModel) {
     editingWhitelistApp?.let { callerApp ->
         val rule = cfg.launchOtherAppRules[callerApp.userPkg]
         val mode = rule?.mode ?: LaunchOtherAppMode.ALLOW_WHITELIST
-        var selectedTargets by remember(callerApp) { mutableStateOf(rule?.allowedTargets ?: emptySet()) }
-        var wQuery by remember { mutableStateOf("") }
-        val candidates = remember(state.apps, wQuery, selectedTargets) {
-            val q = wQuery.trim().lowercase()
-            state.apps
-                .filter { it.userPkg.userId == 0 && (!it.isSystem || it.userPkg.packageName in selectedTargets) }
-                .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
-                .sortedByDescending { it.userPkg.packageName in selectedTargets }
+        val initialSet = remember(callerApp, rule) {
+            rule?.allowedTargets.orEmpty().map { io.github.noctis.model.UserPkg(0, it) }.toSet()
         }
-        AlertDialog(
-            onDismissRequest = { editingWhitelistApp = null },
-            title = { Text("允许「${callerApp.label}」跳转的目标") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NoctisSearchBar(
-                        query = wQuery,
-                        onQueryChange = { wQuery = it },
-                        placeholder = "搜索目标应用（已选 ${selectedTargets.size}）"
-                    )
-                    LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(candidates, key = { it.userPkg.packageName }) { target ->
-                            val checked = target.userPkg.packageName in selectedTargets
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedTargets = if (checked) selectedTargets - target.userPkg.packageName else selectedTargets + target.userPkg.packageName
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = {
-                                    selectedTargets = if (checked) selectedTargets - target.userPkg.packageName else selectedTargets + target.userPkg.packageName
-                                })
-                                Column(Modifier.weight(1f)) {
-                                    Text(target.label, style = MaterialTheme.typography.bodyMedium)
-                                    Text(target.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    vm.setLaunchOtherAppRule(callerApp.userPkg, mode, selectedTargets)
-                    editingWhitelistApp = null
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { editingWhitelistApp = null }) { Text("取消") } }
+        NoctisMultiAppPickerSheet(
+            title = "允许「${callerApp.label}」跳转的目标",
+            apps = state.apps,
+            initialSelected = initialSet,
+            onlyUserZero = true,
+            confirmLabel = { n -> "保存白名单 ($n)" },
+            onDismiss = { editingWhitelistApp = null },
+            onConfirm = { picked ->
+                vm.setLaunchOtherAppRule(callerApp.userPkg, mode, picked.map { it.packageName }.toSet())
+                editingWhitelistApp = null
+            }
         )
     }
 }
@@ -1186,6 +1214,8 @@ fun ShortcutCleanerScreen(state: MainUiState, vm: MainViewModel) {
     }
 
     if (showAdd) {
+        var pickedApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
+        var showAppPick by remember { mutableStateOf(false) }
         var pkg by remember { mutableStateOf("") }
         var id by remember { mutableStateOf("*") }
         AlertDialog(
@@ -1193,8 +1223,13 @@ fun ShortcutCleanerScreen(state: MainUiState, vm: MainViewModel) {
             title = { Text("隐藏快捷方式规则") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = pkg, onValueChange = { pkg = it }, label = { Text("应用包名") }, singleLine = true)
-                    OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("Shortcut ID（* 为隐藏全部）") }, singleLine = true)
+                    NoctisSelectedAppField(
+                        label = "目标应用",
+                        selectedApp = pickedApp,
+                        fallbackText = pkg,
+                        onClick = { showAppPick = true }
+                    )
+                    OutlinedTextField(value = id, onValueChange = { id = it }, label = { Text("Shortcut ID（* 为隐藏全部）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
@@ -1208,6 +1243,19 @@ fun ShortcutCleanerScreen(state: MainUiState, vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
         )
+        if (showAppPick) {
+            NoctisSingleAppPickerSheet(
+                title = "选择要隐藏快捷方式的应用",
+                apps = state.apps,
+                onlyUserZero = true,
+                onDismiss = { showAppPick = false },
+                onSelect = { app ->
+                    pickedApp = app
+                    pkg = app.userPkg.packageName
+                    showAppPick = false
+                }
+            )
+        }
     }
 }
 

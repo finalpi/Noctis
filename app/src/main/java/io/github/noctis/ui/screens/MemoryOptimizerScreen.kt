@@ -61,10 +61,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.noctis.model.ArtCompileMode
 import io.github.noctis.model.ParasiticChildEntry
+import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.NoctisMultiAppPickerSheet
 import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -90,6 +92,9 @@ fun MemoryOptimizerScreen(
     var selectedArtMode by remember { mutableStateOf(ArtCompileMode.SPACE_PROFILE) }
     var forceRecompile by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
+    val appLabelByPkg = remember(state.apps) {
+        state.apps.associate { it.userPkg.packageName to it.label }
+    }
 
     LaunchedEffect(state.hasBackend) {
         if (state.hasBackend) {
@@ -387,6 +392,7 @@ fun MemoryOptimizerScreen(
                             snap.parasiticChildren.take(12).forEach { entry ->
                                 ParasiticChildRow(
                                     entry = entry,
+                                    appLabel = appLabelByPkg[entry.packageName] ?: entry.packageName,
                                     enabled = !state.busy,
                                     onClean = { vm.cleanParasiticChildren(entry.processName) }
                                 )
@@ -565,12 +571,17 @@ fun MemoryOptimizerScreen(
     }
 
     if (showAppPicker) {
-        ArtCompileAppPickerDialog(
-            state = state,
-            mode = selectedArtMode,
+        NoctisMultiAppPickerSheet(
+            title = "选择应用（${selectedArtMode.filter}）",
+            apps = state.apps,
+            initialSelected = emptySet(),
+            onlyUserZero = true,
+            allowEmptyConfirm = false,
+            confirmLabel = { n -> "开始优化 ($n)" },
             onDismiss = { showAppPicker = false },
-            onConfirm = { pkgs ->
+            onConfirm = { picked ->
                 showAppPicker = false
+                val pkgs = picked.map { it.packageName }.distinct()
                 if (pkgs.isNotEmpty()) {
                     vm.runArtCompileBatch(pkgs, selectedArtMode, force = forceRecompile)
                 }
@@ -599,11 +610,13 @@ private fun MemBadgePill(text: String, color: Color) {
 @Composable
 private fun ParasiticChildRow(
     entry: ParasiticChildEntry,
+    appLabel: String,
     enabled: Boolean,
     onClean: () -> Unit
 ) {
     val ext = LocalNoctisColors.current
     val cs = MaterialTheme.colorScheme
+    val suffix = entry.processName.substringAfter(':', "")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -612,9 +625,11 @@ private fun ParasiticChildRow(
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        AppIconImage(entry.packageName, appLabel, false, size = 34.dp)
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                entry.processName,
+                if (suffix.isNotBlank()) "$appLabel (:$suffix)" else appLabel,
                 style = MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
@@ -650,117 +665,4 @@ private fun ParasiticChildRow(
             )
         }
     }
-}
-
-@Composable
-private fun ArtCompileAppPickerDialog(
-    state: MainUiState,
-    mode: ArtCompileMode,
-    onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit
-) {
-    val ext = LocalNoctisColors.current
-    val cs = MaterialTheme.colorScheme
-    var query by remember { mutableStateOf("") }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    val userApps = remember(state.apps) {
-        state.apps
-            .filter { !it.isSystem && it.userPkg.userId == 0 }
-            .distinctBy { it.userPkg.packageName }
-            .sortedBy { it.label.lowercase() }
-    }
-    val filtered = remember(userApps, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) userApps else userApps.filter {
-            it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q)
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("选择应用（${mode.filter}）", style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
-                }
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NoctisSearchBar(
-                    query = query,
-                    onQueryChange = { query = it },
-                    placeholder = "搜索第三方应用..."
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "已选 ${selected.size} 个",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ext.frost
-                    )
-                    TextButton(
-                        onClick = {
-                            selected = if (selected.size == filtered.size) emptySet()
-                            else filtered.map { it.userPkg.packageName }.toSet()
-                        }
-                    ) {
-                        Text(if (selected.size == filtered.size && filtered.isNotEmpty()) "取消全选" else "全选当前")
-                    }
-                }
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(filtered, key = { it.userPkg.packageName }) { app ->
-                        val pkg = app.userPkg.packageName
-                        val checked = pkg in selected
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    selected = if (checked) selected - pkg else selected + pkg
-                                }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = {
-                                    selected = if (it) selected + pkg else selected - pkg
-                                }
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(pkg, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(selected.toList()) },
-                enabled = selected.isNotEmpty()
-            ) {
-                Text("开始优化 (${selected.size})")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
 }

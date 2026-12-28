@@ -117,6 +117,7 @@ import io.github.noctis.ui.screens.FreezeScreen
 import io.github.noctis.ui.screens.HomeGridScreen
 import io.github.noctis.ui.screens.ImRelayScreen
 import io.github.noctis.ui.screens.JumpAndShortcutHubScreen
+import io.github.noctis.ui.screens.LanSyncScreen
 import io.github.noctis.ui.screens.LaunchOtherAppScreen
 import io.github.noctis.ui.screens.LightOnNotificationScreen
 import io.github.noctis.ui.screens.LogsScreen
@@ -529,6 +530,7 @@ private fun NoctisRoot(
 
                             // 系统与诊断
                             FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
+                            FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
                             FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
                             FeatureRoute.LOGS -> LogsScreen(state, vm)
                         }

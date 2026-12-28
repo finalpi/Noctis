@@ -54,6 +54,8 @@ import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisSelectedAppField
+import io.github.noctis.ui.NoctisSingleAppPickerSheet
 import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -438,20 +440,29 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
     if (showAddRule) {
         var isAllow by remember { mutableStateOf(true) }
         var pattern by remember { mutableStateOf("") }
+        var pickedApp by remember { mutableStateOf<io.github.noctis.root.ManagedAppInfo?>(null) }
+        var showAppPick by remember { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { showAddRule = false },
             title = { Text("新建自定义启动规则") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     NoctisSegmentedControl(
                         items = listOf("ALLOW 放行", "BLOCK 拦截"),
                         selectedIndex = if (isAllow) 0 else 1,
                         onSelect = { isAllow = it == 0 }
                     )
+                    NoctisSelectedAppField(
+                        label = "快速选择应用",
+                        selectedApp = pickedApp,
+                        fallbackText = "",
+                        placeholder = "点此挑选应用（自动填入包名）",
+                        onClick = { showAppPick = true }
+                    )
                     OutlinedTextField(
                         value = pattern,
                         onValueChange = { pattern = it },
-                        label = { Text("包名或组件（如 com.pkg/.PushService）") },
+                        label = { Text("包名或组件（如 com.pkg/* 或 com.pkg/.PushService）") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -470,6 +481,19 @@ fun StartBlockScreen(state: MainUiState, vm: MainViewModel) {
             },
             dismissButton = { TextButton(onClick = { showAddRule = false }) { Text("取消") } }
         )
+        if (showAppPick) {
+            NoctisSingleAppPickerSheet(
+                title = "选择要配置启动规则的应用",
+                apps = state.apps,
+                onlyUserZero = true,
+                onDismiss = { showAppPick = false },
+                onSelect = { app ->
+                    pickedApp = app
+                    pattern = "${app.userPkg.packageName}/*"
+                    showAppPick = false
+                }
+            )
+        }
     }
 }
 

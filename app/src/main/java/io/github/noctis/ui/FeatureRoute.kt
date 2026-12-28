@@ -51,6 +51,7 @@ enum class FeatureRoute(val title: String) {
 
     // 系统与诊断
     MEMORY_OPTIMIZER("内存深度优化"),
+    LAN_SYNC("局域网配置与 AI 接口"),
     OPTIMIZE_PRESETS("一键优化与配置模板"),
     LOGS("内核日志与诊断")
 }

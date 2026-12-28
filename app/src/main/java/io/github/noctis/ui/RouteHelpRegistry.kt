@@ -157,6 +157,16 @@ object RouteHelpRegistry {
                 "ART 分级编译：高频主力推荐 speed-profile，低频/冻结应用推荐 space-profile 或 verify（省 RAM 与闪存）；全量 speed 编译反而会增加内存占用。"
             )
         )
+        FeatureRoute.LAN_SYNC -> RouteGuide(
+            key = "lan_sync",
+            title = "局域网配置与 AI 接口说明",
+            brief = "在手机本地开启轻量 HTTP API，方便同一 Wi-Fi 下的 AI 工具直接读取本机应用与配置并增量下发。",
+            bullets = listOf(
+                "点击「一键复制给 AI 的连接指令」发给 Claude Code / Codex / OpenClaw 等助手，AI 即可直接拉取手机应用清单与配置。",
+                "支持 PATCH /api/config 局部增量更新（含 add/remove 数组增删，不会误删其他规则），且每次写入前都会自动保存备份。",
+                "如 AI 改动不满意，点击「撤销上次远程修改」或调用 POST /api/rollback 即可秒级恢复；不用时关闭开关即停止后台服务。"
+            )
+        )
         FeatureRoute.APP_PROTECT_HUB, FeatureRoute.PREVENT_UNINSTALL, FeatureRoute.PREVENT_CLEAR_DATA, FeatureRoute.PREVENT_UPDATE -> RouteGuide(
             key = "app_protect",
             title = "防误操作保护说明",

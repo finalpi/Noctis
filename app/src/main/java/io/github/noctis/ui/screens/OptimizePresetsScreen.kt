@@ -82,6 +82,7 @@ import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.NoctisFirstTimeGuide
+import io.github.noctis.ui.NoctisMultiAppPickerSheet
 import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -916,7 +917,7 @@ private fun TemplateApplySheet(
     }
 
     if (showAppPicker) {
-        MultiAppPickerSheet(
+        NoctisMultiAppPickerSheet(
             title = "为「$title」选择应用",
             apps = apps,
             initialSelected = selectedPkgs,
@@ -1099,7 +1100,7 @@ private fun CustomTemplateEditorSheet(
     }
 
     if (showAppPicker) {
-        MultiAppPickerSheet(
+        NoctisMultiAppPickerSheet(
             title = "选择模板适用的应用",
             apps = apps,
             initialSelected = selectedPkgs,
@@ -1109,164 +1110,6 @@ private fun CustomTemplateEditorSheet(
                 showAppPicker = false
             }
         )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MultiAppPickerSheet(
-    title: String,
-    apps: List<ManagedAppInfo>,
-    initialSelected: Set<UserPkg>,
-    onDismiss: () -> Unit,
-    onConfirm: (Set<UserPkg>) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var query by remember { mutableStateOf("") }
-    var filterTab by remember { mutableIntStateOf(0) } // 0 = 第三方, 1 = 已选, 2 = 含系统
-    var selected by remember { mutableStateOf(initialSelected) }
-    // Snapshot initial selection for stable ordering so toggling checkboxes never jumps the list
-    val pinnedInitial = remember { initialSelected }
-
-    val filtered = remember(apps, query, filterTab, selected, pinnedInitial) {
-        val q = query.trim().lowercase()
-        apps.asSequence()
-            .filter { app ->
-                when (filterTab) {
-                    0 -> !app.isSystem || app.userPkg in selected
-                    1 -> app.userPkg in selected
-                    else -> true
-                }
-            }
-            .filter { app ->
-                q.isEmpty() ||
-                    app.label.lowercase().contains(q) ||
-                    app.userPkg.packageName.lowercase().contains(q)
-            }
-            .sortedWith(
-                compareByDescending<ManagedAppInfo> { it.userPkg in pinnedInitial }
-                    .thenBy { it.isSystem }
-                    .thenBy { it.label.lowercase() }
-                    .thenBy { it.userPkg.userId }
-            )
-            .toList()
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (selected.isNotEmpty()) {
-                    TextButton(
-                        onClick = { selected = emptySet() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                    ) {
-                        Text("清空 (${selected.size})", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            }
-
-            NoctisSearchBar(
-                query = query,
-                onQueryChange = { query = it },
-                placeholder = "搜索应用名或包名…"
-            )
-
-            NoctisSegmentedControl(
-                items = listOf("第三方应用", "仅已选 (${selected.size})", "全部含系统"),
-                selectedIndex = filterTab,
-                onSelect = { filterTab = it }
-            )
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 240.dp, max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items(filtered, key = { it.userPkg.toKey() }) { app ->
-                    val checked = app.userPkg in selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                selected = if (checked) selected - app.userPkg else selected + app.userPkg
-                            }
-                            .padding(horizontal = 4.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 38.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = app.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (app.userPkg.userId != 0) {
-                                    NoctisPillBadge("分身 ${app.userPkg.userId}", MaterialTheme.colorScheme.secondary)
-                                }
-                            }
-                            Text(
-                                text = app.userPkg.packageName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Checkbox(
-                            checked = checked,
-                            onCheckedChange = {
-                                selected = if (checked) selected - app.userPkg else selected + app.userPkg
-                            }
-                        )
-                    }
-                }
-            }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                ) { Text("取消") }
-                Button(
-                    onClick = { onConfirm(selected) },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1.3f)
-                ) { Text("确定（已选 ${selected.size} 个）") }
-            }
-
-            Spacer(Modifier.height(10.dp))
-        }
     }
 }
 

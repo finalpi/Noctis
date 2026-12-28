@@ -57,6 +57,8 @@ import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.NoctisMultiAppPickerSheet
+import io.github.noctis.ui.NoctisSingleAppPickerSheet
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
@@ -279,106 +281,32 @@ fun FreezeGroupsAndDepsSheet(
         }
     }
 
-    // Step 1: Pick Main App for Dependency
+    // Step 1: Pick Main App for Dependency (unified picker)
     if (pickingDepMainApp) {
-        var q by remember { mutableStateOf("") }
-        val candidates = remember(state.apps, q) {
-            val lq = q.trim().lowercase()
-            state.apps.filter { !it.isSystem && (lq.isEmpty() || it.label.lowercase().contains(lq) || it.userPkg.packageName.lowercase().contains(lq)) }
-        }
-        AlertDialog(
-            onDismissRequest = { pickingDepMainApp = false },
-            title = { Text("选择主应用（如 YouTube Morphe / ReVanced）") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "搜索主应用")
-                    LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(candidates, key = { "dm_${it.userPkg.toKey()}" }) { app ->
-                            NoctisCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 12.dp,
-                                onClick = {
-                                    pickingDepMainApp = false
-                                    editingDepMainApp = app
-                                }
-                            ) {
-                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 34.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { pickingDepMainApp = false }) { Text("取消") } }
+        NoctisSingleAppPickerSheet(
+            title = "选择主应用（如 YouTube Morphe / ReVanced）",
+            apps = state.apps,
+            onDismiss = { pickingDepMainApp = false },
+            onSelect = { app ->
+                pickingDepMainApp = false
+                editingDepMainApp = app
+            }
         )
     }
 
-    // Step 2: Pick Dependency Apps for Selected Main App
+    // Step 2: Pick Dependency Apps for Selected Main App (unified picker)
     editingDepMainApp?.let { mainApp ->
-        var selectedDeps by remember(mainApp) { mutableStateOf(cfg.freezeDependencies[mainApp.userPkg].orEmpty()) }
-        var q by remember { mutableStateOf("") }
-        var includeSys by remember { mutableStateOf(false) }
-        val candidates = remember(state.apps, q, includeSys, selectedDeps) {
-            val lq = q.trim().lowercase()
-            state.apps
-                .filter { it.userPkg != mainApp.userPkg }
-                .filter { includeSys || !it.isSystem || it.userPkg in selectedDeps }
-                .filter { lq.isEmpty() || it.label.lowercase().contains(lq) || it.userPkg.packageName.lowercase().contains(lq) }
-                .sortedWith(compareByDescending<ManagedAppInfo> { it.userPkg in selectedDeps }.thenBy { it.label.lowercase() })
-        }
-        AlertDialog(
-            onDismissRequest = { editingDepMainApp = null },
-            title = { Text("为「${mainApp.label}」选择依赖应用") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "搜索依赖（如 MicroG RE / GmsCore）")
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("已选 ${selectedDeps.size} 个依赖", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("含系统应用", style = MaterialTheme.typography.labelSmall)
-                            Spacer(Modifier.width(4.dp))
-                            Switch(checked = includeSys, onCheckedChange = { includeSys = it })
-                        }
-                    }
-                    LazyColumn(Modifier.heightIn(max = 300.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(candidates, key = { "dp_${it.userPkg.toKey()}" }) { app ->
-                            val checked = app.userPkg in selectedDeps
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedDeps = if (checked) selectedDeps - app.userPkg else selectedDeps + app.userPkg
-                                    }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = {
-                                    selectedDeps = if (checked) selectedDeps - app.userPkg else selectedDeps + app.userPkg
-                                })
-                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 30.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    vm.setAppDependencies(mainApp.userPkg, selectedDeps)
-                    editingDepMainApp = null
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { editingDepMainApp = null }) { Text("取消") } }
+        NoctisMultiAppPickerSheet(
+            title = "为「${mainApp.label}」选择依赖应用",
+            apps = state.apps,
+            initialSelected = cfg.freezeDependencies[mainApp.userPkg].orEmpty(),
+            exclude = setOf(mainApp.userPkg),
+            confirmLabel = { n -> "保存依赖 ($n)" },
+            onDismiss = { editingDepMainApp = null },
+            onConfirm = { selectedDeps ->
+                vm.setAppDependencies(mainApp.userPkg, selectedDeps)
+                editingDepMainApp = null
+            }
         )
     }
 
@@ -391,14 +319,7 @@ fun FreezeGroupsAndDepsSheet(
         var groupName by remember(initGroup.id) { mutableStateOf(initGroup.name) }
         var selectedPkgs by remember(initGroup.id) { mutableStateOf(initGroup.packages) }
         var autoWake by remember(initGroup.id) { mutableStateOf(initGroup.autoUnfreezeTogether) }
-        var q by remember { mutableStateOf("") }
-        val candidates = remember(state.apps, q, selectedPkgs) {
-            val lq = q.trim().lowercase()
-            state.apps
-                .filter { !it.isSystem || it.userPkg in selectedPkgs }
-                .filter { lq.isEmpty() || it.label.lowercase().contains(lq) || it.userPkg.packageName.lowercase().contains(lq) }
-                .sortedWith(compareByDescending<ManagedAppInfo> { it.userPkg in selectedPkgs }.thenBy { it.label.lowercase() })
-        }
+        var showGroupMembersPicker by remember(initGroup.id) { mutableStateOf(false) }
 
         AlertDialog(
             onDismissRequest = {
@@ -407,7 +328,7 @@ fun FreezeGroupsAndDepsSheet(
             },
             title = { Text(if (creatingNewGroup) "新建冻结分组" else "编辑冻结分组") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = groupName,
                         onValueChange = { groupName = it },
@@ -424,27 +345,29 @@ fun FreezeGroupsAndDepsSheet(
                         Switch(checked = autoWake, onCheckedChange = { autoWake = it })
                     }
                     NoctisDivider()
-                    NoctisSearchBar(query = q, onQueryChange = { q = it }, placeholder = "选择成员（已选 ${selectedPkgs.size}）")
-                    LazyColumn(Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(candidates, key = { "gp_${it.userPkg.toKey()}" }) { app ->
-                            val checked = app.userPkg in selectedPkgs
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        selectedPkgs = if (checked) selectedPkgs - app.userPkg else selectedPkgs + app.userPkg
+                    FilledTonalButton(
+                        onClick = { showGroupMembersPicker = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("选择分组成员应用（已选 ${selectedPkgs.size} 个）")
+                    }
+                    if (selectedPkgs.isNotEmpty()) {
+                        val previewApps = remember(state.apps, selectedPkgs) {
+                            selectedPkgs.mapNotNull { key -> state.apps.firstOrNull { it.userPkg == key } }
+                        }
+                        LazyColumn(Modifier.heightIn(max = 180.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(previewApps, key = { "gp_pv_${it.userPkg.toKey()}" }) { app ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 30.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Checkbox(checked = checked, onCheckedChange = {
-                                    selectedPkgs = if (checked) selectedPkgs - app.userPkg else selectedPkgs + app.userPkg
-                                })
-                                AppIconImage(app.userPkg.packageName, app.label, app.isFrozen, size = 30.dp)
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(app.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(app.userPkg.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }
@@ -474,5 +397,19 @@ fun FreezeGroupsAndDepsSheet(
                 }) { Text("取消") }
             }
         )
+
+        if (showGroupMembersPicker) {
+            NoctisMultiAppPickerSheet(
+                title = "选择冻结分组成员",
+                apps = state.apps,
+                initialSelected = selectedPkgs,
+                confirmLabel = { n -> "确定成员 ($n)" },
+                onDismiss = { showGroupMembersPicker = false },
+                onConfirm = { picked ->
+                    selectedPkgs = picked
+                    showGroupMembersPicker = false
+                }
+            )
+        }
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
@@ -50,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -101,6 +103,7 @@ fun ToolboxScreen(
     val ext = LocalNoctisColors.current
     val cfg = state.config
     val runtimeStatus = state.runtimeStatus
+    val lanState by io.github.noctis.service.LanConfigServer.state.collectAsState()
     var query by remember { mutableStateOf("") }
 
     val sensorCount = cfg.sensorOffPkgSet().size
@@ -124,6 +127,16 @@ fun ToolboxScreen(
                     keywords = "内存 优化 瘦身 trim zram 压缩 子进程 小程序 预编译 dexopt art speed-profile space-profile memory",
                     icon = Icons.Outlined.Memory
                 ) { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
+                ToolTile(
+                    title = "局域网配置服务",
+                    subtitle = if (lanState.running) {
+                        "运行中 · ${lanState.urls.firstOrNull() ?: "端口 ${lanState.port}"}"
+                    } else {
+                        "让电脑 / AI 通过局域网读写配置"
+                    },
+                    keywords = "局域网 lan wifi http api ai 远程 配置 同步 助手 claude codex openclaw",
+                    icon = Icons.Outlined.Lan
+                ) { onNavigate(FeatureRoute.LAN_SYNC) },
                 ToolTile(
                     title = "一键优化模板",
                     subtitle = "预设方案与 AI 配置导入",

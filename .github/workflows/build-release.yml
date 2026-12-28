@@ -133,12 +133,14 @@ jobs:
           开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102）。
 
           ### 本版亮点
-          - **新增「内存深度优化」实验室（工具箱 → 后台与优化 → 内存深度优化）**：
-            - **实时物理内存与 ZRAM 仪表盘**：展示当前物理 RAM、ZRAM 压缩页、内核 \`CachedAppOptimizer\` 就绪状态与闲置寄生子进程汇总；
-            - **温和内存瘦身（不杀后台、不重载）**：通过 \`system_server\` 向非前台用户进程发送 \`TRIM_MEMORY_COMPLETE\` 释放图片/WebView 缓存，并触发原生 \`CachedAppOptimizer\`（\`MADV_PAGEOUT\`）将冷页压入 ZRAM；支持「锁屏自动温和瘦身」；
-            - **寄生子进程精准清理（保留主进程）**：自动识别并一键/单条回收 \`:appbrand\`（小程序）、\`:tools\`/\`:webview\`（渲染）、\`:push\`/\`:channel\`（推送守护）等闲置子进程，绝不关闭主界面；支持「锁屏自动清理闲置子进程」；
-            - **ART 分级预编译（DexOpt）**：基于 Android 14–17 \`ArtManagerLocal\` 与 Android 12–13 \`performDexOptMode\`（附 Root 回退），支持对冻结名单一键 \`space-profile\` 省内存优化、自选应用批量编译（\`speed-profile\` / \`space-profile\` / \`verify\` / \`speed\`，附进度条与随时停止）以及一键调度系统 \`bg-dexopt\`。
-          - 包含 \`v0.1.16\` 的应用内静默更新与流体极光首页动效体系。
+          - **全局统一应用选择器（图标 + 名称 + 包名 + 搜索 + 稳定排序）**：
+            - 新增统一底部弹出选择器 \`NoctisSingleAppPickerSheet\` / \`NoctisMultiAppPickerSheet\` 与 \`NoctisSelectedAppField\`，统一替换了 ART 编译、打开其他应用白名单、移花接木、情景模式、唤醒锁拦截、净化快捷方式、启动规则、冻结分组依赖与优化模板等全部选应用入口；
+            - 所有选择界面均展示**真实应用图标、应用名称、包名、分身/冻结角标**，支持「第三方 / 仅已选 / 全部含系统」筛选与全选反选；同时寄生子进程列表也升级为显示应用图标与中文应用名。
+          - **新增「局域网配置服务（AI 接口）」（工具箱 → 后台与优化 → 局域网配置服务）**：
+            - 在手机本地运行零依赖轻量 HTTP/1.1 API 服务（带前台常驻通知与一键停止按钮），支持同一 Wi-Fi 下的电脑、浏览器或 AI 助手（Claude Code / Codex / OpenClaw 等）直接读取并处理配置；
+            - 提供完整 REST 接口：\`GET /api/info\`（自描述文档）、\`GET /api/apps?thirdParty=1\`（带名称/包名/冻结与运行状态）、\`GET /api/config\`、\`PATCH /api/config\`（局部合并 + \`add\`/\`remove\` 增量增删 + 模板导入）、\`PUT /api/config\`、\`GET /api/status\` 与 \`POST /api/rollback\`；
+            - 内置 Token 认证、只读模式开关、**写入前自动备份 + 一键撤销上次远程修改**、实时访问审计日志，以及「一键复制给 AI 的连接指令」。
+          - 包含 \`v0.1.17\` 的内存深度优化（温和 \`trimMemory\` + ZRAM 压缩、寄生子进程清理、ART 分级编译）。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
