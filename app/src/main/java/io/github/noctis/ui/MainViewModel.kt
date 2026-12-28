@@ -2,6 +2,7 @@ package io.github.noctis.ui
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.noctis.config.BehaviorTelemetryRepository
@@ -18,6 +19,7 @@ import io.github.noctis.model.BuiltinProfileTemplates
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
+import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.MemoryGentleTrimResult
 import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
@@ -97,6 +99,12 @@ data class UpdateInstallProgress(
 
     val fraction: Float?
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+}
+
+enum class FreezeModeSwitchAction {
+    UNFREEZE_AND_SWITCH,
+    MIGRATE_TO_NEW_MODE,
+    SWITCH_ONLY
 }
 
 data class ArtCompileProgress(
@@ -1635,6 +1643,198 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (count > 0) "已解冻 $count 个冻结应用" else "当前无处于冻结状态的应用"
             }
         )
+    }
+
+    /**
+     * Switches FreezeMethod (SUSPEND <-> DISABLE) with optional restore/migration of currently frozen apps.
+     */
+    fun switchFreezeMethod(newMethod: FreezeMethod, action: FreezeModeSwitchAction) {
+        val st = _uiState.value
+        val oldMethod = st.config.freezeMethod
+        val modeLabel = if (newMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
+        if (action == FreezeModeSwitchAction.SWITCH_ONLY || !st.hasBackend) {
+            updateConfig { it.copy(freezeMethod = newMethod) }
+            _uiState.update { it.copy(message = "已切换冻结方式为：$modeLabel") }
+            return
+        }
+
+        val ctx = getApplication<Application>()
+        val cfg = st.config
+        val managed = cfg.effectiveEnableOnLaunchPkgs()
+        val frozenTargets = st.apps
+            .filter { app ->
+                val matchesOld = if (oldMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
+                app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
+            }
+            .map { it.userPkg }
+            .distinct()
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    busy = true,
+                    message = if (action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE) {
+                        "正在将 ${frozenTargets.size} 个已冻结应用迁移到$modeLabel..."
+                    } else {
+                        "正在恢复 ${frozenTargets.size} 个已冻结应用并切换模式..."
+                    }
+                )
+            }
+            val (unfrozenCount, migratedCount) = withContext(Dispatchers.IO) {
+                val unfrozen = if (frozenTargets.isNotEmpty()) {
+                    if (st.lspEngineActive) {
+                        SystemRpcClient.unfreezeAll(ctx, frozenTargets) ?: 0
+                    } else {
+                        RootAppController.unfreezeAll(frozenTargets)
+                    }
+                } else 0
+
+                val nextCfg = _uiState.value.config.copy(
+                    freezeMethod = newMethod,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                repo.save(nextCfg, mirrorToSystemViaRoot = st.rootAvailable)
+                _uiState.update { it.copy(config = nextCfg) }
+
+                var migrated = 0
+                if (action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE && frozenTargets.isNotEmpty()) {
+                    for (t in frozenTargets) {
+                        val ok = if (st.lspEngineActive) {
+                            SystemRpcClient.freezePackage(ctx, t, newMethod) == true
+                        } else {
+                            RootAppController.freezePackage(t, newMethod).isSuccess
+                        }
+                        if (ok) migrated++
+                    }
+                }
+                unfrozen to migrated
+            }
+            refreshAppsQuietly()
+            val msg = when (action) {
+                FreezeModeSwitchAction.UNFREEZE_AND_SWITCH ->
+                    "已恢复 $unfrozenCount 个应用，冻结方式已切换为$modeLabel"
+                FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE ->
+                    "已切换为$modeLabel，并迁移 $migratedCount/${frozenTargets.size} 个已冻结应用"
+                FreezeModeSwitchAction.SWITCH_ONLY ->
+                    "已切换冻结方式为：$modeLabel"
+            }
+            _uiState.update { it.copy(busy = false, message = msg) }
+        }
+    }
+
+    /**
+     * One-tap pre-uninstall safety restore:
+     * Unfreezes frozen apps, resets sensor/protection/virtual-gallery/applock hooks,
+     * optionally removes proxy launcher APKs and NoctisShare temporary mirrors, and
+     * optionally opens Android's system uninstall dialog for Noctis.
+     */
+    fun restoreAllBeforeUninstall(
+        includeAllFrozenUserApps: Boolean,
+        uninstallProxies: Boolean,
+        clearVirtualGalleryShares: Boolean,
+        launchSystemUninstallAfter: Boolean
+    ) {
+        val ctx = getApplication<Application>()
+        val st = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在执行卸载前安全恢复...") }
+            val summary = withContext(Dispatchers.IO) {
+                // 1. Stop LAN server if running
+                LanConfigForegroundService.stopService(ctx)
+
+                // 2. Collect all apps to restore (managed + optional all frozen third-party apps)
+                val cfg = _uiState.value.config
+                val targets = linkedSetOf<UserPkg>().apply {
+                    addAll(cfg.effectiveEnableOnLaunchPkgs())
+                    if (includeAllFrozenUserApps) {
+                        st.apps.filter { !it.isSystem && it.isFrozen }.forEach { add(it.userPkg) }
+                    }
+                }
+                val unfrozenCount = if (targets.isNotEmpty() && st.hasBackend) {
+                    if (st.lspEngineActive) {
+                        SystemRpcClient.unfreezeAll(ctx, targets) ?: 0
+                    } else {
+                        RootAppController.unfreezeAll(targets)
+                    }
+                } else 0
+
+                // 3. Reset sensor UID restrictions on Root fallback too
+                if (!st.lspEngineActive && st.rootAvailable) {
+                    cfg.sensorOffPkgSet().forEach { t ->
+                        runCatching { RootAdvancedController.setSensorUidState(t, idle = false) }
+                    }
+                }
+
+                // 4. Clean temporary virtual gallery mirrors (never touches original photos)
+                if (clearVirtualGalleryShares) {
+                    runCatching { VirtualGalleryMediaHelper.purgeAllOwnedMirrorsInVirtualAlbum(ctx) }
+                }
+
+                // 5. Disable active intercept/lock/protection hooks & sync immediately to system_server
+                val safeCfg = cfg.copy(
+                    smartFreezeScreenOffEnabled = false,
+                    smartFreezeOnTaskRemovedEnabled = false,
+                    bgRestrictScreenOffEnabled = false,
+                    cleanOnTaskRemovedEnabled = false,
+                    startBlockerEnabled = false,
+                    smartStandbyEnabled = false,
+                    appLockEnabled = false,
+                    taskBlurEnabled = false,
+                    opsReminderEnabled = false,
+                    sensorOffEnabled = false,
+                    globalSensorOff = false,
+                    sensorOffModes = emptyMap(),
+                    preventUninstallPkgs = emptySet(),
+                    preventClearDataPkgs = emptySet(),
+                    preventUpdatePkgs = emptySet(),
+                    privacyCheatEnabled = false,
+                    trampolineEnabled = false,
+                    profileEnabled = false,
+                    wakelockBlockerEnabled = false,
+                    alarmBlockerEnabled = false,
+                    launchOtherAppEnabled = false,
+                    shortcutCleanerEnabled = false,
+                    virtualGalleryEnabled = false,
+                    virtualGalleryTempItems = if (clearVirtualGalleryShares) emptyList() else cfg.virtualGalleryTempItems,
+                    imRelayEnabled = false,
+                    memAutoTrimOnScreenOff = false,
+                    memAutoCleanChildOnScreenOff = false,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+                repo.save(safeCfg, mirrorToSystemViaRoot = st.rootAvailable)
+                _uiState.update { it.copy(config = safeCfg) }
+
+                // 6. Optional uninstall of Noctis-created proxy launcher apps
+                var removedProxies = 0
+                if (uninstallProxies && st.installedProxyApps.isNotEmpty() && st.hasBackend) {
+                    for (proxy in st.installedProxyApps) {
+                        val ok = if (st.lspEngineActive) {
+                            SystemRpcClient.uninstallProxyApk(ctx, proxy.proxyPackageName) == true
+                        } else {
+                            RootShell.exec("pm uninstall ${RootShell.quoteArg(proxy.proxyPackageName)}", timeoutSeconds = 12).isSuccess
+                        }
+                        if (ok) removedProxies++
+                    }
+                }
+
+                buildString {
+                    append("安全恢复完成：已恢复 $unfrozenCount 个应用、重置保护与传感器")
+                    if (removedProxies > 0) append("、卸载 $removedProxies 个代理图标")
+                    if (clearVirtualGalleryShares) append("、已清临时相册映射")
+                }
+            }
+            refreshAppsQuietly()
+            _uiState.update { it.copy(busy = false, message = summary) }
+
+            if (launchSystemUninstallAfter) {
+                runCatching {
+                    val uninstallIntent = Intent(Intent.ACTION_DELETE, Uri.parse("package:${ctx.packageName}")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    ctx.startActivity(uninstallIntent)
+                }
+            }
+        }
     }
 
     fun forceStopAllRestricted() {

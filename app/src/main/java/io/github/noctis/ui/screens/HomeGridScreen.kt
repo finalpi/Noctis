@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
@@ -134,6 +135,7 @@ fun HomeGridScreen(
     val xposedOk = state.xposedState.connected && state.xposedState.hasSystemScope
 
     var showIconPackDialog by remember { mutableStateOf(false) }
+    var showPreUninstallDialog by remember { mutableStateOf(false) }
     var installedIconPacks by remember { mutableStateOf<List<InstalledIconPack>>(emptyList()) }
     val selectedIconPackPkg by IconPackManager.selectedPack.collectAsState()
     var isPullRefreshing by remember { mutableStateOf(false) }
@@ -656,6 +658,17 @@ fun HomeGridScreen(
                             vm.checkForUpdates(silent = false)
                         }
                     )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisActionRow(
+                        title = "卸载前一键恢复",
+                        subtitle = "解冻全部应用、还原传感器与保护，避免卸载后残留冻结",
+                        icon = Icons.Outlined.Restore,
+                        iconTint = ext.rose,
+                        onClick = {
+                            onSetShowSettingsSheet(false)
+                            showPreUninstallDialog = true
+                        }
+                    )
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -751,6 +764,14 @@ fun HomeGridScreen(
             confirmButton = {
                 TextButton(onClick = { showIconPackDialog = false }) { Text("关闭") }
             }
+        )
+    }
+
+    if (showPreUninstallDialog) {
+        PreUninstallRestoreDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showPreUninstallDialog = false }
         )
     }
 

@@ -42,6 +42,7 @@ import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PhonelinkLock
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SensorsOff
 import androidx.compose.material.icons.outlined.Shield
@@ -106,6 +107,7 @@ fun ToolboxScreen(
     val runtimeStatus = state.runtimeStatus
     val lanState by io.github.noctis.service.LanConfigServer.state.collectAsState()
     var query by remember { mutableStateOf("") }
+    var showPreUninstallDialog by remember { mutableStateOf(false) }
 
     val sensorCount = cfg.sensorOffPkgSet().size
     val bgRuleTotal = cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.taskRemovalCleanPkgs.size + cfg.residentPkgs.size
@@ -281,7 +283,13 @@ fun ToolboxScreen(
                     subtitle = "扫描迁移旧版配置",
                     keywords = "迁移 xml 恢复 legacy",
                     icon = Icons.Outlined.Download
-                ) { vm.scanLegacyConfig() }
+                ) { vm.scanLegacyConfig() },
+                ToolTile(
+                    title = "卸载前一键恢复",
+                    subtitle = "解冻全部应用并还原限制",
+                    keywords = "卸载 恢复 解冻 重置 退出 安全 uninstall restore reset",
+                    icon = Icons.Outlined.Restore
+                ) { showPreUninstallDialog = true }
             )
         )
     )
@@ -353,6 +361,14 @@ fun ToolboxScreen(
         }
 
         item { Spacer(Modifier.height(6.dp)) }
+    }
+
+    if (showPreUninstallDialog) {
+        PreUninstallRestoreDialog(
+            state = state,
+            vm = vm,
+            onDismiss = { showPreUninstallDialog = false }
+        )
     }
 }
 

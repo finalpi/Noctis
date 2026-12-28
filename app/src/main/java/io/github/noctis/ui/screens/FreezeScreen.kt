@@ -64,6 +64,7 @@ import io.github.noctis.proxy.ProxyApkBuilder
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FreezeDrawerActivity
+import io.github.noctis.ui.FreezeModeSwitchAction
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -108,6 +109,7 @@ fun FreezeScreen(
     var isPullRefreshing by remember { mutableStateOf(false) }
 
     var showStrategySheet by remember { mutableStateOf(false) }
+    var pendingModeSwitch by remember { mutableStateOf<FreezeMethod?>(null) }
     var showProxyManagerSheet by remember { mutableStateOf(false) }
     var showGroupsDepsSheet by remember { mutableStateOf(false) }
     var depInitApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
@@ -423,7 +425,18 @@ fun FreezeScreen(
                         items = listOf("挂起（暗色图标·推荐）", "停用（隐藏图标）"),
                         selectedIndex = if (cfg.freezeMethod == FreezeMethod.SUSPEND) 0 else 1,
                         onSelect = { idx ->
-                            vm.updateConfig { it.copy(freezeMethod = if (idx == 0) FreezeMethod.SUSPEND else FreezeMethod.DISABLE) }
+                            val targetMethod = if (idx == 0) FreezeMethod.SUSPEND else FreezeMethod.DISABLE
+                            if (targetMethod == cfg.freezeMethod) return@NoctisSegmentedControl
+                            val managed = cfg.effectiveEnableOnLaunchPkgs()
+                            val hasFrozen = state.apps.any { app ->
+                                val matchesOld = if (cfg.freezeMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
+                                app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
+                            }
+                            if (hasFrozen) {
+                                pendingModeSwitch = targetMethod
+                            } else {
+                                vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.SWITCH_ONLY)
+                            }
                         }
                     )
                 }
@@ -874,6 +887,65 @@ fun FreezeScreen(
             onDismiss = {
                 showGroupsDepsSheet = false
                 depInitApp = null
+            }
+        )
+    }
+
+    pendingModeSwitch?.let { targetMethod ->
+        val managed = cfg.effectiveEnableOnLaunchPkgs()
+        val frozenCount = state.apps.count { app ->
+            val matchesOld = if (cfg.freezeMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
+            app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
+        }
+        val oldName = if (cfg.freezeMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
+        val newName = if (targetMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingModeSwitch = null },
+            title = { Text("切换冻结方式", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "当前有 $frozenCount 个应用处于「$oldName」冻结状态。切换到「$newName」前，希望如何处理这些应用？",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            pendingModeSwitch = null
+                            showStrategySheet = false
+                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.UNFREEZE_AND_SWITCH)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("全部恢复（解冻）并切换（推荐）")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            pendingModeSwitch = null
+                            showStrategySheet = false
+                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("恢复并按新模式重新冻结")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            pendingModeSwitch = null
+                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.SWITCH_ONLY)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("仅切换模式（保留当前已冻结状态）")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingModeSwitch = null }) { Text("取消") }
             }
         )
     }
