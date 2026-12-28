@@ -514,7 +514,7 @@ class SystemServerEngine(
         if (cfg.imRelayEnabled && current in cfg.imRelayPkgs) {
             dispatchClearDelegatedPush(current)
         }
-        // 5. Pure-LSP Anti-Shake Sensor Off: mute accelerometer/gyroscope via native sensorservice
+        // 5. Anti-Shake Sensor Off: mute accelerometer/gyroscope via native sensorservice
         if (!PolicyEngine.isProtectedCorePackage(current.packageName)) {
             val mode = cfg.sensorOffModes[current] ?: SensorOffMode.DEFAULT
             if (cfg.globalSensorOff || (cfg.sensorOffEnabled && mode == SensorOffMode.ALWAYS)) {

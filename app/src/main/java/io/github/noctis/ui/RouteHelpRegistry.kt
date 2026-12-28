@@ -66,7 +66,7 @@ object RouteHelpRegistry {
         FeatureRoute.HOME -> RouteGuide(
             key = "home",
             title = "Noctis 概览说明",
-            brief = "纯 LSP 零 Root 系统管控，一键加速只强停「后台治理」名单中的活跃进程。",
+            brief = "系统级后台与冻结管控，一键加速只强停「后台治理」名单中的活跃进程。",
             bullets = listOf(
                 "点击顶部内核状态条可进入「内核日志与诊断」查看全部 Hook 状态。",
                 "「一键加速」只强停「后台综合治理 → 息屏强停」名单内正在运行的应用，并自动保护输入法、无障碍、前台、播音与常驻白名单。",
@@ -109,7 +109,7 @@ object RouteHelpRegistry {
             brief = "隔离第三方应用的相册读取，仅展示默认目录（如截图）与临时放行的照片。",
             bullets = listOf(
                 "需在 LSPosed 中额外勾选「媒体存储 (MediaProvider)」并重启一次即可生效。",
-                "「临时放行照片」会自动映射到独立相册 Pictures/NoctisShare（有 Root 用硬链接 ln 零占用，纯 LSP 零 Root 自动临时镜像），撤销或到期自动清理映射，绝不动原图。",
+                "「临时放行照片」会自动映射到独立相册 Pictures/NoctisShare（自动选择硬链接或临时镜像映射），撤销或到期自动清理映射，绝不动原图。",
                 "「同步截图到 NoctisShare」可一键把最近截图同步进合集相册，方便在系统照片选择器或微信里直接选。",
                 "推荐搭配：在 Android 14–17 系统权限中将微信/TG 设为「仅允许访问选定的照片」，系统原生隔离更彻底，Noctis 会自动动态放行截图与 NoctisShare。"
             )
@@ -121,7 +121,7 @@ object RouteHelpRegistry {
             bullets = listOf(
                 "Noctis 调用 Android 原生多用户/分身空间（CLONE Profile），非虚拟容器改包。",
                 "微信、QQ 等强风控应用内置厂商分身白名单，底层直接校验内核 UID、/data/user 路径与 ROM 属性。",
-                "在非厂商自带分身空间（如自建 User 10/11）中登录微信，会拉高环境风控权重，后续叠加协议或插件时更容易进小黑屋/封号；无法通过伪装小米等机型安全绕过。",
+                "在非厂商自带分身空间（如自建 User 10/11）中登录微信，会拉高环境风控权重，后续叠加协议或插件时更容易进小黑屋/封号；无法通过伪装设备属性安全绕过。",
                 "建议：如手机自带系统分身（通常为 User 999），优先用系统自带分身；自建空间仅用于普通应用、浏览器、Telegram 或测试账号。"
             ),
             isWarning = true
@@ -160,7 +160,7 @@ object RouteHelpRegistry {
         FeatureRoute.PRIVACY_SHIELD_HUB, FeatureRoute.PRIVACY_CHEAT, FeatureRoute.TASK_BLUR, FeatureRoute.OPS_REMINDER -> RouteGuide(
             key = "privacy_shield",
             title = "隐匿与卡片防窥说明",
-            brief = "纯 LSP 系统层实现：Android ID 伪装、隐藏已装应用列表、多任务遮罩防窥与敏感调用监控。",
+            brief = "系统层实现：Android ID 伪装、隐藏已装应用列表、多任务遮罩防窥与敏感调用监控。",
             bullets = listOf(
                 "隐匿伪装：按应用独立伪装 Android ID，或拦截 getInstalledPackages / getInstalledApplications 隐藏其他第三方应用。",
                 "卡片模糊：在最近任务截屏阶段遮罩勾选应用内容，防偷窥。",
@@ -187,7 +187,7 @@ object RouteHelpRegistry {
         FeatureRoute.SENSOR_OFF -> RouteGuide(
             key = "sensor_off",
             title = "关闭传感器（防摇一摇）说明",
-            brief = "纯 LSP 零 Root 通过 sensorservice 静音指定应用传感器，有效屏蔽摇一摇开屏广告。",
+            brief = "通过 sensorservice 静音指定应用传感器，有效屏蔽摇一摇开屏广告。",
             bullets = listOf(
                 "「启动时关闭」：仅在应用启动后前 5.5 秒屏蔽加速度计/陀螺仪，不影响进入后的横竖屏与扫码。",
                 "「始终关闭」：全程禁用该应用的传感器读取。"

@@ -202,10 +202,10 @@ fun HomeGridScreen(
     val okHooks = runtimeStatus?.hooks?.values?.count { it.startsWith("OK") } ?: 0
     val totalHooks = runtimeStatus?.hooks?.size ?: 0
     val (statusTitle, statusColor, statusLive) = when {
-        state.lspEngineActive -> Triple("纯 LSP 零 Root · $okHooks/$totalHooks Hook", ext.emerald, true)
+        state.lspEngineActive -> Triple("系统引擎运行中 · $okHooks/$totalHooks Hook", ext.emerald, true)
         runtimeActive -> Triple("system_server 已激活 · $okHooks/$totalHooks Hook", ext.emerald, true)
         xposedOk -> Triple("LSPosed 已连接 · 重启后接管", ext.amber, false)
-        state.rootAvailable -> Triple("Root 回退模式运行中", ext.frost, false)
+        state.rootAvailable -> Triple("Root 模式运行中", ext.frost, false)
         else -> Triple("待激活 · 请在 LSPosed 启用 Noctis", MaterialTheme.colorScheme.onSurfaceVariant, false)
     }
 

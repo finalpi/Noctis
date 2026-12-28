@@ -100,7 +100,7 @@ fun LogsScreen(
                     ) {
                         Text("system_server 诊断摘要", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         NoctisPillBadge(
-                            text = if (state.lspEngineActive) "纯 LSP · IPC 直连" else if (state.rootAvailable) "Root 回退" else "待激活",
+                            text = if (state.lspEngineActive) "IPC 直连" else if (state.rootAvailable) "Root 模式" else "待激活",
                             tint = if (state.lspEngineActive) ext.emerald else if (state.rootAvailable) ext.frost else ext.amber
                         )
                     }
@@ -113,7 +113,7 @@ fun LogsScreen(
                                 appendLine("• 模块作用域：${if (xs.scope.isNotEmpty()) xs.scope.joinToString(", ") else "空"}")
                                 appendLine("• system_server 注入状态：${if (xs.runningSystemServer) "已加载到 system_server" else "未检测到 system_server 进程"}")
                                 appendLine("• IPC Ping 结果：${state.ipcPing.lastError.ifBlank { "无响应" }}")
-                                append("• Root 回退：${if (state.rootAvailable) "可用" else "未授权"}")
+                                append("• Root 权限：${if (state.rootAvailable) "可用" else "未授权"}")
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -122,7 +122,7 @@ fun LogsScreen(
                         val pidNote = if (state.ipcPing.systemServerPid > 0) " · PID ${state.ipcPing.systemServerPid}" else ""
                         Text(
                             text = "框架：${status.frameworkName} ${status.frameworkVersion} (API ${status.apiVersion}) · SDK ${status.sdkInt}$pidNote\n" +
-                                "模式：${if (state.lspEngineActive) "纯 LSP Binder IPC" else "文件读取"} · 配置源：${status.configSource}\n" +
+                                "模式：${if (state.lspEngineActive) "system_server Binder IPC" else "文件读取"} · 配置源：${status.configSource}\n" +
                                 "启动于 ${timeFmt.format(Date(status.bootTimeMs))}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

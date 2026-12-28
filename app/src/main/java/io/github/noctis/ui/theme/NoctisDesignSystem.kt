@@ -684,7 +684,7 @@ fun NoctisSegmentedControl(
 }
 
 /**
- * Live breathing indicator dot for Pure-LSP active kernel status.
+ * Live breathing indicator dot for active kernel status.
  */
 @Composable
 fun BreathingStatusDot(
@@ -941,7 +941,7 @@ fun NoctisSectionHeader(
 }
 
 /**
- * Dimensional aurora glass hero container inspired by iOS 18 / Nothing OS / Linear:
+ * Dimensional aurora glass hero container:
  * renders two slowly drifting, GPU-accelerated radial ambient glows with a top-edge specular rim border.
  */
 @Composable

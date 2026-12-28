@@ -179,7 +179,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val ctx = getApplication<Application>()
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    // Pure-LSP first: if system_server IPC is active, never spawn su (zero Root!).
+                    // Prefer system_server IPC when active; otherwise check optional Root fallback.
                     val ping = SystemRpcClient.ping(ctx)
                     val lsp = ping.active
                     val root = if (lsp) false else RootShell.isRootAvailable()
@@ -265,7 +265,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cachedApps: List<RunningAppGroup>
     )
 
-    // --- Process Management (Pure-LSP Binder IPC first, Root fallback) ---
+    // --- Process Management (system_server Binder IPC first, Root fallback) ---
     fun refreshHomeOverviewOnly() {
         val st = _uiState.value
         if (!st.hasBackend) return
@@ -497,7 +497,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lspEngineActive = ping.active,
                     ipcPing = ping,
                     runtimeStatus = status,
-                    message = if (ping.active) "纯 LSP 内核状态已通过系统 IPC 刷新" else "内核状态已刷新"
+                    message = if (ping.active) "内核状态已通过系统 IPC 刷新" else "内核状态已刷新"
                 )
             }
         }
@@ -1885,7 +1885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
 
-                // Tier 1: Pure-LSP zero-Root silent self-update via system_server FD IPC
+                // Tier 1: system_server Binder FD silent self-update
                 var lspAttemptedButUnsupported = false
                 if (_uiState.value.lspEngineActive || SystemRpcClient.isAvailable) {
                     _uiState.update {
@@ -1894,7 +1894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 stage = UpdateStage.INSTALLING,
                                 downloadedBytes = downloaded.file.length(),
                                 totalBytes = downloaded.file.length(),
-                                statusText = "正在通过纯 LSP 零 Root 通道静默安装，完成后自动重启 Noctis..."
+                                statusText = "正在静默安装更新，完成后自动重启 Noctis..."
                             )
                         )
                     }
@@ -1939,9 +1939,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 downloadedBytes = downloaded.file.length(),
                                 totalBytes = downloaded.file.length(),
                                 statusText = if (lspAttemptedButUnsupported) {
-                                    "当前 system_server 为旧版模块，已切换 Root 静默安装（升级后将启用纯 LSP 静默更新）..."
+                                    "当前 system_server 为旧版模块，已切换备用通道静默安装..."
                                 } else {
-                                    "正在通过 Root 通道静默安装，完成后自动重启 Noctis..."
+                                    "正在静默安装更新，完成后自动重启 Noctis..."
                                 }
                             )
                         )
@@ -1981,14 +1981,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Tier 3: Universal zero-Root in-app installer fallback via FileProvider (still stays on phone, no browser jump)
+                // Tier 3: Universal in-app installer fallback via FileProvider (stays on phone, no browser jump)
                 val installIntent = UpdateChecker.buildFileProviderInstallIntent(ctx, downloaded.file)
                 _uiState.update {
                     it.copy(
                         showUpdateDialog = false,
                         updateProgress = UpdateInstallProgress(),
                         message = if (lspAttemptedButUnsupported) {
-                            "安装包已下载校验完成，请在系统弹窗确认更新（升级到本版后后续将自动支持纯 LSP 静默更新）"
+                            "安装包已下载校验完成，请在系统弹窗确认更新（升级到本版后后续将自动支持静默更新）"
                         } else {
                             "安装包已下载并校验完成，请在系统安装界面确认更新"
                         }

@@ -3,7 +3,7 @@ package io.github.noctis.config
 import io.github.noctis.model.PolicyEngine
 
 /**
- * Shared Pure-LSP IPC protocol constants and pure helpers used by both
+ * Shared system_server IPC protocol constants and pure helpers used by both
  * system_server (SystemServerIpc) and app client (SystemRpcClient).
  */
 object NoctisRpcProtocol {

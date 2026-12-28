@@ -130,14 +130,14 @@ jobs:
           cat > release_notes.md <<EOF
           ## Noctis ${TAG}
 
-          开源轻量级 **纯 LSP 零 Root** Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102 与可选 Root 回退）。
+          开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102）。
 
           ### 本版亮点
           - **手机内一键静默自更新（不再跳浏览器 / GitHub 下载）**：
             - 应用内直接下载 GitHub Release APK（自动处理多跳 302 CDN 重定向、实时进度条、支持取消与冷启动缓存清理），并自动拉取伴随 \`.apk.sha256\` 校验完整性；
             - 安装前预检包名（锁定 \`io.github.noctis\`）、版本不降级及签名证书一致性，签名不匹配时直接给出清晰指引；
-            - 新增 \`CMD_INSTALL_SELF_UPDATE\` 纯 LSP 零 Root 大包静默更新通道（通过只读 \`ParcelFileDescriptor\` 跨 Binder 零拷贝传输，突破 1 MB 限制且符合 Android 12–17 \`fdsan\` 规范），安装完成后自动弹系统提示并重新拉起 Noctis；
-            - 自动三层平滑回退：纯 LSP 零 Root 静默安装 → Root \`pm install -r -S\` 静默安装 → \`FileProvider\` 本地系统安装器（全流程留在手机内完成）。
+            - 新增 \`CMD_INSTALL_SELF_UPDATE\` 系统级大包静默更新通道（通过只读 \`ParcelFileDescriptor\` 跨 Binder 零拷贝传输，突破 1 MB 限制且符合 Android 12–17 \`fdsan\` 规范），安装完成后自动弹系统提示并重新拉起 Noctis；
+            - 自动多通道平滑回退：系统服务静默安装 → Root \`pm install -r -S\` 静默安装 → \`FileProvider\` 本地系统安装器（全流程留在手机内完成）。
           - **首页旗舰级视觉与动效体系重构**：
             - **流体极光主遥测卡片**：纯 GPU 双极光缓慢呼吸底光 + 250° 精密刻度轨道内存仪表盘（含扫光高光与加速雷达脉冲）+ 16 采样点实时 CPU 贝塞尔波形曲线 + 滚动视差景深；
             - **触感动态操作区**：高光斜扫渐变「一键加速」卡片（带火箭微升起飞动效）、冰晶自转「一键冻结」卡片（带文字垂直翻滚过渡）与紧凑双列「冻结抽屉 / 优化预设」快捷条；
@@ -152,9 +152,8 @@ jobs:
           - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
 
           ### 使用说明
-          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：\`系统框架 system\`，如需「虚拟相册」额外勾选 \`媒体存储 MediaProvider\`）并重启一次即可零 Root 生效。
-          2. 无需授予 Root 权限；重启前自动回退可选 Root 通道，重启后自动切换纯 LSP 零 Root 通道。
-          3. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
+          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：\`系统框架 system\`，如需「虚拟相册」额外勾选 \`媒体存储 MediaProvider\`）并重启一次即可生效。
+          2. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

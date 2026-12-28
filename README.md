@@ -1,9 +1,9 @@
-# Noctis (v0.1.1)
+# Noctis
 
-面向 Android 12–17（实机验证：Android 16–17 / LSPosed API 101/102）的开源、轻量级 **纯 LSP 零 Root** Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、全局虚拟相册、推送代收（实验性）、自定义优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
+面向 Android 12–17（LSPosed API 101/102）的开源、轻量级 Android 后台管控、智能冻结（默认挂起暗色图标 + 分组/依赖自动解冻）、全局虚拟相册、推送代收（实验性）、自定义优化与 AI 配置模板、进程监控、隐私防护与情景自动化框架。
 
-## 核心亮点（v0.1.0）
-- **纯 LSP 零 Root 架构**：仅需在 LSPosed 中启用 Noctis（作用域已锁定为系统框架 `system`）并重启一次手机，通过 `system_server` Binder IPC（严格校验调用方 UID）零 Root 接管全部能力；未重启前自动优雅降级至可选 Root 回退。
+## 核心亮点
+- **系统框架直连架构**：在 LSPosed 中启用 Noctis（作用域：系统框架 `system`）并重启一次，通过 `system_server` Binder IPC（严格校验调用方 UID）提供系统级管控能力。
 - **全量统一 Material 3 简洁界面**：贴边底栏（无遮挡）、概览/冻结/进程/工具四大分区职责清晰，全量 20+ 子页面统一卡片、搜索栏、分段切换与单手 `ModalBottomSheet` 策略面板，勾选不跳动、连续多选零丢失。
 - **默认挂起模式（SUSPEND 暗色图标）+ 点开秒醒**：冻结保留桌面图标并变暗、同步强停后台进程；拦截 `LauncherApps` 与系统暂停弹窗，点击暗色图标无缝解挂拉起。
 - **冻结分组与依赖自动解冻**：支持冻结分组（一键冻/解整组与联动唤醒）及依赖绑定，一键自动识别 `ReVanced / Vanced → microG / GmsCore`，打开主应用自动先解冻依赖且主应用活跃/播音时不误冻依赖。
@@ -13,7 +13,7 @@
 ## 其它核心功能一览
 
 ### 独立代理应用 & 完整智能唤醒
-- **独立桌面代理应用（`io.github.noctis.proxy.*`）**：无需 Root，直接通过纯 Kotlin APK v2 签名器与 `system_server` `PackageInstaller` IPC 静默生成并安装轻量代理应用（约 4.8 KB，默认命名如「微信代理 / 微信代理(双开)」，支持自定义名称、雪花微标与原位改名更新），冻结本体后桌面、抽屉与 Tasker 均可直接秒醒拉起。
+- **独立桌面代理应用（`io.github.noctis.proxy.*`）**：直接通过纯 Kotlin APK v2 签名器与 `system_server` `PackageInstaller` IPC 静默生成并安装轻量代理应用（约 4.8 KB，默认命名如「微信代理 / 微信代理(双开)」，支持自定义名称、雪花微标与原位改名更新），冻结本体后桌面、抽屉与 Tasker 均可直接秒醒拉起。
 - **全链路智能唤醒**：在 `ActivityStarter.resolveActivity`、`LauncherApps.startShortcut`、`ComputerEngine.queryIntentActivitiesInternal`（预检支付/登录 Scheme、系统分享面板，同时严格屏蔽桌面查询防止冻结图标回显）与前台调用方 `ActiveServices.startServiceLocked / bindServiceLocked` 四重联动，跨应用跳转、支付、分享均能按需瞬时解冻目标应用。
 
 ### 桌面微件 & 快捷设置磁贴
@@ -51,7 +51,7 @@
 18. **情景模式**：内置 `system_server` 事件驱动自动化引擎（10 种触发：熄屏 / 亮屏 / 应用启动 / 应用切后台 / 划卡 / 充断电 / Wi-Fi / 低电量；8 种动作：冻结 / 解冻 / 全冻结 / 强停 / 全清后台 / 乖巧闲置 / **弹出系统 Toast** / 日志；内置 7 条常用模板）。
 19. **乖巧模式**：支持 **6 项全实装子策略**（停止后台服务 / `ActiveServices` 真实解绑服务 / 置为闲置 `Inactive` / 拦截含同包自启的后台启服务 / 实时活跃通知跳过 / `WindowManagerService` 悬浮窗与画中画跳过）、可配置防抖切后台延迟、熄屏同步开关，以及兼容原版的 **`KEEP 包名/服务` 保留规则**（支持剪贴板导入导出与组件页一键添加）。
 20. **唤醒锁拦截**：Hook `PowerManagerService`（`acquireWakeLockInternal` + `notifyWakeLockAcquiredLocked` + `notifyWakeLockReleasedLocked`），提供「**当前正持有** / 历史与拦截」双视图，按 `pkg|tag` 或 `pkg|*` 精准拦截。
-21. **经典双开**：Hook `UserTypeFactory.getUserTypes()` 突破系统 `CLONE/MANAGED` 多开数量上限，管理现有双开空间（如 Nothing OS `User 999`）并支持一键双开/启动/移除。
+21. **经典双开**：Hook `UserTypeFactory.getUserTypes()` 突破系统 `CLONE/MANAGED` 多开数量上限，管理现有双开空间（如系统分身 `User 999`）并支持一键双开/启动/移除。
 22. **打开其他应用**：支持 **4 模式**（允许 / **每次询问弹窗 `LaunchOtherAppAskActivity`** 支持记住选择与复制 Intent URI / **仅白名单** / 静默禁止）。
 23. **后台保护**：常驻保护白名单（绝对豁免一键加速、熄屏冻结、后台清理、划卡清理、乖巧模式与自启拦截）+ 一键系统电池白名单。
 24. **净化快捷方式**：双切点 Hook `LauncherAppsService$LauncherAppsImpl.getShortcuts` + `ShortcutService$LocalService.getShortcuts`，支持「单条快捷方式过滤」与「按应用清空全部 (`pkg|*`)」双视图。

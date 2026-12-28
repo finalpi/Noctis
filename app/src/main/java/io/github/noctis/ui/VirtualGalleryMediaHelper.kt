@@ -69,7 +69,7 @@ object VirtualGalleryMediaHelper {
      * album containing ONLY the shared items:
      * 1. If Root is available and the real `/storage/emulated/0/...` path is known: creates a true
      *    zero-copy Linux hardlink (`ln`) on `/data/media/0` and scans it into MediaStore.
-     * 2. Otherwise (Pure-LSP zero-Root default): writes a clean MediaStore mirror owned by Noctis
+     * 2. Otherwise: writes a clean MediaStore mirror owned by Noctis
      *    inside `Pictures/NoctisShare/` that is silently deleted on revoke/expiry without touching originals.
      */
     suspend fun mirrorToVirtualAlbum(
@@ -107,7 +107,7 @@ object VirtualGalleryMediaHelper {
             }
         }
 
-        // Zero-Root MediaStore mirror into Pictures/NoctisShare/
+        // MediaStore mirror into Pictures/NoctisShare/
         val srcUri = resolveBestUriForTemp(item) ?: return@withContext item
         val mime = runCatching { context.contentResolver.getType(srcUri) }.getOrNull().orEmpty()
         val isVideo = mime.startsWith("video/") || isVideoName(rawName)
@@ -218,7 +218,7 @@ object VirtualGalleryMediaHelper {
 
     /**
      * Syncs recent screenshots from `Pictures/Screenshots` and `DCIM/Screenshots` into the
-     * dedicated `Pictures/NoctisShare` album (hardlink `ln` when Root is available, zero-Root
+     * dedicated `Pictures/NoctisShare` album (hardlink `ln` when Root is available,
      * MediaStore mirror otherwise), skipping already-synced filenames to prevent duplicates.
      */
     suspend fun syncScreenshotsToVirtualAlbum(

@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Android Quick Settings Tile for safe One-Key Boost (Pure-LSP IPC first, Root fallback).
+ * Android Quick Settings Tile for safe One-Key Boost (system_server IPC first, Root fallback).
  */
 class OneKeyBoostTileService : TileService() {
 

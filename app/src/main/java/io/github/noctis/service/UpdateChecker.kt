@@ -45,7 +45,7 @@ data class DownloadedApkResult(
  * 2. On HTTP 403 rate-limit (common on shared proxy/VPN IPs) or API failure, automatically falls back
  *    to `https://github.com/finalpi/Noctis/releases/latest` HTTP 302 redirect (NO API rate limit!).
  * 3. Downloads APK directly inside the app with multi-hop redirect handling, streaming progress,
- *    SHA-256 verification, and signing-certificate preflight check prior to Pure-LSP silent self-update.
+ *    SHA-256 verification, and signing-certificate preflight check prior to silent self-update.
  */
 object UpdateChecker {
 

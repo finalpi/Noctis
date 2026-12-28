@@ -551,7 +551,7 @@ private fun NoctisRoot(
             val sizeMb = if (upd.apkSizeBytes > 0L) "（%.1f MB）".format(upd.apkSizeBytes / (1024.0 * 1024.0)) else ""
             val hasErr = upd.errorMessage.isNotBlank()
             val installModeLabel = when {
-                state.lspEngineActive -> "纯 LSP 零 Root 静默更新"
+                state.lspEngineActive -> "系统服务静默更新"
                 state.rootAvailable -> "Root 静默更新"
                 else -> "应用内下载 · 系统安装器"
             }

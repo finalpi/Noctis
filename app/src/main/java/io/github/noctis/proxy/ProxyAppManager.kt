@@ -33,7 +33,7 @@ data class ProxyInstallResult(
 )
 
 /**
- * High-level on-device manager for creating, listing, silently installing (Pure-LSP zero-Root),
+ * High-level on-device manager for creating, listing, silently installing,
  * and uninstalling standalone Noctis Proxy Apps (io.github.noctis.proxy.*).
  */
 object ProxyAppManager {
@@ -95,7 +95,7 @@ object ProxyAppManager {
             return ProxyInstallResult(false, "", error = "构建代理 APK 失败: ${it.message}")
         }
 
-        // 1. Primary path: Pure-LSP zero-Root silent install via system_server PackageInstaller IPC
+        // 1. Primary path: silent install via system_server PackageInstaller IPC
         val lspRes = SystemRpcClient.installProxyApk(context, signedApk)
         if (lspRes != null && lspRes.first) {
             return ProxyInstallResult(installedSilently = true, proxyPackageName = proxyPkg)
@@ -114,7 +114,7 @@ object ProxyAppManager {
             }
         }
 
-        // 3. Universal fallback: standard Android system installer via FileProvider (zero Root, zero LSP)
+        // 3. Universal fallback: standard Android system installer via FileProvider
         val uri = FileProvider.getUriForFile(context, FILE_PROVIDER_AUTHORITY, apkFile)
         val installIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -128,7 +128,7 @@ object ProxyAppManager {
         )
     }
 
-    /** Silently uninstalls a Noctis Proxy App via Pure-LSP IPC, with Root / ACTION_DELETE fallback. */
+    /** Silently uninstalls a Noctis Proxy App via system_server IPC, with Root / ACTION_DELETE fallback. */
     fun uninstallProxyApp(
         context: Context,
         proxyPackageName: String,

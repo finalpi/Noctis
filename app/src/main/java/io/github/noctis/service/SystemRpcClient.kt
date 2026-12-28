@@ -46,7 +46,7 @@ data class SystemIpcPingInfo(
 )
 
 /**
- * Pure-LSP zero-Root Binder IPC client.
+ * system_server Binder IPC client.
  * Communicates directly with Noctis SystemServerIpc inside system_server via content://settings NOCTIS_RPC.
  */
 object SystemRpcClient {

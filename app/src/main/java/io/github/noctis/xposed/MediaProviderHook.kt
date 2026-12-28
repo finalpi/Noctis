@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Pure-LSP Global Virtual Gallery Hook inside Android MediaProvider
+ * Global Virtual Gallery Hook inside Android MediaProvider
  * (`com.android.providers.media.module` / `com.google.android.providers.media.module`).
  *
  * Android 11-17 MediaProvider APEX uses its own shaded `com.android.providers.media.util.SQLiteQueryBuilder`

@@ -806,7 +806,7 @@ class SystemBridge(
 
     /**
      * Silently installs a tiny generated Proxy APK directly from system_server via PackageInstaller
-     * (zero Root, zero confirmation dialog).
+     * without confirmation dialog.
      */
     fun installApkBytesSilently(context: Context?, apkBytes: ByteArray): Pair<Boolean, String> {
         val ctx = context ?: return false to "systemContext unavailable"
@@ -870,8 +870,8 @@ class SystemBridge(
 
     /**
      * Silently installs a self-update APK for Noctis directly inside system_server via a Binder-passed
-     * read-only ParcelFileDescriptor (zero Binder size limit, zero SELinux path access, zero Root,
-     * zero user confirmation dialog). Locked to [PolicyEngine.SELF_PACKAGE] at PackageInstaller level.
+     * read-only ParcelFileDescriptor (no Binder size limit, no SELinux path access,
+     * no user confirmation dialog). Locked to [PolicyEngine.SELF_PACKAGE] at PackageInstaller level.
      */
     fun installSelfUpdateFromFd(
         context: Context?,
@@ -1273,7 +1273,7 @@ class SystemBridge(
     }
 
     /**
-     * Pure-LSP zero-Root native SensorService UID sensor mute (blocks accelerometer & gyroscope
+     * Native SensorService UID sensor mute (blocks accelerometer & gyroscope
      * for shake-to-open ads!) via Binder SHELL_COMMAND_TRANSACTION on "sensorservice".
      */
     fun setSensorUidState(pkg: String, idle: Boolean): Boolean {

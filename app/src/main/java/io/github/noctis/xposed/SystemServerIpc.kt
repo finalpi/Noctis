@@ -31,9 +31,9 @@ import java.lang.reflect.Executable
 import kotlin.math.roundToInt
 
 /**
- * Pure-LSP system_server Binder IPC engine:
+ * system_server Binder IPC engine:
  * Hooks ContentProvider$Transport.call (and SettingsProvider.call fallback) inside system_server
- * to provide a zero-Root, SELinux-clean, UID-authenticated RPC channel exclusively for io.github.noctis.
+ * to provide an SELinux-clean, UID-authenticated RPC channel exclusively for io.github.noctis.
  */
 class SystemServerIpc(
     private val xposed: XposedInterface,

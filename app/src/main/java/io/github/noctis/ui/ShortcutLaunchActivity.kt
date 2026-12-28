@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Transparent trampoline for native pinned shortcuts (Pure-LSP IPC first, Root fallback):
+ * Transparent trampoline for native pinned shortcuts (system_server IPC first, Root fallback):
  * - ACTION_LAUNCH_FROZEN: instantly unfreezes and launches target UserPkg (User 0 or User 999)
  * - ACTION_FREEZE_ALL: freezes active smartFreezePkgs in one tap
  * - ACTION_ONE_KEY_BOOST: safe One-Key Boost (+ optional Smart Freeze)
