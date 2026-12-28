@@ -227,9 +227,13 @@ fun ToolboxScreen(
                     icon = Icons.AutoMirrored.Outlined.Launch
                 ) { onNavigate(FeatureRoute.JUMP_CONTROL_HUB) },
                 ToolTile(
-                    title = "唤醒锁拦截",
-                    subtitle = if (cfg.blockedWakelocks.isNotEmpty()) "${cfg.blockedWakelocks.size} 项拦截" else "治理息屏耗电",
-                    keywords = "省电 息屏耗电 wakelock",
+                    title = "唤醒与省电治理",
+                    subtitle = if (cfg.blockedWakelocks.isNotEmpty() || cfg.blockedAlarms.isNotEmpty()) {
+                        "唤醒锁 ${cfg.blockedWakelocks.size} · Alarm ${cfg.blockedAlarms.size} · 掉电溯源"
+                    } else {
+                        "WakeLock · Alarm 定时 · 息屏掉电溯源"
+                    },
+                    keywords = "省电 息屏耗电 掉电 溯源 续航 闹钟 定时 wakelock alarm battery drain",
                     icon = Icons.Outlined.ContentCut
                 ) { onNavigate(FeatureRoute.WAKELOCK_BLOCKER) },
                 ToolTile(

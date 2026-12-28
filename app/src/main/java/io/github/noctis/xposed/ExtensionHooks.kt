@@ -1,6 +1,7 @@
 package io.github.noctis.xposed
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.ShortcutInfo
 import android.util.ArrayMap
@@ -28,10 +29,13 @@ class ExtensionHooks(
     private val contextProvider: () -> Context?,
     private val activeNotificationPkgs: MutableSet<UserPkg>,
     private val onNmsCaptured: (Any) -> Unit,
+    private val onWakeLockObserved: (String) -> Unit = {},
+    private val onAlarmObserved: (String) -> Unit = {},
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     fun installAll() {
         hookWakeLocks()
+        hookAlarms()
         hookShortcutCleaner()
         hookUserTypeFactoryForDualApps()
         hookNotificationService()
@@ -50,6 +54,7 @@ class ExtensionHooks(
                     val pkg = args.getOrNull(4) as? String ?: ""
                     if (pkg.isNotEmpty() && tag.isNotEmpty() && pkg != "android") {
                         statusWriter.recordSeenWakeLock(pkg, tag)
+                        onWakeLockObserved(pkg)
                         val cfg = configProvider()
                         if (PolicyEngine.shouldBlockWakeLock(cfg, pkg, tag)) {
                             statusWriter.recordEvent(RuntimeStatusWriter.EVENT_WAKELOCK, pkg, "blocked:$tag")
@@ -92,6 +97,55 @@ class ExtensionHooks(
             }
 
             statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * Hooks AlarmManagerService.setImpl to observe & selectively block abusive wakeup alarms
+     * (RTC_WAKEUP=0 / ELAPSED_REALTIME_WAKEUP=2) that repeatedly wake the CPU during standby.
+     */
+    private fun hookAlarms() {
+        val hookName = "AlarmManager.alarm"
+        runCatching {
+            val clazz = runCatching {
+                Class.forName("com.android.server.alarm.AlarmManagerService", false, classLoader)
+            }.getOrElse {
+                Class.forName("com.android.server.AlarmManagerService", false, classLoader)
+            }
+            val methods = clazz.declaredMethods.filter { it.name == "setImpl" && it.parameterTypes.size >= 10 }
+            if (methods.isEmpty()) {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
+                return
+            }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val args = chain.args
+                    val type = (args.firstOrNull() as? Int) ?: -1
+                    // Only observe/block WAKEUP alarms: RTC_WAKEUP (0) and ELAPSED_REALTIME_WAKEUP (2)
+                    if (type == 0 || type == 2) {
+                        val pi = args.firstOrNull { it is PendingIntent } as? PendingIntent
+                        val callingPkg = (args.drop(8).firstOrNull { it is String && (it as String).contains('.') } as? String)
+                            ?: pi?.creatorPackage
+                            ?: ""
+                        if (callingPkg.isNotEmpty() && callingPkg != "android" && !PolicyEngine.isProtectedCorePackage(callingPkg)) {
+                            val rawTag = (args.getOrNull(6) as? String)?.takeIf { it.isNotBlank() }
+                                ?: if (type == 0) "wakeup_rtc" else "wakeup_elapsed"
+                            statusWriter.recordSeenAlarm(callingPkg, rawTag)
+                            onAlarmObserved(callingPkg)
+                            val cfg = configProvider()
+                            if (PolicyEngine.shouldBlockAlarm(cfg, callingPkg, rawTag)) {
+                                statusWriter.recordEvent(RuntimeStatusWriter.EVENT_ALARM, callingPkg, "blocked:$rawTag")
+                                return@registerHook null
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            statusWriter.recordHook(hookName, "OK(${methods.size})")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)

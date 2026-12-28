@@ -130,6 +130,8 @@ class SystemServerEngine(
         contextProvider = { systemContext },
         activeNotificationPkgs = activeNotificationPkgs,
         onNmsCaptured = { nms -> if (nmsInstance == null) nmsInstance = nms },
+        onWakeLockObserved = { pkg -> telemetry.recordWakeLockActivity(pkg) },
+        onAlarmObserved = { pkg -> telemetry.recordAlarmWakeup(pkg) },
         registerHook = ::registerHook
     )
 
@@ -1796,6 +1798,9 @@ class SystemServerEngine(
 
         // Snapshot foreground app at the exact moment screen turns off (before Keyguard settles)
         screenOffForegroundPkg = resolveScreenOffForeground()
+        readBatterySnapshot()?.let { (pct, plugged) ->
+            telemetry.onScreenOffBatterySnapshot(pct, plugged)
+        }
 
         if (cfg.appLockOnScreenOff) {
             appLockUnlockedUntil.clear()
@@ -1829,6 +1834,9 @@ class SystemServerEngine(
 
     private fun onScreenOn() {
         screenOffForegroundPkg = null
+        readBatterySnapshot()?.let { (pct, plugged) ->
+            telemetry.onScreenOnBatterySnapshot(pct, plugged)
+        }
         val handler = workerHandler ?: return
         handler.removeCallbacks(screenOffFreezeRunnable)
         handler.removeCallbacks(screenOffCleanRunnable)
@@ -1843,6 +1851,19 @@ class SystemServerEngine(
         val live = bridge.getForegroundPackage(amsInstance, atmsInstance)
             ?.takeUnless { it.packageName == "com.android.systemui" }
         return live ?: screenOffForegroundPkg ?: lastResumedPkg?.takeUnless { it.packageName == "com.android.systemui" }
+    }
+
+    private fun readBatterySnapshot(): Pair<Int, Boolean>? {
+        val ctx = systemContext ?: return null
+        return runCatching {
+            val sticky = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return null
+            val level = sticky.getIntExtra("level", -1)
+            val scale = sticky.getIntExtra("scale", 100).coerceAtLeast(1)
+            val plugged = sticky.getIntExtra("plugged", 0) != 0
+            if (level < 0) return null
+            val pct = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+            pct to plugged
+        }.getOrNull()
     }
 
     private fun performScreenOffFreeze() {

@@ -169,12 +169,12 @@ object RouteHelpRegistry {
         )
         FeatureRoute.BEHAVIOR_INSIGHTS -> RouteGuide(
             key = "behavior_insights",
-            title = "本地行为洞察与隐私边界",
-            brief = "严格本地 0600 私有存储、排除云备份、绝不记录任何内容，仅积累冷热与误冻统计供你与 AI 优化策略。",
+            title = "本地行为洞察与智能进化",
+            brief = "严格本地 0600 私有存储、排除云备份；支持一键采纳/忽略/锁定建议，并记录息屏掉电溯源供你与 AI 调优。",
             bullets = listOf(
-                "数据仅保存在 Noctis 私有目录 files/insights/（0600），其他应用不可读，且已通过 backup_rules / data_extraction_rules 排除出云备份与换机传输。",
-                "仅记录启动频次、24 小时活跃时段、解冻与 5 分钟内误冻摩擦、后台拦截次数、峰值内存与 4 秒内联动启动对等数值元数据。",
-                "默认按 30 天滚动留存（可在 7~90 天间随时切换），超期自动清理；开启局域网服务后，AI 可直接通过 GET /api/insights 读取这份脱敏画像。"
+                "数据仅保存在 Noctis 私有目录 files/insights/（0600），其他应用不可读，且已排除出云备份与换机传输。",
+                "识别出的进化建议支持「一键采纳」「忽略」与「锁定策略」；被锁定的应用端侧与局域网 AI 均不会再建议修改。",
+                "息屏未充电待机超过 3 分钟后会自动记录掉电率与期间活跃的 WakeLock / Alarm / 后台唤醒来源，同步暴露在 GET /api/insights。"
             )
         )
         FeatureRoute.APP_PROTECT_HUB, FeatureRoute.PREVENT_UNINSTALL, FeatureRoute.PREVENT_CLEAR_DATA, FeatureRoute.PREVENT_UPDATE -> RouteGuide(

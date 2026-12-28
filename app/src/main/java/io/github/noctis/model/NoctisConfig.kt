@@ -114,9 +114,11 @@ data class NoctisConfig(
     val profileEnabled: Boolean = false,
     val profileRules: List<ProfileRule> = emptyList(),
 
-    // 16. Extensions: WakeLock Blocker (唤醒锁拦截)
+    // 16. Extensions: WakeLock & Alarm Blocker (唤醒锁与定时唤醒拦截)
     val wakelockBlockerEnabled: Boolean = false,
     val blockedWakelocks: Set<String> = emptySet(),
+    val alarmBlockerEnabled: Boolean = false,
+    val blockedAlarms: Set<String> = emptySet(),
 
     // 17. Extensions: Launch Other App Blocker (打开其他应用 - 4 modes)
     val launchOtherAppEnabled: Boolean = false,
@@ -166,6 +168,8 @@ data class NoctisConfig(
     // 24. Local Behavior Telemetry (严格本地使用习惯统计 - 仅元数据、排除云备份)
     val telemetryEnabled: Boolean = true,
     val telemetryRetentionDays: Int = BehaviorInsightsEngine.DEFAULT_RETENTION_DAYS,
+    val insightLockedPkgs: Set<String> = emptySet(),
+    val insightDismissedKeys: Set<String> = emptySet(),
 
     val updatedAtMs: Long = 0L
 ) {
@@ -803,6 +807,13 @@ object PolicyEngine {
         if (!config.wakelockBlockerEnabled || config.blockedWakelocks.isEmpty()) return false
         if (isProtectedCorePackage(pkg)) return false
         return "$pkg|$tag" in config.blockedWakelocks || "$pkg|*" in config.blockedWakelocks
+    }
+
+    fun shouldBlockAlarm(config: NoctisConfig, pkg: String, tag: String): Boolean {
+        if (!config.alarmBlockerEnabled || config.blockedAlarms.isEmpty()) return false
+        if (isProtectedCorePackage(pkg)) return false
+        if (config.residentPkgs.any { it.packageName == pkg }) return false
+        return "$pkg|$tag" in config.blockedAlarms || "$pkg|*" in config.blockedAlarms
     }
 
     fun shouldHideShortcut(config: NoctisConfig, pkg: String, shortcutId: String): Boolean {

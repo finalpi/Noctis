@@ -681,99 +681,255 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
     }
 }
 
-/** 唤醒锁拦截 (当前正持有 / 历史与拦截双视图) */
+/** 唤醒与省电治理（唤醒锁 / Alarm 定时唤醒 / 息屏掉电溯源） */
 @Composable
 fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
-    var subTab by remember { mutableIntStateOf(0) }
+    var mainTab by remember { mutableIntStateOf(0) } // 0 = 唤醒锁, 1 = 定时唤醒 Alarm, 2 = 息屏掉电溯源
     var query by remember { mutableStateOf("") }
-    var showAdd by remember { mutableStateOf(false) }
+    var showAddWakeLock by remember { mutableStateOf(false) }
+    var showAddAlarm by remember { mutableStateOf(false) }
+
+    val appLabelByPkg = remember(state.apps) {
+        state.apps.associate { it.userPkg.packageName to it.label }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(mainTab) {
+        if (mainTab == 2 && state.behaviorInsights == null) {
+            vm.refreshBehaviorInsights()
+        }
+    }
 
     val heldKeys = state.runtimeStatus?.heldWakeLocks.orEmpty()
-    val allKeys = remember(state.runtimeStatus?.seenWakelocks, cfg.blockedWakelocks, heldKeys, query, subTab) {
+    val wlKeys = remember(state.runtimeStatus?.seenWakelocks, cfg.blockedWakelocks, heldKeys, query) {
         val q = query.trim().lowercase()
-        val base = if (subTab == 0) heldKeys else (cfg.blockedWakelocks + state.runtimeStatus?.seenWakelocks.orEmpty() + heldKeys).distinct()
-        base.filter { q.isEmpty() || it.lowercase().contains(q) }
-            .sortedByDescending { it in cfg.blockedWakelocks }
+        (heldKeys + cfg.blockedWakelocks + state.runtimeStatus?.seenWakelocks.orEmpty())
+            .distinct()
+            .filter {
+                if (q.isEmpty()) return@filter true
+                val pkg = it.substringBefore('|')
+                val label = appLabelByPkg[pkg].orEmpty().lowercase()
+                it.lowercase().contains(q) || label.contains(q)
+            }
+            .sortedWith(
+                compareByDescending<String> { it in heldKeys }
+                    .thenByDescending { it in cfg.blockedWakelocks }
+            )
+    }
+
+    val alarmKeys = remember(state.runtimeStatus?.seenAlarms, cfg.blockedAlarms, query) {
+        val q = query.trim().lowercase()
+        (cfg.blockedAlarms + state.runtimeStatus?.seenAlarms.orEmpty())
+            .distinct()
+            .filter {
+                if (q.isEmpty()) return@filter true
+                val pkg = it.substringBefore('|')
+                val label = appLabelByPkg[pkg].orEmpty().lowercase()
+                it.lowercase().contains(q) || label.contains(q)
+            }
+            .sortedByDescending { it in cfg.blockedAlarms }
     }
 
     Column(Modifier.fillMaxSize()) {
         NoctisSegmentedControl(
-            items = listOf("当前正持有 (${heldKeys.size})", "历史与已拦截 (${cfg.blockedWakelocks.size})"),
-            selectedIndex = subTab,
-            onSelect = { subTab = it },
+            items = listOf(
+                "唤醒锁 (${heldKeys.size})",
+                "定时唤醒 (${cfg.blockedAlarms.size})",
+                "掉电溯源 (${state.behaviorInsights?.standbySessions?.size ?: 0})"
+            ),
+            selectedIndex = mainTab,
+            onSelect = { mainTab = it },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item(key = "wl_header") {
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                    NoctisSwitchRow(
-                        title = "启用唤醒锁拦截",
-                        subtitle = "实时追踪 PowerManagerService 持有状态，按 包名|Tag 或 包名|* 拦截",
-                        checked = cfg.wakelockBlockerEnabled,
-                        onCheckedChange = { v -> vm.updateConfig { it.copy(wakelockBlockerEnabled = v) } }
-                    )
+        when (mainTab) {
+            0 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "wl_header") {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                        NoctisSwitchRow(
+                            title = "启用唤醒锁拦截",
+                            subtitle = "实时追踪 PowerManagerService 持有状态，按 应用|Tag 或 应用|* 拦截",
+                            checked = cfg.wakelockBlockerEnabled,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(wakelockBlockerEnabled = v) } }
+                        )
+                    }
                 }
-            }
-            item(key = "wl_search") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    NoctisSearchBar(
-                        query = query,
-                        onQueryChange = { query = it },
-                        placeholder = "搜索包名或 Tag（${allKeys.size}）",
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = { showAdd = true },
-                        shape = RoundedCornerShape(22.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        modifier = Modifier.height(44.dp)
+                item(key = "wl_search") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Outlined.Add, "手动添加", Modifier.size(18.dp))
+                        NoctisSearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "搜索应用名、包名或 Tag（${wlKeys.size}）",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = { showAddWakeLock = true },
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Icon(Icons.Outlined.Add, "手动添加", Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (wlKeys.isEmpty()) {
+                    item {
+                        NoctisEmptyState(
+                            title = "暂无唤醒锁记录",
+                            subtitle = "运行后将自动实时上报，也可点右上角 + 选择应用添加拦截",
+                            icon = Icons.Outlined.ContentCut
+                        )
+                    }
+                } else {
+                    items(wlKeys, key = { "wl_$it" }) { key ->
+                        val parts = key.split('|', limit = 2)
+                        val pkg = parts.getOrElse(0) { key }
+                        val tag = parts.getOrElse(1) { "*" }
+                        val appLabel = appLabelByPkg[pkg] ?: pkg.substringAfterLast('.')
+                        val blocked = key in cfg.blockedWakelocks
+                        val held = key in heldKeys
+                        NoctisCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            containerColor = if (blocked) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIconImage(pkg, appLabel, false, size = 34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (held) NoctisPillBadge("持有中", ext.amber)
+                                        if (blocked) NoctisPillBadge("已拦截", ext.rose)
+                                        Text(appLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text("$tag · $pkg", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Switch(checked = blocked, onCheckedChange = { vm.toggleBlockedWakeLock(key) })
+                            }
+                        }
                     }
                 }
             }
-            if (allKeys.isEmpty()) {
-                item {
-                    NoctisEmptyState(
-                        title = if (subTab == 0) "当前无持有中的唤醒锁" else "暂无唤醒锁记录",
-                        subtitle = if (subTab == 0) "激活 LSPosed 后将自动实时上报" else "也可点右上角 + 手动添加 包名|*",
-                        icon = Icons.Outlined.ContentCut
-                    )
+
+            1 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "al_header") {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                        NoctisSwitchRow(
+                            title = "启用定时唤醒（Alarm）拦截",
+                            subtitle = "拦截 AlarmManager WAKEUP 定时闹钟，防止待机时反复拍醒 CPU（常驻白名单自动豁免）",
+                            checked = cfg.alarmBlockerEnabled,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(alarmBlockerEnabled = v) } }
+                        )
+                    }
                 }
-            } else {
-                items(allKeys, key = { "${subTab}_$it" }) { key ->
-                    val parts = key.split('|', limit = 2)
-                    val pkg = parts.getOrElse(0) { key }
-                    val tag = parts.getOrElse(1) { "*" }
-                    val blocked = key in cfg.blockedWakelocks
-                    val held = key in heldKeys
-                    NoctisCard(
+                item(key = "al_search") {
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = 16.dp,
-                        containerColor = if (blocked) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (held) NoctisPillBadge("持有中", ext.amber)
-                                    if (blocked) NoctisPillBadge("已拦截", ext.rose)
-                                    Text(tag, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        NoctisSearchBar(
+                            query = query,
+                            onQueryChange = { query = it },
+                            placeholder = "搜索应用名或定时 Tag（${alarmKeys.size}）",
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = { showAddAlarm = true },
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp),
+                            modifier = Modifier.height(44.dp)
+                        ) {
+                            Icon(Icons.Outlined.Add, "添加 Alarm 规则", Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (alarmKeys.isEmpty()) {
+                    item {
+                        NoctisEmptyState(
+                            title = "暂无观测到的定时唤醒",
+                            subtitle = "系统运行后将自动记录 WAKEUP Alarm，也可点右上角 + 选择应用添加拦截",
+                            icon = Icons.Outlined.ContentCut
+                        )
+                    }
+                } else {
+                    items(alarmKeys, key = { "al_$it" }) { key ->
+                        val parts = key.split('|', limit = 2)
+                        val pkg = parts.getOrElse(0) { key }
+                        val tag = parts.getOrElse(1) { "*" }
+                        val appLabel = appLabelByPkg[pkg] ?: pkg.substringAfterLast('.')
+                        val blocked = key in cfg.blockedAlarms
+                        NoctisCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 16.dp,
+                            containerColor = if (blocked) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIconImage(pkg, appLabel, false, size = 34.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (blocked) NoctisPillBadge("已拦截", ext.rose)
+                                        Text(appLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Text("$tag · $pkg", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                Text(pkg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Switch(checked = blocked, onCheckedChange = { vm.toggleBlockedAlarm(key) })
                             }
-                            Switch(checked = blocked, onCheckedChange = { vm.toggleBlockedWakeLock(key) })
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val sessions = state.behaviorInsights?.standbySessions.orEmpty()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    item(key = "drain_refresh") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("息屏待机掉电溯源", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    Text("记录未充电息屏 ≥3 分钟的掉电率及期间活跃唤醒源，同步供给局域网 AI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                FilledTonalButton(onClick = { vm.refreshBehaviorInsights() }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("刷新")
+                                }
+                            }
+                        }
+                    }
+                    if (sessions.isEmpty()) {
+                        item {
+                            NoctisEmptyState(
+                                title = "暂无息屏待机记录",
+                                subtitle = "锁屏未充电待机超过 3 分钟后亮屏，将自动生成一条掉电溯源记录"
+                            )
+                        }
+                    } else {
+                        items(sessions, key = { "dr_${it.startMs}_${it.endMs}" }) { sess ->
+                            StandbyDrainSessionCard(sess, appLabelByPkg)
                         }
                     }
                 }
@@ -781,13 +937,13 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
         }
     }
 
-    if (showAdd) {
+    if (showAddWakeLock) {
         var pickedApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
         var showAppPick by remember { mutableStateOf(false) }
         var pkg by remember { mutableStateOf("") }
         var tag by remember { mutableStateOf("*") }
         AlertDialog(
-            onDismissRequest = { showAdd = false },
+            onDismissRequest = { showAddWakeLock = false },
             title = { Text("添加拦截唤醒锁") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -804,16 +960,61 @@ fun WakeLockScreen(state: MainUiState, vm: MainViewModel) {
                 Button(
                     onClick = {
                         vm.toggleBlockedWakeLock("${pkg.trim()}|${tag.trim().ifBlank { "*" }}")
-                        showAdd = false
+                        showAddWakeLock = false
                     },
                     enabled = pkg.isNotBlank()
                 ) { Text("添加") }
             },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { showAddWakeLock = false }) { Text("取消") } }
         )
         if (showAppPick) {
             NoctisSingleAppPickerSheet(
                 title = "选择要拦截唤醒锁的应用",
+                apps = state.apps,
+                onlyUserZero = true,
+                onDismiss = { showAppPick = false },
+                onSelect = { app ->
+                    pickedApp = app
+                    pkg = app.userPkg.packageName
+                    showAppPick = false
+                }
+            )
+        }
+    }
+
+    if (showAddAlarm) {
+        var pickedApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
+        var showAppPick by remember { mutableStateOf(false) }
+        var pkg by remember { mutableStateOf("") }
+        var tag by remember { mutableStateOf("*") }
+        AlertDialog(
+            onDismissRequest = { showAddAlarm = false },
+            title = { Text("添加定时唤醒（Alarm）拦截") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    NoctisSelectedAppField(
+                        label = "目标应用",
+                        selectedApp = pickedApp,
+                        fallbackText = pkg,
+                        onClick = { showAppPick = true }
+                    )
+                    OutlinedTextField(value = tag, onValueChange = { tag = it }, label = { Text("Alarm Tag（* 拦截该应用全部唤醒闹钟）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.toggleBlockedAlarm("${pkg.trim()}|${tag.trim().ifBlank { "*" }}")
+                        showAddAlarm = false
+                    },
+                    enabled = pkg.isNotBlank()
+                ) { Text("添加") }
+            },
+            dismissButton = { TextButton(onClick = { showAddAlarm = false }) { Text("取消") } }
+        )
+        if (showAppPick) {
+            NoctisSingleAppPickerSheet(
+                title = "选择要拦截定时唤醒的应用",
                 apps = state.apps,
                 onlyUserZero = true,
                 onDismiss = { showAppPick = false },

@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,10 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import io.github.noctis.model.AppBehaviorProfile
 import io.github.noctis.model.BehaviorInsightHint
 import io.github.noctis.model.BehaviorInsightsEngine
+import io.github.noctis.model.StandbyDrainSession
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
@@ -67,6 +71,9 @@ import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -82,6 +89,10 @@ fun BehaviorInsightsScreen(
     var sortTab by remember { mutableIntStateOf(0) } // 0 = 最常使用, 1 = 后台活跃, 2 = 误冻摩擦
     var showClearConfirm by remember { mutableStateOf(false) }
 
+    val appLabelByPkg = remember(state.apps) {
+        state.apps.associate { it.userPkg.packageName to it.label }
+    }
+
     LaunchedEffect(Unit) {
         vm.refreshBehaviorInsights()
     }
@@ -89,8 +100,8 @@ fun BehaviorInsightsScreen(
     val sortedProfiles = remember(report, sortTab) {
         val list = report?.profiles.orEmpty()
         when (sortTab) {
-            1 -> list.filter { it.bgBlocked > 0 || it.childCleans > 0 || it.forceStops > 0 }
-                .sortedByDescending { it.bgBlocked * 2 + it.childCleans * 3 + it.forceStops }
+            1 -> list.filter { it.bgBlocked > 0 || it.alarms > 0 || it.childCleans > 0 || it.forceStops > 0 }
+                .sortedByDescending { it.bgBlocked * 2 + it.alarms * 2 + it.childCleans * 3 + it.forceStops }
             2 -> list.filter { it.quickUnfreezes > 0 || it.unfreezes > 0 }
                 .sortedByDescending { it.quickUnfreezes * 10 + it.unfreezes }
             else -> list.sortedWith(
@@ -193,7 +204,7 @@ fun BehaviorInsightsScreen(
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text("启用本地习惯记录", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("零轮询事件驱动，仅在切换应用、冻结/解冻与拦截时累加", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text("零轮询事件驱动，仅在切换应用、冻结/解冻、待机与拦截时累加", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                         Switch(
                             checked = cfg.telemetryEnabled,
@@ -253,18 +264,93 @@ fun BehaviorInsightsScreen(
             }
         }
 
-        // 2. AI-Ready Highlights (Observed Signals)
+        // 2. Layer-2 Actionable Evolution Hints (Adopt / Dismiss / Lock)
         val hints = report?.hints.orEmpty()
-        if (hints.isNotEmpty()) {
+        if (hints.isNotEmpty() || cfg.insightLockedPkgs.isNotEmpty() || cfg.insightDismissedKeys.isNotEmpty()) {
             item {
-                NoctisSectionHeader("已识别的优化线索 (${hints.size})")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    NoctisSectionHeader("智能进化建议 (${hints.size})")
+                    if (cfg.insightDismissedKeys.isNotEmpty()) {
+                        TextButton(onClick = { vm.resetDismissedInsights() }) {
+                            Text("恢复已忽略 (${cfg.insightDismissedKeys.size})", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             }
-            items(hints, key = { "${it.kind}_${it.packageName}" }) { hint ->
-                HintCard(hint)
+            items(hints, key = { it.hintKey }) { hint ->
+                ActionableHintCard(
+                    hint = hint,
+                    onAdopt = { vm.adoptInsightHint(hint) },
+                    onDismiss = { vm.dismissInsightHint(hint) },
+                    onLock = { vm.toggleInsightLockPackage(hint.packageName) }
+                )
+            }
+            if (cfg.insightLockedPkgs.isNotEmpty()) {
+                item(key = "locked_apps_bar") {
+                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "已锁定策略的应用（端侧与 AI 均不再推荐修改）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = cs.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                cfg.insightLockedPkgs.sorted().forEach { pkg ->
+                                    FilterChip(
+                                        selected = true,
+                                        onClick = { vm.toggleInsightLockPackage(pkg) },
+                                        label = { Text(appLabelByPkg[pkg] ?: pkg.substringAfterLast('.')) },
+                                        trailingIcon = { Icon(Icons.Outlined.LockOpen, "解锁", Modifier.size(14.dp)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        // 3. Per-App Behavior Profiles
+        // 3. Screen-off Standby Battery Drain Sessions
+        val drainSessions = report?.standbySessions.orEmpty()
+        item {
+            NoctisSectionHeader("息屏待机掉电溯源 (${drainSessions.size})")
+        }
+        if (drainSessions.isEmpty()) {
+            item {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Outlined.BatteryAlert, null, tint = ext.amber, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "息屏未充电待机超过 3 分钟后，亮屏时会自动记录掉电率与期间活跃的 WakeLock / Alarm / 后台唤醒来源。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        } else {
+            items(drainSessions.take(8), key = { "${it.startMs}_${it.endMs}" }) { sess ->
+                StandbyDrainSessionCard(sess, appLabelByPkg)
+            }
+        }
+
+        // 4. Per-App Behavior Profiles
         item {
             NoctisSectionHeader("应用行为画像")
         }
@@ -303,7 +389,7 @@ fun BehaviorInsightsScreen(
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
             title = { Text("彻底清空本地习惯记录？") },
-            text = { Text("将同时删除应用私有目录与内存中的全部行为统计数据，不可恢复。") },
+            text = { Text("将同时删除应用私有目录与内存中的全部行为统计及待机掉电记录，不可恢复。") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -321,7 +407,12 @@ fun BehaviorInsightsScreen(
 }
 
 @Composable
-private fun HintCard(hint: BehaviorInsightHint) {
+private fun ActionableHintCard(
+    hint: BehaviorInsightHint,
+    onAdopt: () -> Unit,
+    onDismiss: () -> Unit,
+    onLock: () -> Unit
+) {
     val ext = LocalNoctisColors.current
     val cs = MaterialTheme.colorScheme
     val (badgeText, tint) = when (hint.kind) {
@@ -331,31 +422,148 @@ private fun HintCard(hint: BehaviorInsightHint) {
         else -> "疑似依赖" to ext.violet
     }
     NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AppIconImage(hint.packageName, hint.label, false, size = 36.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        hint.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    NoctisPillBadge(badgeText, tint)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppIconImage(hint.packageName, hint.label, false, size = 36.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            hint.label,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        NoctisPillBadge(badgeText, tint)
+                    }
+                    Text(hint.summary, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
+                    Text(hint.suggestedAction, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
                 }
-                Text(hint.summary, style = MaterialTheme.typography.bodySmall, color = cs.onSurface)
-                Text(hint.suggestedAction, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onAdopt,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1.2f)
+                ) {
+                    Icon(Icons.Outlined.Check, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("一键采纳", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    Icon(Icons.Outlined.Close, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("忽略", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onLock,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(0.9f)
+                ) {
+                    Icon(Icons.Outlined.Lock, null, Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("锁定", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StandbyDrainSessionCard(
+    session: StandbyDrainSession,
+    appLabelByPkg: Map<String, String>
+) {
+    val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
+    val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    val rate = session.drainPerHourPct
+    val rateTint = when {
+        rate >= 2.0f -> ext.rose
+        rate >= 1.0f -> ext.amber
+        else -> ext.emerald
+    }
+    val durText = if (session.durationMinutes >= 60) {
+        "${session.durationMinutes / 60}h ${session.durationMinutes % 60}m"
+    } else "${session.durationMinutes}m"
+
+    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column {
+                    Text(
+                        "${fmt.format(Date(session.startMs))} · 待机 $durText",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "电量 ${session.startBatteryPct}% → ${session.endBatteryPct}%（-${session.drainPct}%）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                NoctisPillBadge(
+                    text = String.format(Locale.US, "%.1f%%/h", rate),
+                    tint = rateTint
+                )
+            }
+            if (session.topOffenders.isNotEmpty()) {
+                NoctisDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    session.topOffenders.take(4).forEach { off ->
+                        val label = appLabelByPkg[off.packageName] ?: off.packageName.substringAfterLast('.')
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconImage(off.packageName, label, false, size = 28.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            val detail = buildList {
+                                if (off.wakelocks > 0) add("唤醒锁 ${off.wakelocks}")
+                                if (off.alarms > 0) add("定时 ${off.alarms}")
+                                if (off.bgWakes > 0) add("后台 ${off.bgWakes}")
+                            }.joinToString(" · ")
+                            Text(
+                                detail,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -389,6 +597,7 @@ private fun BehaviorProfileCard(p: AppBehaviorProfile) {
                         )
                         if (p.inSmartFreeze) NoctisPillBadge("已冻结名单", ext.frost)
                         if (p.inResident) NoctisPillBadge("常驻", ext.emerald)
+                        if (p.insightLocked) NoctisPillBadge("已锁定", ext.amber)
                     }
                     Text(
                         p.packageName,
@@ -407,6 +616,7 @@ private fun BehaviorProfileCard(p: AppBehaviorProfile) {
                     add(if (p.daysSinceLastUse == 0) "今天用过" else "${p.daysSinceLastUse} 天前用过")
                 }
                 if (p.bgBlocked > 0) add("拦自启 ${p.bgBlocked}")
+                if (p.alarms > 0) add("定时唤醒 ${p.alarms}")
                 if (p.unfreezes > 0) add("解冻 ${p.unfreezes}")
                 if (p.quickUnfreezes > 0) add("5分内秒醒 ${p.quickUnfreezes}")
                 if (p.peakPssMb > 0) add("峰值 ${p.peakPssMb}MB")

@@ -36,7 +36,7 @@ enum class FeatureRoute(val title: String) {
     TRAMPOLINE("移花接木"),
     PROFILES("情景模式"),
     SMART_STANDBY("乖巧模式"),
-    WAKELOCK_BLOCKER("唤醒锁拦截"),
+    WAKELOCK_BLOCKER("唤醒与省电治理"),
     DUAL_APPS("经典双开"),
     LAUNCH_OTHER_APP("打开其他应用"),
     RESIDENT("后台保护"),

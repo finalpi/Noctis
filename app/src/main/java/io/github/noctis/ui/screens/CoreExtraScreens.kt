@@ -1,10 +1,13 @@
 package io.github.noctis.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.StopCircle
@@ -32,10 +36,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +56,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.model.ArtCompileMode
+import io.github.noctis.model.LaunchOtherAppMode
+import io.github.noctis.model.PrivacyCheatEntry
+import io.github.noctis.model.SensorOffMode
 import io.github.noctis.root.ComponentType
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
@@ -63,6 +73,7 @@ import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
@@ -241,6 +252,7 @@ fun AllAppsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppDetailScreen(
     state: MainUiState,
@@ -255,10 +267,16 @@ fun AppDetailScreen(
         }
         return
     }
+    LaunchedEffect(app.userPkg) {
+        if (state.behaviorInsights == null) vm.refreshBehaviorInsights()
+    }
     val cfg = state.config
     var subTab by remember { mutableIntStateOf(0) }
     var compFilter by remember { mutableStateOf<ComponentType?>(null) }
     var compQuery by remember { mutableStateOf("") }
+    val appProfile = remember(state.behaviorInsights, app.userPkg.packageName) {
+        state.behaviorInsights?.profiles?.firstOrNull { it.packageName == app.userPkg.packageName }
+    }
 
     Column(Modifier.fillMaxSize()) {
         // Compact App Header + Equal-Width 4-Action Toolbar
@@ -337,38 +355,249 @@ fun AppDetailScreen(
 
         when (subTab) {
             0 -> {
-                val policies = listOf(
+                val bgPolicies = listOf(
                     Triple("智能冻结", PkgSetRuleKind.SMART_FREEZE, app.userPkg in cfg.smartFreezePkgs),
                     Triple("按需自动解冻", PkgSetRuleKind.ENABLE_ON_LAUNCH, app.userPkg in cfg.enableOnLaunchPkgs),
-                    Triple("后台运行限制", PkgSetRuleKind.BG_RESTRICT, app.userPkg in cfg.bgRestrictPkgs),
-                    Triple("任务清理（划卡即清）", PkgSetRuleKind.TASK_REMOVAL_CLEAN, app.userPkg in cfg.taskRemovalCleanPkgs),
+                    Triple("乖巧休眠", PkgSetRuleKind.SMART_STANDBY, app.userPkg in cfg.smartStandbyPkgs),
+                    Triple("息屏后台强停", PkgSetRuleKind.BG_RESTRICT, app.userPkg in cfg.bgRestrictPkgs),
                     Triple("后台启动拦截", PkgSetRuleKind.START_BLOCK, app.userPkg in cfg.startBlockPkgs),
-                    Triple("乖巧模式", PkgSetRuleKind.SMART_STANDBY, app.userPkg in cfg.smartStandbyPkgs),
-                    Triple("后台保护（常驻白名单）", PkgSetRuleKind.RESIDENT, app.userPkg in cfg.residentPkgs),
+                    Triple("任务清理（划卡即清）", PkgSetRuleKind.TASK_REMOVAL_CLEAN, app.userPkg in cfg.taskRemovalCleanPkgs),
+                    Triple("后台保护（常驻白名单）", PkgSetRuleKind.RESIDENT, app.userPkg in cfg.residentPkgs)
+                )
+                val protectPolicies = listOf(
                     Triple("应用锁", PkgSetRuleKind.APP_LOCK, app.userPkg in cfg.appLockPkgs),
-                    Triple("卡片模糊", PkgSetRuleKind.TASK_BLUR, app.userPkg in cfg.taskBlurPkgs),
-                    Triple("关闭传感器", PkgSetRuleKind.SENSOR_OFF, app.userPkg in cfg.sensorOffPkgSet()),
+                    Triple("多任务卡片模糊", PkgSetRuleKind.TASK_BLUR, app.userPkg in cfg.taskBlurPkgs),
+                    Triple("隐私权限提醒", PkgSetRuleKind.OPS_REMINDER_PKG, app.userPkg in cfg.opsReminderPkgs),
                     Triple("阻止卸载", PkgSetRuleKind.PREVENT_UNINSTALL, app.userPkg in cfg.preventUninstallPkgs),
                     Triple("阻止清除数据", PkgSetRuleKind.PREVENT_CLEAR_DATA, app.userPkg in cfg.preventClearDataPkgs),
-                    Triple("阻止更新", PkgSetRuleKind.PREVENT_UPDATE, app.userPkg in cfg.preventUpdatePkgs),
+                    Triple("阻止更新", PkgSetRuleKind.PREVENT_UPDATE, app.userPkg in cfg.preventUpdatePkgs)
+                )
+                val extraPolicies = listOf(
                     Triple("最近任务强制隐藏", PkgSetRuleKind.RECENT_EXCLUDE, app.userPkg in cfg.recentForceExcludePkgs),
                     Triple("最近任务强制显示", PkgSetRuleKind.RECENT_INCLUDE, app.userPkg in cfg.recentForceIncludePkgs),
                     Triple("息屏通知亮屏", PkgSetRuleKind.LIGHT_ON_NOTIFICATION, app.userPkg in cfg.lightOnNotificationPkgs)
                 )
+                val curSensorMode = cfg.sensorOffModes[app.userPkg] ?: SensorOffMode.DEFAULT
+                val curLoaRule = cfg.launchOtherAppRules[app.userPkg]
+                val curLoaMode = curLoaRule?.mode ?: LaunchOtherAppMode.ALLOW
+                val curCheat = cfg.privacyCheats[app.userPkg] ?: PrivacyCheatEntry()
+                val vgChecked = if (cfg.virtualGalleryGlobalMode) {
+                    app.userPkg in cfg.virtualGalleryWhitelistPkgs
+                } else {
+                    app.userPkg in cfg.virtualGalleryTargetPkgs
+                }
+                val isInsightLocked = app.userPkg.packageName in cfg.insightLockedPkgs
+
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    item {
+                    // Local Behavior Profile Mini-Card
+                    item(key = "app_profile_card") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Insights, null, tint = ext.emerald, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "本地行为画像（近 ${cfg.telemetryRetentionDays} 天）",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isInsightLocked) NoctisPillBadge("已锁定策略", ext.amber)
+                                }
+                                if (appProfile != null) {
+                                    val stats = buildList {
+                                        add("启动 ${appProfile.launches} 次")
+                                        if (appProfile.foregroundMinutes > 0) add("前台 ${appProfile.foregroundMinutes}m")
+                                        if (appProfile.daysSinceLastUse >= 0) {
+                                            add(if (appProfile.daysSinceLastUse == 0) "今天用过" else "${appProfile.daysSinceLastUse}天前")
+                                        }
+                                        if (appProfile.bgBlocked > 0) add("拦自启 ${appProfile.bgBlocked}")
+                                        if (appProfile.alarms > 0) add("定时唤醒 ${appProfile.alarms}")
+                                        if (appProfile.quickUnfreezes > 0) add("5分内秒醒 ${appProfile.quickUnfreezes}")
+                                        if (appProfile.peakPssMb > 0) add("峰值 ${appProfile.peakPssMb}MB")
+                                    }
+                                    Text(
+                                        stats.joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (appProfile.tags.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            appProfile.tags.forEach { tag ->
+                                                NoctisPillBadge(tag, if (tag.contains("摩擦")) ext.amber else ext.frost)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Text(
+                                        "暂无该应用的行为记录，正常使用手机后将自动积累统计",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                NoctisDivider()
+                                NoctisSwitchRow(
+                                    title = "锁定策略（不再生成自动优化建议）",
+                                    subtitle = "同时标记给局域网 AI，避免反复推荐修改此应用",
+                                    checked = isInsightLocked,
+                                    onCheckedChange = { vm.toggleInsightLockPackage(app.userPkg.packageName) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 1: Background & Freeze
+                    item(key = "hdr_bg") { NoctisSectionHeader("后台与冻结") }
+                    item(key = "card_bg") {
                         NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                            policies.forEachIndexed { idx, (label, kind, checked) ->
+                            bgPolicies.forEachIndexed { idx, (label, kind, checked) ->
                                 if (idx > 0) NoctisDivider(insetStart = 16.dp)
                                 NoctisSwitchRow(
                                     title = label,
                                     checked = checked,
                                     onCheckedChange = { vm.togglePkgRule(kind, app.userPkg) }
                                 )
+                            }
+                        }
+                    }
+
+                    // Group 2: Sensor & App Jump
+                    item(key = "hdr_sensor_jump") { NoctisSectionHeader("防摇一摇与跳转管控") }
+                    item(key = "card_sensor_jump") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text("关闭传感器（拦截摇一摇广告）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                NoctisInlineOptionRow(
+                                    options = listOf("默认", "启动时关", "始终关闭"),
+                                    selectedIndex = SensorOffMode.entries.indexOf(curSensorMode).coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        vm.setSensorOffMode(app.userPkg, SensorOffMode.entries[idx])
+                                    }
+                                )
+                                NoctisDivider()
+                                Text("打开其他应用权限", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                NoctisInlineOptionRow(
+                                    options = listOf("允许", "询问", "白名单", "禁止"),
+                                    selectedIndex = LaunchOtherAppMode.entries.indexOf(curLoaMode).coerceAtLeast(0),
+                                    onSelect = { idx ->
+                                        vm.setLaunchOtherAppRule(app.userPkg, LaunchOtherAppMode.entries[idx])
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 3: Privacy & Protection
+                    item(key = "hdr_priv") { NoctisSectionHeader("隐私与防误操作") }
+                    item(key = "card_priv") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                            NoctisSwitchRow(
+                                title = if (cfg.virtualGalleryGlobalMode) "虚拟相册白名单（放行全部照片）" else "启用虚拟相册隔离",
+                                subtitle = if (cfg.virtualGalleryGlobalMode) "当前为全局隔离模式，开启则允许该应用查看全部相册" else "仅允许该应用查看指定目录与临时放行照片",
+                                checked = vgChecked,
+                                onCheckedChange = { want ->
+                                    vm.updateConfig { c ->
+                                        if (c.virtualGalleryGlobalMode) {
+                                            val next = if (want) c.virtualGalleryWhitelistPkgs + app.userPkg else c.virtualGalleryWhitelistPkgs - app.userPkg
+                                            c.copy(virtualGalleryWhitelistPkgs = next)
+                                        } else {
+                                            val next = if (want) c.virtualGalleryTargetPkgs + app.userPkg else c.virtualGalleryTargetPkgs - app.userPkg
+                                            c.copy(virtualGalleryTargetPkgs = next)
+                                        }
+                                    }
+                                }
+                            )
+                            NoctisDivider(insetStart = 16.dp)
+                            NoctisSwitchRow(
+                                title = "隐藏已安装应用列表（隐匿）",
+                                checked = curCheat.hideInstalledApps,
+                                onCheckedChange = { hide ->
+                                    vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideInstalledApps = hide))
+                                }
+                            )
+                            protectPolicies.forEach { (label, kind, checked) ->
+                                NoctisDivider(insetStart = 16.dp)
+                                NoctisSwitchRow(
+                                    title = label,
+                                    checked = checked,
+                                    onCheckedChange = { vm.togglePkgRule(kind, app.userPkg) }
+                                )
+                            }
+                        }
+                    }
+
+                    // Group 4: Recents, Notifications & Quick ART DexOpt
+                    item(key = "hdr_extra") { NoctisSectionHeader("最近任务、通知与 ART 编译") }
+                    item(key = "card_extra") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                            extraPolicies.forEachIndexed { idx, (label, kind, checked) ->
+                                if (idx > 0) NoctisDivider(insetStart = 16.dp)
+                                NoctisSwitchRow(
+                                    title = label,
+                                    checked = checked,
+                                    onCheckedChange = { vm.togglePkgRule(kind, app.userPkg) }
+                                )
+                            }
+                            NoctisDivider(insetStart = 16.dp)
+                            NoctisSwitchRow(
+                                title = "推送代收（实验性）",
+                                subtitle = "可能存在漏推或丢消息风险",
+                                checked = app.userPkg in cfg.imRelayPkgs,
+                                onCheckedChange = { want ->
+                                    vm.updateConfig { c ->
+                                        val next = if (want) c.imRelayPkgs + app.userPkg else c.imRelayPkgs - app.userPkg
+                                        c.copy(imRelayPkgs = next)
+                                    }
+                                }
+                            )
+                            NoctisDivider(insetStart = 16.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        vm.runArtCompileBatch(
+                                            listOf(app.userPkg.packageName),
+                                            ArtCompileMode.SPEED_PROFILE,
+                                            force = false
+                                        )
+                                    },
+                                    enabled = !state.artCompileProgress.running && state.hasBackend,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("ART 流畅均衡", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.runArtCompileBatch(
+                                            listOf(app.userPkg.packageName),
+                                            ArtCompileMode.SPACE_PROFILE,
+                                            force = true
+                                        )
+                                    },
+                                    enabled = !state.artCompileProgress.running && state.hasBackend,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("ART 省内存编译", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }

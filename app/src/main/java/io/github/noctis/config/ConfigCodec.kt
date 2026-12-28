@@ -204,6 +204,8 @@ object ConfigCodec {
 
         obj.put("wakelockBlockerEnabled", config.wakelockBlockerEnabled)
         obj.put("blockedWakelocks", JSONArray(config.blockedWakelocks.sorted()))
+        obj.put("alarmBlockerEnabled", config.alarmBlockerEnabled)
+        obj.put("blockedAlarms", JSONArray(config.blockedAlarms.sorted()))
 
         obj.put("launchOtherAppEnabled", config.launchOtherAppEnabled)
         val loaObj = JSONObject()
@@ -285,6 +287,8 @@ object ConfigCodec {
 
         obj.put("telemetryEnabled", config.telemetryEnabled)
         obj.put("telemetryRetentionDays", config.telemetryRetentionDays.coerceIn(7, 180))
+        obj.put("insightLockedPkgs", JSONArray(config.insightLockedPkgs.sorted()))
+        obj.put("insightDismissedKeys", JSONArray(config.insightDismissedKeys.sorted()))
 
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
@@ -548,6 +552,8 @@ object ConfigCodec {
                 profileRules = profRules,
                 wakelockBlockerEnabled = obj.optBoolean("wakelockBlockerEnabled", false),
                 blockedWakelocks = decodeStringSet(obj.optJSONArray("blockedWakelocks")),
+                alarmBlockerEnabled = obj.optBoolean("alarmBlockerEnabled", false),
+                blockedAlarms = decodeStringSet(obj.optJSONArray("blockedAlarms")),
                 launchOtherAppEnabled = obj.optBoolean("launchOtherAppEnabled", false),
                 launchOtherAppRules = loaRules,
                 shortcutCleanerEnabled = obj.optBoolean("shortcutCleanerEnabled", false),
@@ -581,6 +587,8 @@ object ConfigCodec {
                 memAutoCleanChildOnScreenOff = obj.optBoolean("memAutoCleanChildOnScreenOff", false),
                 telemetryEnabled = obj.optBoolean("telemetryEnabled", true),
                 telemetryRetentionDays = obj.optInt("telemetryRetentionDays", 30).coerceIn(7, 180),
+                insightLockedPkgs = decodeStringSet(obj.optJSONArray("insightLockedPkgs")),
+                insightDismissedKeys = decodeStringSet(obj.optJSONArray("insightDismissedKeys")),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {
@@ -607,6 +615,7 @@ object ConfigCodec {
         obj.put("forceStopCount", status.forceStopCount)
         obj.put("startBlockedCount", status.startBlockedCount)
         obj.put("wakelockBlockedCount", status.wakelockBlockedCount)
+        obj.put("alarmBlockedCount", status.alarmBlockedCount)
         obj.put("launchOtherBlockedCount", status.launchOtherBlockedCount)
         obj.put("appLockInterceptCount", status.appLockInterceptCount)
         obj.put("trampolineCount", status.trampolineCount)
@@ -618,6 +627,7 @@ object ConfigCodec {
 
         obj.put("heldWakeLocks", JSONArray(status.heldWakeLocks))
         obj.put("seenWakelocks", JSONArray(status.seenWakelocks))
+        obj.put("seenAlarms", JSONArray(status.seenAlarms))
         obj.put("seenShortcuts", JSONArray(status.seenShortcuts))
 
         val srArr = JSONArray()
@@ -763,6 +773,7 @@ object ConfigCodec {
                 forceStopCount = obj.optInt("forceStopCount", 0),
                 startBlockedCount = obj.optInt("startBlockedCount", 0),
                 wakelockBlockedCount = obj.optInt("wakelockBlockedCount", 0),
+                alarmBlockedCount = obj.optInt("alarmBlockedCount", 0),
                 launchOtherBlockedCount = obj.optInt("launchOtherBlockedCount", 0),
                 appLockInterceptCount = obj.optInt("appLockInterceptCount", 0),
                 trampolineCount = obj.optInt("trampolineCount", 0),
@@ -773,6 +784,7 @@ object ConfigCodec {
                 standbyCount = obj.optInt("standbyCount", 0),
                 heldWakeLocks = decodeStringList(obj.optJSONArray("heldWakeLocks")),
                 seenWakelocks = decodeStringList(obj.optJSONArray("seenWakelocks")),
+                seenAlarms = decodeStringList(obj.optJSONArray("seenAlarms")),
                 seenShortcuts = decodeStringList(obj.optJSONArray("seenShortcuts")),
                 startRecords = startRecs,
                 privacyEvents = privEvents,

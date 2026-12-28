@@ -11,6 +11,7 @@ import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.ArtCompileMode
+import io.github.noctis.model.BehaviorInsightHint
 import io.github.noctis.model.BehaviorInsightsEngine
 import io.github.noctis.model.BehaviorInsightsReport
 import io.github.noctis.model.BuiltinProfileTemplates
@@ -1421,11 +1422,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    // --- WakeLock Blocker ---
+    // --- WakeLock & Alarm Blocker ---
     fun toggleBlockedWakeLock(key: String) {
         updateConfig { cfg ->
             val next = if (key in cfg.blockedWakelocks) cfg.blockedWakelocks - key else cfg.blockedWakelocks + key
             cfg.copy(blockedWakelocks = next)
+        }
+    }
+
+    fun toggleBlockedAlarm(key: String) {
+        updateConfig { cfg ->
+            val next = if (key in cfg.blockedAlarms) cfg.blockedAlarms - key else cfg.blockedAlarms + key
+            cfg.copy(blockedAlarms = next, alarmBlockerEnabled = cfg.alarmBlockerEnabled || next.isNotEmpty())
         }
     }
 
@@ -2235,6 +2243,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshBehaviorInsights()
             _uiState.update { it.copy(message = "已彻底清空全部本地行为统计记录") }
         }
+    }
+
+    fun adoptInsightHint(hint: BehaviorInsightHint) {
+        val target = UserPkg(0, hint.packageName)
+        val notice = when (hint.kind) {
+            "UNFREEZE_FRICTION" -> {
+                updateConfig { cfg ->
+                    cfg.copy(
+                        smartFreezePkgs = cfg.smartFreezePkgs - target,
+                        smartStandbyEnabled = true,
+                        smartStandbyPkgs = cfg.smartStandbyPkgs + target
+                    )
+                }
+                "已将「${hint.label}」移出冻结并转入乖巧休眠"
+            }
+            "FREEZE_CANDIDATE" -> {
+                updateConfig { cfg ->
+                    cfg.copy(
+                        smartFreezePkgs = cfg.smartFreezePkgs + target,
+                        enableOnLaunchPkgs = cfg.enableOnLaunchPkgs + target
+                    )
+                }
+                "已将「${hint.label}」加入智能冻结（挂起）"
+            }
+            "BG_ACTIVE" -> {
+                updateConfig { cfg ->
+                    cfg.copy(
+                        bgRestrictPkgs = cfg.bgRestrictPkgs + target,
+                        startBlockerEnabled = true,
+                        startBlockPkgs = cfg.startBlockPkgs + target
+                    )
+                }
+                "已将「${hint.label}」加入息屏强停与后台启动拦截"
+            }
+            "DEPENDENCY_HINT" -> {
+                if (hint.secondaryPackage.isNotBlank()) {
+                    val dep = UserPkg(0, hint.secondaryPackage)
+                    updateConfig { cfg ->
+                        val existing = cfg.freezeDependencies[target].orEmpty()
+                        cfg.copy(freezeDependencies = cfg.freezeDependencies + (target to (existing + dep)))
+                    }
+                    "已添加冻结自动解冻依赖：${hint.label}"
+                } else "依赖目标为空"
+            }
+            else -> "已采纳建议"
+        }
+        refreshBehaviorInsights()
+        _uiState.update { it.copy(message = notice) }
+    }
+
+    fun dismissInsightHint(hint: BehaviorInsightHint) {
+        updateConfig { cfg ->
+            cfg.copy(insightDismissedKeys = cfg.insightDismissedKeys + hint.hintKey)
+        }
+        refreshBehaviorInsights()
+        _uiState.update { it.copy(message = "已忽略该条建议") }
+    }
+
+    fun toggleInsightLockPackage(pkg: String) {
+        val wasLocked = pkg in _uiState.value.config.insightLockedPkgs
+        updateConfig { cfg ->
+            val next = if (wasLocked) cfg.insightLockedPkgs - pkg else cfg.insightLockedPkgs + pkg
+            cfg.copy(insightLockedPkgs = next)
+        }
+        refreshBehaviorInsights()
+        _uiState.update {
+            it.copy(message = if (wasLocked) "已解除该应用的策略锁定" else "已锁定策略：端侧与 AI 不再建议修改该应用")
+        }
+    }
+
+    fun resetDismissedInsights() {
+        updateConfig { cfg -> cfg.copy(insightDismissedKeys = emptySet()) }
+        refreshBehaviorInsights()
+        _uiState.update { it.copy(message = "已恢复所有被忽略的建议") }
     }
 
     fun refreshMemoryOptSnapshot() {

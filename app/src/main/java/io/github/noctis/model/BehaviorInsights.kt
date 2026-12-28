@@ -24,6 +24,7 @@ data class DailyAppTelemetry(
     val bgBlocked: Int = 0,
     val forceStops: Int = 0,
     val childCleans: Int = 0,
+    val alarms: Int = 0,
     val peakPssMb: Int = 0,
     val lastSeenMs: Long = 0L
 ) {
@@ -41,6 +42,7 @@ data class DailyAppTelemetry(
             bgBlocked = bgBlocked + other.bgBlocked,
             forceStops = forceStops + other.forceStops,
             childCleans = childCleans + other.childCleans,
+            alarms = alarms + other.alarms,
             peakPssMb = maxOf(peakPssMb, other.peakPssMb),
             lastSeenMs = maxOf(lastSeenMs, other.lastSeenMs)
         )
@@ -58,6 +60,7 @@ data class DailyAppTelemetry(
             bgBlocked == other.bgBlocked &&
             forceStops == other.forceStops &&
             childCleans == other.childCleans &&
+            alarms == other.alarms &&
             peakPssMb == other.peakPssMb &&
             lastSeenMs == other.lastSeenMs
     }
@@ -72,10 +75,33 @@ data class DailyAppTelemetry(
         r = 31 * r + bgBlocked
         r = 31 * r + forceStops
         r = 31 * r + childCleans
+        r = 31 * r + alarms
         r = 31 * r + peakPssMb
         r = 31 * r + lastSeenMs.hashCode()
         return r
     }
+}
+
+data class DrainOffender(
+    val packageName: String,
+    val wakelocks: Int = 0,
+    val alarms: Int = 0,
+    val bgWakes: Int = 0
+) {
+    val score: Int get() = wakelocks * 3 + alarms * 2 + bgWakes
+}
+
+data class StandbyDrainSession(
+    val startMs: Long,
+    val endMs: Long,
+    val durationMinutes: Int,
+    val startBatteryPct: Int,
+    val endBatteryPct: Int,
+    val drainPct: Int,
+    val topOffenders: List<DrainOffender> = emptyList()
+) {
+    val drainPerHourPct: Float
+        get() = if (durationMinutes > 0) (drainPct * 60f) / durationMinutes else 0f
 }
 
 /**
@@ -84,6 +110,7 @@ data class DailyAppTelemetry(
 data class TelemetryStore(
     val days: Map<String, Map<String, DailyAppTelemetry>> = emptyMap(), // yyyy-MM-dd -> pkg -> stats
     val coLaunches: Map<String, Int> = emptyMap(), // "pkgA->pkgB" -> count
+    val standbySessions: List<StandbyDrainSession> = emptyList(),
     val trimSessions: Int = 0,
     val totalTrimFreedMb: Long = 0L,
     val updatedAtMs: Long = 0L
@@ -110,7 +137,9 @@ data class AppBehaviorProfile(
     val bgBlocked: Int,
     val forceStops: Int,
     val childCleans: Int,
+    val alarms: Int = 0,
     val peakPssMb: Int,
+    val insightLocked: Boolean = false,
     val tags: List<String>
 )
 
@@ -128,8 +157,11 @@ data class BehaviorInsightHint(
     val packageName: String,
     val label: String,
     val summary: String,
-    val suggestedAction: String
-)
+    val suggestedAction: String,
+    val secondaryPackage: String = ""
+) {
+    val hintKey: String get() = "$kind:$packageName${if (secondaryPackage.isNotBlank()) "->$secondaryPackage" else ""}"
+}
 
 data class BehaviorInsightsReport(
     val retentionDays: Int,
@@ -139,7 +171,10 @@ data class BehaviorInsightsReport(
     val totalTrimFreedMb: Long,
     val profiles: List<AppBehaviorProfile>,
     val coLaunchPairs: List<CoLaunchPair>,
+    val standbySessions: List<StandbyDrainSession>,
     val hints: List<BehaviorInsightHint>,
+    val lockedPackages: Set<String> = emptySet(),
+    val dismissedHintKeys: Set<String> = emptySet(),
     val generatedAtMs: Long
 )
 
@@ -195,9 +230,17 @@ object BehaviorInsightsEngine {
             .take(MAX_CO_LAUNCH_PAIRS)
             .associate { it.key to it.value }
 
+        val cutoffMs = cal.timeInMillis
+        val mergedSessions = (current.standbySessions + delta.standbySessions)
+            .filter { it.endMs >= cutoffMs }
+            .distinctBy { it.startMs to it.endMs }
+            .sortedByDescending { it.endMs }
+            .take(30)
+
         return TelemetryStore(
             days = mergedDays.entries.sortedBy { it.key }.associate { it.key to it.value },
             coLaunches = trimmedCo,
+            standbySessions = mergedSessions,
             trimSessions = current.trimSessions + delta.trimSessions,
             totalTrimFreedMb = current.totalTrimFreedMb + delta.totalTrimFreedMb,
             updatedAtMs = nowMs
@@ -232,6 +275,7 @@ object BehaviorInsightsEngine {
             var bgBlocked = 0
             var forceStops = 0
             var childCleans = 0
+            var alarms = 0
             var peakPssMb = 0
             var lastSeenMs = 0L
         }
@@ -250,6 +294,7 @@ object BehaviorInsightsEngine {
                 a.bgBlocked += d.bgBlocked
                 a.forceStops += d.forceStops
                 a.childCleans += d.childCleans
+                a.alarms += d.alarms
                 if (d.peakPssMb > a.peakPssMb) a.peakPssMb = d.peakPssMb
                 if (d.lastSeenMs > a.lastSeenMs) a.lastSeenMs = d.lastSeenMs
             }
@@ -314,7 +359,9 @@ object BehaviorInsightsEngine {
                 bgBlocked = a.bgBlocked,
                 forceStops = a.forceStops,
                 childCleans = a.childCleans,
+                alarms = a.alarms,
                 peakPssMb = a.peakPssMb,
+                insightLocked = pkg in config.insightLockedPkgs,
                 tags = tags
             )
         }.sortedWith(
@@ -348,19 +395,29 @@ object BehaviorInsightsEngine {
             .sortedByDescending { it.count }
             .take(15)
 
-        // High-confidence structured hints (for both user view & AI consumption)
+        // High-confidence structured hints (respecting user-locked apps & dismissed hints)
+        val locked = config.insightLockedPkgs
+        val dismissed = config.insightDismissedKeys
         val hints = mutableListOf<BehaviorInsightHint>()
-        profiles.filter { it.inSmartFreeze && it.quickUnfreezes >= 3 }.take(6).forEach { p ->
-            hints += BehaviorInsightHint(
-                kind = "UNFREEZE_FRICTION",
-                packageName = p.packageName,
-                label = p.label,
-                summary = "冻结后 5 分钟内被快速唤醒 ${p.quickUnfreezes} 次（共解冻 ${p.unfreezes} 次）",
-                suggestedAction = "建议移出智能冻结，改用「乖巧休眠」以减少等待与打断"
+        fun addHintIfAllowed(hint: BehaviorInsightHint) {
+            if (hint.packageName in locked) return
+            if (hint.secondaryPackage.isNotBlank() && hint.secondaryPackage in locked) return
+            if (hint.hintKey in dismissed) return
+            hints += hint
+        }
+        profiles.filter { it.inSmartFreeze && it.quickUnfreezes >= 3 && it.packageName !in locked }.take(6).forEach { p ->
+            addHintIfAllowed(
+                BehaviorInsightHint(
+                    kind = "UNFREEZE_FRICTION",
+                    packageName = p.packageName,
+                    label = p.label,
+                    summary = "冻结后 5 分钟内被快速唤醒 ${p.quickUnfreezes} 次（共解冻 ${p.unfreezes} 次）",
+                    suggestedAction = "建议移出智能冻结，改用「乖巧休眠」以减少等待与打断"
+                )
             )
         }
         profiles.filter {
-            !it.isSystem && !it.inSmartFreeze && !it.inResident &&
+            !it.isSystem && !it.inSmartFreeze && !it.inResident && it.packageName !in locked &&
                 ((it.daysSinceLastUse >= 7 && it.launches <= 1 && (it.bgBlocked >= 5 || it.peakPssMb >= 150 || it.isRunning)) ||
                     (it.launches <= 2 && it.bgBlocked >= 15))
         }.take(8).forEach { p ->
@@ -369,30 +426,42 @@ object BehaviorInsightsEngine {
                 if (p.bgBlocked > 0) append("，后台拦截 ${p.bgBlocked} 次")
                 if (p.peakPssMb > 0) append("，峰值内存 ${p.peakPssMb} MB")
             }
-            hints += BehaviorInsightHint(
-                kind = "FREEZE_CANDIDATE",
-                packageName = p.packageName,
-                label = p.label,
-                summary = reason,
-                suggestedAction = "建议加入「智能冻结（挂起）」或「后台运行限制」"
+            addHintIfAllowed(
+                BehaviorInsightHint(
+                    kind = "FREEZE_CANDIDATE",
+                    packageName = p.packageName,
+                    label = p.label,
+                    summary = reason,
+                    suggestedAction = "建议加入「智能冻结（挂起）」或「后台运行限制」"
+                )
             )
         }
-        profiles.filter { !it.isSystem && !it.inBgRestrict && !it.inResident && it.bgBlocked >= 10 }.take(5).forEach { p ->
-            hints += BehaviorInsightHint(
-                kind = "BG_ACTIVE",
-                packageName = p.packageName,
-                label = p.label,
-                summary = "周期内后台自启/子进程活跃（拦截 ${p.bgBlocked} 次，子进程清理 ${p.childCleans} 次）",
-                suggestedAction = "建议加入「息屏强停」与「后台启动拦截」"
+        profiles.filter { !it.isSystem && !it.inBgRestrict && !it.inResident && it.packageName !in locked && (it.bgBlocked >= 10 || it.alarms >= 15) }.take(5).forEach { p ->
+            addHintIfAllowed(
+                BehaviorInsightHint(
+                    kind = "BG_ACTIVE",
+                    packageName = p.packageName,
+                    label = p.label,
+                    summary = buildString {
+                        append("周期内后台活跃（拦自启 ${p.bgBlocked}")
+                        if (p.alarms > 0) append("，定时唤醒 ${p.alarms}")
+                        if (p.childCleans > 0) append("，子进程清理 ${p.childCleans}")
+                        append("）")
+                    },
+                    suggestedAction = "建议加入「息屏强停」与「后台启动拦截」"
+                )
             )
         }
         coPairs.filter { !it.alreadyLinked && it.count >= 3 }.take(5).forEach { pair ->
-            hints += BehaviorInsightHint(
-                kind = "DEPENDENCY_HINT",
-                packageName = pair.fromPackage,
-                label = "${pair.fromLabel} → ${pair.toLabel}",
-                summary = "打开「${pair.fromLabel}」后频繁联动触发「${pair.toLabel}」（${pair.count} 次）",
-                suggestedAction = "如已冻结，建议在冻结依赖中关联 ${pair.fromPackage} -> ${pair.toPackage}"
+            addHintIfAllowed(
+                BehaviorInsightHint(
+                    kind = "DEPENDENCY_HINT",
+                    packageName = pair.fromPackage,
+                    label = "${pair.fromLabel} → ${pair.toLabel}",
+                    summary = "打开「${pair.fromLabel}」后频繁联动触发「${pair.toLabel}」（${pair.count} 次）",
+                    suggestedAction = "一键在冻结依赖中关联 ${pair.fromLabel} → ${pair.toLabel}",
+                    secondaryPackage = pair.toPackage
+                )
             )
         }
 
@@ -404,7 +473,10 @@ object BehaviorInsightsEngine {
             totalTrimFreedMb = store.totalTrimFreedMb,
             profiles = profiles,
             coLaunchPairs = coPairs,
+            standbySessions = store.standbySessions,
             hints = hints,
+            lockedPackages = locked,
+            dismissedHintKeys = dismissed,
             generatedAtMs = nowMs
         )
     }
@@ -429,6 +501,7 @@ object BehaviorInsightsEngine {
                     if (stat.bgBlocked != 0) put("blk", stat.bgBlocked)
                     if (stat.forceStops != 0) put("fs", stat.forceStops)
                     if (stat.childCleans != 0) put("cc", stat.childCleans)
+                    if (stat.alarms != 0) put("al", stat.alarms)
                     if (stat.peakPssMb != 0) put("pss", stat.peakPssMb)
                     if (stat.lastSeenMs != 0L) put("ls", stat.lastSeenMs)
                     if (stat.hourBuckets.any { it > 0 }) {
@@ -448,6 +521,31 @@ object BehaviorInsightsEngine {
         val coObj = JSONObject()
         store.coLaunches.forEach { (k, v) -> if (v > 0) coObj.put(k, v) }
         root.put("coLaunches", coObj)
+
+        val sessArr = JSONArray()
+        store.standbySessions.forEach { sess ->
+            val offArr = JSONArray()
+            sess.topOffenders.forEach { o ->
+                offArr.put(
+                    JSONObject()
+                        .put("pkg", o.packageName)
+                        .put("wl", o.wakelocks)
+                        .put("al", o.alarms)
+                        .put("bg", o.bgWakes)
+                )
+            }
+            sessArr.put(
+                JSONObject()
+                    .put("s", sess.startMs)
+                    .put("e", sess.endMs)
+                    .put("m", sess.durationMinutes)
+                    .put("sb", sess.startBatteryPct)
+                    .put("eb", sess.endBatteryPct)
+                    .put("d", sess.drainPct)
+                    .put("o", offArr)
+            )
+        }
+        root.put("standbySessions", sessArr)
         return root.toString()
     }
 
@@ -485,6 +583,7 @@ object BehaviorInsightsEngine {
                             bgBlocked = s.optInt("blk", 0),
                             forceStops = s.optInt("fs", 0),
                             childCleans = s.optInt("cc", 0),
+                            alarms = s.optInt("al", 0),
                             peakPssMb = s.optInt("pss", 0),
                             lastSeenMs = s.optLong("ls", 0L)
                         )
@@ -501,9 +600,40 @@ object BehaviorInsightsEngine {
                     if (v > 0) co[k] = v
                 }
             }
+            val sessions = mutableListOf<StandbyDrainSession>()
+            root.optJSONArray("standbySessions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val offs = mutableListOf<DrainOffender>()
+                    o.optJSONArray("o")?.let { oa ->
+                        for (j in 0 until oa.length()) {
+                            val item = oa.optJSONObject(j) ?: continue
+                            val p = item.optString("pkg")
+                            if (p.isNotBlank()) {
+                                offs += DrainOffender(
+                                    packageName = p,
+                                    wakelocks = item.optInt("wl", 0),
+                                    alarms = item.optInt("al", 0),
+                                    bgWakes = item.optInt("bg", 0)
+                                )
+                            }
+                        }
+                    }
+                    sessions += StandbyDrainSession(
+                        startMs = o.optLong("s", 0L),
+                        endMs = o.optLong("e", 0L),
+                        durationMinutes = o.optInt("m", 0),
+                        startBatteryPct = o.optInt("sb", 0),
+                        endBatteryPct = o.optInt("eb", 0),
+                        drainPct = o.optInt("d", 0),
+                        topOffenders = offs
+                    )
+                }
+            }
             TelemetryStore(
                 days = days,
                 coLaunches = co,
+                standbySessions = sessions,
                 trimSessions = root.optInt("trimSessions", 0),
                 totalTrimFreedMb = root.optLong("totalTrimFreedMb", 0L),
                 updatedAtMs = root.optLong("updatedAtMs", 0L)
@@ -528,12 +658,42 @@ object BehaviorInsightsEngine {
         put("totalTrimFreedMb", report.totalTrimFreedMb)
         put("generatedAtMs", report.generatedAtMs)
 
+        put("lockedPackages", JSONArray(report.lockedPackages.sorted()))
+        put("dismissedHintKeys", JSONArray(report.dismissedHintKeys.sorted()))
+
+        val drainArr = JSONArray()
+        report.standbySessions.forEach { sess ->
+            val offArr = JSONArray()
+            sess.topOffenders.forEach { o ->
+                offArr.put(
+                    JSONObject()
+                        .put("packageName", o.packageName)
+                        .put("wakelocks", o.wakelocks)
+                        .put("alarms", o.alarms)
+                        .put("bgWakes", o.bgWakes)
+                )
+            }
+            drainArr.put(
+                JSONObject()
+                    .put("startMs", sess.startMs)
+                    .put("endMs", sess.endMs)
+                    .put("durationMinutes", sess.durationMinutes)
+                    .put("startBatteryPct", sess.startBatteryPct)
+                    .put("endBatteryPct", sess.endBatteryPct)
+                    .put("drainPct", sess.drainPct)
+                    .put("drainPerHourPct", String.format(Locale.US, "%.2f", sess.drainPerHourPct).toDouble())
+                    .put("topOffenders", offArr)
+            )
+        }
+        put("standbyDrainSessions", drainArr)
+
         val hintsArr = JSONArray()
         report.hints.forEach { h ->
             hintsArr.put(
                 JSONObject()
                     .put("kind", h.kind)
                     .put("packageName", h.packageName)
+                    .put("secondaryPackage", h.secondaryPackage)
                     .put("label", h.label)
                     .put("summary", h.summary)
                     .put("suggestedAction", h.suggestedAction)
@@ -579,7 +739,9 @@ object BehaviorInsightsEngine {
                     put("bgBlocked", p.bgBlocked)
                     put("forceStops", p.forceStops)
                     put("childCleans", p.childCleans)
+                    put("alarms", p.alarms)
                     put("peakPssMb", p.peakPssMb)
+                    put("insightLocked", p.insightLocked)
                     put("tags", JSONArray(p.tags))
                 }
             )

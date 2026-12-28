@@ -30,6 +30,7 @@ class RuntimeStatusWriter(
     private val audioHistory = ArrayDeque<AudioFocusRecord>(MAX_SUB_RECORDS)
     private val heldWakeLocks = LinkedHashSet<String>()
     private val seenWakelocks = LinkedHashSet<String>()
+    private val seenAlarms = LinkedHashSet<String>()
     private val seenShortcuts = LinkedHashSet<String>()
 
     private var configSource: String = "init"
@@ -38,6 +39,7 @@ class RuntimeStatusWriter(
     private var forceStopCount = 0
     private var startBlockedCount = 0
     private var wakelockBlockedCount = 0
+    private var alarmBlockedCount = 0
     private var launchOtherBlockedCount = 0
     private var appLockInterceptCount = 0
     private var trampolineCount = 0
@@ -75,6 +77,15 @@ class RuntimeStatusWriter(
         val key = "$pkg|$tag"
         val added = synchronized(lock) {
             if (seenWakelocks.size >= MAX_SEEN && key !in seenWakelocks) false else seenWakelocks.add(key)
+        }
+        if (added) scheduleFlush()
+    }
+
+    fun recordSeenAlarm(pkg: String, tag: String) {
+        val cleanTag = tag.replace('|', ' ').take(48)
+        val key = "$pkg|$cleanTag"
+        val added = synchronized(lock) {
+            if (seenAlarms.size >= MAX_SEEN && key !in seenAlarms) false else seenAlarms.add(key)
         }
         if (added) scheduleFlush()
     }
@@ -165,6 +176,7 @@ class RuntimeStatusWriter(
                 EVENT_FORCE_STOP -> forceStopCount++
                 EVENT_START_BLOCK -> startBlockedCount++
                 EVENT_WAKELOCK -> wakelockBlockedCount++
+                EVENT_ALARM -> alarmBlockedCount++
                 EVENT_LAUNCH_OTHER -> launchOtherBlockedCount++
                 EVENT_APPLOCK -> appLockInterceptCount++
                 EVENT_TRAMPOLINE -> trampolineCount++
@@ -201,6 +213,7 @@ class RuntimeStatusWriter(
             forceStopCount = forceStopCount,
             startBlockedCount = startBlockedCount,
             wakelockBlockedCount = wakelockBlockedCount,
+            alarmBlockedCount = alarmBlockedCount,
             launchOtherBlockedCount = launchOtherBlockedCount,
             appLockInterceptCount = appLockInterceptCount,
             trampolineCount = trampolineCount,
@@ -211,6 +224,7 @@ class RuntimeStatusWriter(
             standbyCount = standbyCount,
             heldWakeLocks = ArrayList(heldWakeLocks),
             seenWakelocks = ArrayList(seenWakelocks),
+            seenAlarms = ArrayList(seenAlarms),
             seenShortcuts = ArrayList(seenShortcuts),
             startRecords = ArrayList(startRecords),
             privacyEvents = ArrayList(privacyEvents),
@@ -260,6 +274,7 @@ class RuntimeStatusWriter(
         const val EVENT_FORCE_STOP = "FORCE_STOP"
         const val EVENT_START_BLOCK = "START_BLOCK"
         const val EVENT_WAKELOCK = "WAKELOCK"
+        const val EVENT_ALARM = "ALARM"
         const val EVENT_LAUNCH_OTHER = "LAUNCH_OTHER"
         const val EVENT_APPLOCK = "APPLOCK"
         const val EVENT_TRAMPOLINE = "TRAMPOLINE"

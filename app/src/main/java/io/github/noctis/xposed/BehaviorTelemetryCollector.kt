@@ -3,7 +3,9 @@ package io.github.noctis.xposed
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.BehaviorInsightsEngine
 import io.github.noctis.model.DailyAppTelemetry
+import io.github.noctis.model.DrainOffender
 import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.StandbyDrainSession
 import io.github.noctis.model.TelemetryStore
 import java.io.File
 import java.util.Calendar
@@ -22,10 +24,20 @@ class BehaviorTelemetryCollector(
     private val lock = Any()
     private val days = linkedMapOf<String, LinkedHashMap<String, DailyAppTelemetry>>()
     private val coLaunches = linkedMapOf<String, Int>()
+    private val standbySessions = ArrayList<StandbyDrainSession>()
     private val lastFreezeAtMs = ConcurrentHashMap<String, Long>()
     private var trimSessions = 0
     private var totalTrimFreedMb = 0L
     private var dirty = false
+
+    // Active screen-off standby drain tracking session
+    private var screenOffActive = false
+    private var screenOffStartMs = 0L
+    private var screenOffStartBattPct = -1
+    private var screenOffWasPlugged = false
+    private val sessionWakelocks = linkedMapOf<String, Int>()
+    private val sessionAlarms = linkedMapOf<String, Int>()
+    private val sessionBgWakes = linkedMapOf<String, Int>()
 
     private var lastFgPkg: String? = null
     private var lastFgStartMs: Long = 0L
@@ -109,6 +121,91 @@ class BehaviorTelemetryCollector(
         if (!enabledProvider() || pkg.isBlank() || PolicyEngine.isProtectedCorePackage(pkg)) return
         synchronized(lock) {
             updateLocked(pkg, nowMs) { it.copy(bgBlocked = it.bgBlocked + 1) }
+            if (screenOffActive) {
+                sessionBgWakes[pkg] = (sessionBgWakes[pkg] ?: 0) + 1
+            }
+        }
+    }
+
+    fun recordWakeLockActivity(pkg: String) {
+        if (!enabledProvider() || pkg.isBlank() || PolicyEngine.isProtectedCorePackage(pkg)) return
+        synchronized(lock) {
+            if (screenOffActive) {
+                sessionWakelocks[pkg] = (sessionWakelocks[pkg] ?: 0) + 1
+            }
+        }
+    }
+
+    fun recordAlarmWakeup(pkg: String, nowMs: Long = System.currentTimeMillis()) {
+        if (!enabledProvider() || pkg.isBlank() || PolicyEngine.isProtectedCorePackage(pkg)) return
+        synchronized(lock) {
+            updateLocked(pkg, nowMs) { it.copy(alarms = it.alarms + 1) }
+            if (screenOffActive) {
+                sessionAlarms[pkg] = (sessionAlarms[pkg] ?: 0) + 1
+            }
+        }
+    }
+
+    fun onScreenOffBatterySnapshot(batteryPct: Int, isPlugged: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        if (!enabledProvider()) return
+        synchronized(lock) {
+            screenOffActive = true
+            screenOffStartMs = nowMs
+            screenOffStartBattPct = batteryPct
+            screenOffWasPlugged = isPlugged
+            sessionWakelocks.clear()
+            sessionAlarms.clear()
+            sessionBgWakes.clear()
+        }
+    }
+
+    fun onScreenOnBatterySnapshot(batteryPct: Int, isPlugged: Boolean, nowMs: Long = System.currentTimeMillis()) {
+        if (!enabledProvider()) return
+        synchronized(lock) {
+            if (!screenOffActive) return
+            screenOffActive = false
+            val durationMin = ((nowMs - screenOffStartMs) / 60_000L).toInt()
+            // Only record meaningful unplugged standby intervals (>= 3 minutes)
+            if (durationMin >= 3 && !screenOffWasPlugged && !isPlugged &&
+                screenOffStartBattPct in 0..100 && batteryPct in 0..100
+            ) {
+                val allPkgs = LinkedHashSet<String>().apply {
+                    addAll(sessionWakelocks.keys)
+                    addAll(sessionAlarms.keys)
+                    addAll(sessionBgWakes.keys)
+                }
+                val offenders = allPkgs.map { pkg ->
+                    DrainOffender(
+                        packageName = pkg,
+                        wakelocks = sessionWakelocks[pkg] ?: 0,
+                        alarms = sessionAlarms[pkg] ?: 0,
+                        bgWakes = sessionBgWakes[pkg] ?: 0
+                    )
+                }.filter { it.score > 0 }
+                    .sortedByDescending { it.score }
+                    .take(6)
+
+                val drainPct = (screenOffStartBattPct - batteryPct).coerceAtLeast(0)
+                standbySessions.add(
+                    0,
+                    StandbyDrainSession(
+                        startMs = screenOffStartMs,
+                        endMs = nowMs,
+                        durationMinutes = durationMin,
+                        startBatteryPct = screenOffStartBattPct,
+                        endBatteryPct = batteryPct,
+                        drainPct = drainPct,
+                        topOffenders = offenders
+                    )
+                )
+                while (standbySessions.size > 25) {
+                    standbySessions.removeAt(standbySessions.lastIndex)
+                }
+                dirty = true
+            }
+            sessionWakelocks.clear()
+            sessionAlarms.clear()
+            sessionBgWakes.clear()
         }
     }
 
@@ -180,6 +277,7 @@ class BehaviorTelemetryCollector(
             val store = buildStoreLocked()
             days.clear()
             coLaunches.clear()
+            standbySessions.clear()
             trimSessions = 0
             totalTrimFreedMb = 0L
             dirty = false
@@ -195,6 +293,7 @@ class BehaviorTelemetryCollector(
         synchronized(lock) {
             days.clear()
             coLaunches.clear()
+            standbySessions.clear()
             lastFreezeAtMs.clear()
             trimSessions = 0
             totalTrimFreedMb = 0L
@@ -208,6 +307,7 @@ class BehaviorTelemetryCollector(
     private fun buildStoreLocked(): TelemetryStore = TelemetryStore(
         days = days.mapValues { LinkedHashMap(it.value) },
         coLaunches = LinkedHashMap(coLaunches),
+        standbySessions = ArrayList(standbySessions),
         trimSessions = trimSessions,
         totalTrimFreedMb = totalTrimFreedMb,
         updatedAtMs = System.currentTimeMillis()
@@ -223,6 +323,12 @@ class BehaviorTelemetryCollector(
         }
         saved.coLaunches.forEach { (k, v) ->
             if (v > 0) coLaunches[k] = (coLaunches[k] ?: 0) + v
+        }
+        standbySessions.addAll(saved.standbySessions)
+        if (standbySessions.size > 25) {
+            val trimmed = standbySessions.sortedByDescending { it.endMs }.take(25)
+            standbySessions.clear()
+            standbySessions.addAll(trimmed)
         }
         trimSessions += saved.trimSessions
         totalTrimFreedMb += saved.totalTrimFreedMb

@@ -4,7 +4,10 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.BehaviorInsightsEngine
 import io.github.noctis.model.DailyAppTelemetry
+import io.github.noctis.model.DrainOffender
 import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.StandbyDrainSession
 import io.github.noctis.model.TelemetryStore
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.ManagedAppInfo
@@ -142,10 +145,75 @@ class BehaviorInsightsTest {
 
     @Test
     fun configCodecRoundTripsTelemetryFields() {
-        val orig = NoctisConfig(telemetryEnabled = false, telemetryRetentionDays = 60)
+        val orig = NoctisConfig(
+            telemetryEnabled = false,
+            telemetryRetentionDays = 60,
+            alarmBlockerEnabled = true,
+            blockedAlarms = setOf("com.foo.bar|wakeup_rtc", "com.baz|*"),
+            insightLockedPkgs = setOf("com.tencent.mm"),
+            insightDismissedKeys = setOf("FREEZE_CANDIDATE:com.shop.app")
+        )
         val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(orig))
         assertFalse(decoded.telemetryEnabled)
         assertEquals(60, decoded.telemetryRetentionDays)
+        assertTrue(decoded.alarmBlockerEnabled)
+        assertEquals(orig.blockedAlarms, decoded.blockedAlarms)
+        assertEquals(orig.insightLockedPkgs, decoded.insightLockedPkgs)
+        assertEquals(orig.insightDismissedKeys, decoded.insightDismissedKeys)
         assertEquals("drain_telemetry", NoctisRpcProtocol.CMD_DRAIN_TELEMETRY)
+
+        assertTrue(PolicyEngine.shouldBlockAlarm(decoded, "com.foo.bar", "wakeup_rtc"))
+        assertTrue(PolicyEngine.shouldBlockAlarm(decoded, "com.baz", "anything"))
+        assertFalse(PolicyEngine.shouldBlockAlarm(decoded, "com.android.systemui", "wakeup_rtc"))
+    }
+
+    @Test
+    fun standbyDrainSessionsRoundTripAndLockedOrDismissedHintsAreSuppressed() {
+        val nowMs = 1_800_000_000_000L
+        val session = StandbyDrainSession(
+            startMs = nowMs - 3600_000L,
+            endMs = nowMs,
+            durationMinutes = 60,
+            startBatteryPct = 90,
+            endBatteryPct = 86,
+            drainPct = 4,
+            topOffenders = listOf(DrainOffender("com.heavy.shop", wakelocks = 5, alarms = 8, bgWakes = 3))
+        )
+        val store = TelemetryStore(
+            days = mapOf(
+                "2026-12-28" to mapOf(
+                    "com.chat.app" to DailyAppTelemetry(
+                        launches = 20, freezes = 5, unfreezes = 5, quickUnfreezes = 4, lastSeenMs = nowMs
+                    ),
+                    "com.heavy.shop" to DailyAppTelemetry(
+                        launches = 0, bgBlocked = 22, alarms = 18, peakPssMb = 320, lastSeenMs = nowMs - 10L * 86_400_000L
+                    )
+                )
+            ),
+            standbySessions = listOf(session)
+        )
+
+        val decodedStore = BehaviorInsightsEngine.decodeStore(BehaviorInsightsEngine.encodeStore(store))
+        assertEquals(1, decodedStore.standbySessions.size)
+        assertEquals(4, decodedStore.standbySessions.first().drainPct)
+        assertEquals("com.heavy.shop", decodedStore.standbySessions.first().topOffenders.first().packageName)
+
+        val lockedCfg = NoctisConfig(
+            smartFreezePkgs = setOf(UserPkg(0, "com.chat.app")),
+            insightLockedPkgs = setOf("com.chat.app"),
+            insightDismissedKeys = setOf("FREEZE_CANDIDATE:com.heavy.shop")
+        )
+        val apps = listOf(
+            ManagedAppInfo(UserPkg(0, "com.chat.app"), "聊天", false, false, true, false),
+            ManagedAppInfo(UserPkg(0, "com.heavy.shop"), "重度购物", false, false, false, true)
+        )
+        val report = BehaviorInsightsEngine.buildReport(decodedStore, lockedCfg, apps, nowMs = nowMs)
+        assertFalse(report.hints.any { it.packageName == "com.chat.app" })
+        assertFalse(report.hints.any { it.kind == "FREEZE_CANDIDATE" && it.packageName == "com.heavy.shop" })
+        assertEquals(1, report.standbySessions.size)
+
+        val json = BehaviorInsightsEngine.encodeReportJson(report, true, 2048L)
+        assertEquals(1, json.getJSONArray("standbyDrainSessions").length())
+        assertEquals(1, json.getJSONArray("lockedPackages").length())
     }
 }
