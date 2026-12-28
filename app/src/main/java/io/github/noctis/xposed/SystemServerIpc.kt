@@ -20,6 +20,7 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.MemoryOptPolicy
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
@@ -204,6 +205,10 @@ class SystemServerIpc(
                 statusWriter.recordHook("MediaProvider.virtualGallery", statusText)
                 okBundle()
             }
+            NoctisRpcProtocol.CMD_MEM_SNAPSHOT -> handleMemorySnapshot()
+            NoctisRpcProtocol.CMD_MEM_GENTLE_TRIM -> handleGentleMemoryTrim()
+            NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN -> handleCleanParasiticChildren(args)
+            NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
             else -> errBundle("unknown cmd: $cmd")
         }
     }
@@ -498,6 +503,170 @@ class SystemServerIpc(
             put("availBeforeMb", availBefore)
             put("availAfterMb", availAfter)
             put("totalMb", memAfter.totalMb)
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleMemorySnapshot(): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val cfg = configProvider()
+        val mem = readMemInfo()
+        val protectedPkgs = collectProtectedPackages(ams)
+        val procs = bridge.getRunningAppProcesses(ams)
+        val childProcs = mutableListOf<Pair<ActivityManager.RunningAppProcessInfo, String>>()
+        for (p in procs) {
+            val pname = p.processName ?: continue
+            val userId = p.uid / 100000
+            if (MemoryOptPolicy.isSafeToCleanChild(pname, p.uid, userId, cfg, protectedPkgs)) {
+                val cat = MemoryOptPolicy.classifyParasiticChild(pname) ?: continue
+                childProcs += p to cat
+            }
+        }
+        val pids = childProcs.map { it.first.pid }.toIntArray()
+        val memInfos = if (pids.isNotEmpty()) bridge.getProcessMemoryInfo(ams, pids) else emptyArray()
+        val childrenArr = JSONArray()
+        childProcs.forEachIndexed { idx, (proc, cat) ->
+            val pssKb = memInfos.getOrNull(idx)?.totalPss?.toLong()
+                ?: readProcMemKb(proc.pid).first
+            val basePkg = proc.processName.substringBefore(':')
+            childrenArr.put(
+                JSONObject().apply {
+                    put("pid", proc.pid)
+                    put("uid", proc.uid)
+                    put("userId", proc.uid / 100000)
+                    put("pkg", basePkg)
+                    put("proc", proc.processName)
+                    put("pssKb", pssKb)
+                    put("cat", cat)
+                }
+            )
+        }
+        val obj = JSONObject().apply {
+            put("memTotal", mem.totalMb)
+            put("memUsed", mem.usedMb)
+            put("memAvail", mem.availMb)
+            put("memPct", mem.usedPct)
+            put("swapTotal", mem.swapTotalMb)
+            put("swapUsed", mem.swapUsedMb)
+            put("swapPct", mem.swapUsedPct)
+            put("compactorAvail", bridge.isCachedCompactorAvailable(ams))
+            put("children", childrenArr)
+            put("ts", System.currentTimeMillis())
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleGentleMemoryTrim(): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val cfg = configProvider()
+        val memBefore = readMemInfo()
+        val protectedPkgs = collectProtectedPackages(ams)
+
+        // 1. Send TRIM_MEMORY_COMPLETE (80) to non-foreground/non-protected user processes (NO kill!)
+        val procs = bridge.getRunningAppProcesses(ams)
+        var trimmed = 0
+        val seenProc = hashSetOf<String>()
+        for (p in procs) {
+            if (p.uid < 10000) continue
+            // Skip foreground / visible processes (importance <= IMPORTANCE_VISIBLE == 200)
+            if (p.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) continue
+            val pname = p.processName ?: continue
+            val basePkg = pname.substringBefore(':')
+            val userId = p.uid / 100000
+            if (basePkg in protectedPkgs) continue
+            if (PolicyEngine.isProtectedCorePackage(basePkg)) continue
+            if (UserPkg(userId, basePkg) in cfg.residentPkgs) continue
+            val dedupKey = "$userId:$pname"
+            if (!seenProc.add(dedupKey)) continue
+            if (bridge.trimProcessMemory(ams, pname, userId, 80)) {
+                trimmed++
+            }
+        }
+
+        // 2. Trigger native CachedAppOptimizer ZRAM compaction (MADV_PAGEOUT) on background/cached processes
+        val (compacted, compactorSupported) = bridge.compactBackgroundProcesses(
+            ams = ams,
+            protectedPkgs = protectedPkgs,
+            residentPkgs = cfg.residentPkgs
+        )
+
+        // Wait briefly for apps to drop image/WebView caches & compaction queue to start
+        runCatching { Thread.sleep(450) }
+        val memAfter = readMemInfo()
+        val freedMb = (memAfter.availMb - memBefore.availMb).coerceAtLeast(0)
+        statusWriter.recordEvent(
+            RuntimeStatusWriter.EVENT_SYSTEM,
+            "mem_trim",
+            "trimmed=$trimmed, compacted=$compacted, freed=${freedMb}MB"
+        )
+        val obj = JSONObject().apply {
+            put("trimmedCount", trimmed)
+            put("compactedCount", compacted)
+            put("compactorSupported", compactorSupported)
+            put("freedMb", freedMb)
+            put("availBeforeMb", memBefore.availMb)
+            put("availAfterMb", memAfter.availMb)
+            put("swapBeforeMb", memBefore.swapUsedMb)
+            put("swapAfterMb", memAfter.swapUsedMb)
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleCleanParasiticChildren(args: Bundle): Bundle {
+        val ams = amsProvider() ?: return errBundle("AMS unavailable")
+        val cfg = configProvider()
+        val memBefore = readMemInfo()
+        val protectedPkgs = collectProtectedPackages(ams)
+        val singleProc = args.getString(NoctisRpcProtocol.KEY_PROCESS_NAME)?.takeIf { it.isNotBlank() }
+
+        val killed = mutableListOf<String>()
+        for (p in bridge.getRunningAppProcesses(ams)) {
+            val pname = p.processName ?: continue
+            if (singleProc != null && pname != singleProc) continue
+            val userId = p.uid / 100000
+            if (!MemoryOptPolicy.isSafeToCleanChild(pname, p.uid, userId, cfg, protectedPkgs)) continue
+            if (bridge.killApplicationProcess(ams, pname, p.uid)) {
+                killed += pname
+            }
+        }
+        if (killed.isNotEmpty()) {
+            runCatching { Thread.sleep(250) }
+            statusWriter.recordEvent(
+                RuntimeStatusWriter.EVENT_SYSTEM,
+                "mem_child_clean",
+                "killed=${killed.size}"
+            )
+        }
+        val memAfter = readMemInfo()
+        val freedMb = (memAfter.availMb - memBefore.availMb).coerceAtLeast(0)
+        val obj = JSONObject().apply {
+            put("killedCount", killed.size)
+            put("freedMb", freedMb)
+            put("killedProcesses", JSONArray(killed))
+        }
+        return okJson(obj.toString())
+    }
+
+    private fun handleArtDexOpt(args: Bundle): Bundle {
+        val rawMode = args.getString(NoctisRpcProtocol.KEY_MODE).orEmpty()
+        val mode = MemoryOptPolicy.sanitizeCompilerFilter(rawMode)
+            ?: return errBundle("unsupported compiler filter: $rawMode")
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG).orEmpty()
+        if (mode != "bg-dexopt" && pkg.isBlank()) {
+            return errBundle("missing package name")
+        }
+        val force = args.getBoolean(NoctisRpcProtocol.KEY_FORCE, false)
+        val (ok, detail) = bridge.performDexOpt(pkg, mode, force)
+        statusWriter.recordEvent(
+            RuntimeStatusWriter.EVENT_SYSTEM,
+            if (mode == "bg-dexopt") "art:bg-dexopt" else "art:$pkg",
+            "$mode -> ${if (ok) "OK" else "FAIL"} ($detail)"
+        )
+        val obj = JSONObject().apply {
+            put("pkg", pkg)
+            put("mode", mode)
+            put("ok", ok)
+            put("detail", detail)
         }
         return okJson(obj.toString())
     }

@@ -1,0 +1,81 @@
+package io.github.noctis
+
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.ArtCompileMode
+import io.github.noctis.model.MemoryOptPolicy
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.UserPkg
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MemoryOptPolicyTest {
+
+    @Test
+    fun parasiticChildClassificationMatchesKnownSuffixesAndSkipsMainProcesses() {
+        assertNull(MemoryOptPolicy.classifyParasiticChild("com.tencent.mm"))
+        assertNull(MemoryOptPolicy.classifyParasiticChild("com.android.systemui:foo"))
+        assertNull(MemoryOptPolicy.classifyParasiticChild("io.github.noctis:tools"))
+
+        assertEquals("小程序", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:appbrand0"))
+        assertEquals("小程序", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:appbrand2"))
+        assertEquals("WebView/渲染", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:tools"))
+        assertEquals("WebView/渲染", MemoryOptPolicy.classifyParasiticChild("com.android.chrome:sandboxed_process0"))
+        assertEquals("推送/守护", MemoryOptPolicy.classifyParasiticChild("com.taobao.taobao:channel"))
+        assertEquals("推送/守护", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:push"))
+        assertEquals("插件/辅助", MemoryOptPolicy.classifyParasiticChild("com.example.app:plugin_helper"))
+    }
+
+    @Test
+    fun safeToCleanChildRespectsUidProtectedAndResidentLists() {
+        val cfg = NoctisConfig(
+            residentPkgs = setOf(UserPkg(0, "com.keep.me"))
+        )
+        val protectedPkgs = setOf("com.foreground.app")
+
+        assertFalse(MemoryOptPolicy.isSafeToCleanChild("com.tencent.mm:push", 1000, 0, cfg, protectedPkgs))
+        assertFalse(MemoryOptPolicy.isSafeToCleanChild("com.foreground.app:tools", 10200, 0, cfg, protectedPkgs))
+        assertFalse(MemoryOptPolicy.isSafeToCleanChild("com.keep.me:push", 10201, 0, cfg, protectedPkgs))
+        assertFalse(MemoryOptPolicy.isSafeToCleanChild("com.tencent.mm", 10202, 0, cfg, protectedPkgs))
+
+        assertTrue(MemoryOptPolicy.isSafeToCleanChild("com.tencent.mm:appbrand0", 10202, 0, cfg, protectedPkgs))
+        assertTrue(MemoryOptPolicy.isSafeToCleanChild("com.taobao.taobao:channel", 10203, 0, cfg, protectedPkgs))
+    }
+
+    @Test
+    fun compilerFilterSanitizationAllowsOnlySafeModes() {
+        assertEquals("speed-profile", MemoryOptPolicy.sanitizeCompilerFilter("speed-profile"))
+        assertEquals("space-profile", MemoryOptPolicy.sanitizeCompilerFilter("SPACE-PROFILE"))
+        assertEquals("verify", MemoryOptPolicy.sanitizeCompilerFilter(" verify "))
+        assertEquals("bg-dexopt", MemoryOptPolicy.sanitizeCompilerFilter("bg-dexopt"))
+        assertNull(MemoryOptPolicy.sanitizeCompilerFilter("speed; rm -rf /"))
+        assertNull(MemoryOptPolicy.sanitizeCompilerFilter("everything"))
+
+        assertTrue(ArtCompileMode.SPEED_PROFILE.memoryFriendly)
+        assertTrue(ArtCompileMode.SPACE_PROFILE.memoryFriendly)
+        assertTrue(ArtCompileMode.VERIFY.memoryFriendly)
+        assertFalse(ArtCompileMode.SPEED.memoryFriendly)
+    }
+
+    @Test
+    fun configCodecRoundTripsMemoryOptimizerFields() {
+        val original = NoctisConfig(
+            memAutoTrimOnScreenOff = true,
+            memAutoTrimDelaySeconds = 12,
+            memAutoCleanChildOnScreenOff = true
+        )
+        val json = ConfigCodec.encodeConfig(original)
+        val decoded = ConfigCodec.decodeConfig(json)
+
+        assertTrue(decoded.memAutoTrimOnScreenOff)
+        assertEquals(12, decoded.memAutoTrimDelaySeconds)
+        assertTrue(decoded.memAutoCleanChildOnScreenOff)
+        assertEquals("mem_snapshot", NoctisRpcProtocol.CMD_MEM_SNAPSHOT)
+        assertEquals("mem_gentle_trim", NoctisRpcProtocol.CMD_MEM_GENTLE_TRIM)
+        assertEquals("mem_clean_children", NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN)
+        assertEquals("mem_dexopt", NoctisRpcProtocol.CMD_MEM_DEXOPT)
+    }
+}

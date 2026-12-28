@@ -120,6 +120,7 @@ import io.github.noctis.ui.screens.JumpAndShortcutHubScreen
 import io.github.noctis.ui.screens.LaunchOtherAppScreen
 import io.github.noctis.ui.screens.LightOnNotificationScreen
 import io.github.noctis.ui.screens.LogsScreen
+import io.github.noctis.ui.screens.MemoryOptimizerScreen
 import io.github.noctis.ui.screens.NotifyAndAudioHubScreen
 import io.github.noctis.ui.screens.PrivacyShieldHubScreen
 import io.github.noctis.ui.screens.NotificationRecorderScreen
@@ -527,6 +528,7 @@ private fun NoctisRoot(
                             FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
 
                             // 系统与诊断
+                            FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
                             FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
                             FeatureRoute.LOGS -> LogsScreen(state, vm)
                         }

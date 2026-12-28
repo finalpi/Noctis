@@ -9,9 +9,13 @@ import io.github.noctis.config.ConfigRepository
 import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
+import io.github.noctis.model.ArtCompileMode
 import io.github.noctis.model.BuiltinProfileTemplates
+import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
+import io.github.noctis.model.MemoryGentleTrimResult
+import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.OptimizationPresets
 import io.github.noctis.model.OptimizationTemplate
@@ -89,6 +93,15 @@ data class UpdateInstallProgress(
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
 }
 
+data class ArtCompileProgress(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val okCount: Int = 0,
+    val currentPkg: String = "",
+    val summary: String = ""
+)
+
 data class MainUiState(
     val loading: Boolean = true,
     val busy: Boolean = false,
@@ -124,6 +137,11 @@ data class MainUiState(
     val showUpdateDialog: Boolean = false,
     val checkingUpdate: Boolean = false,
     val updateProgress: UpdateInstallProgress = UpdateInstallProgress(),
+    val memOptSnapshot: MemoryOptSnapshot = MemoryOptSnapshot(),
+    val loadingMemOpt: Boolean = false,
+    val lastGentleTrimResult: MemoryGentleTrimResult? = null,
+    val lastChildCleanResult: ChildProcessCleanResult? = null,
+    val artCompileProgress: ArtCompileProgress = ArtCompileProgress(),
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -136,6 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private val pendingConfigSaves = Channel<NoctisConfig>(Channel.CONFLATED)
     private var updateInstallJob: Job? = null
+    private var artCompileJob: Job? = null
 
     init {
         XposedBridgeClient.init()
@@ -2095,6 +2114,220 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshAppsQuietly()
             _uiState.update { it.copy(busy = false, message = msg) }
+        }
+    }
+
+    fun postMessage(text: String) {
+        _uiState.update { it.copy(message = text) }
+    }
+
+    fun refreshMemoryOptSnapshot() {
+        val st = _uiState.value
+        if (!st.hasBackend) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingMemOpt = true) }
+            val snap = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.fetchMemoryOptSnapshot(ctx)
+                } else if (st.rootAvailable) {
+                    RootAdvancedController.fetchMemoryOptSnapshotRoot(st.config)
+                } else {
+                    null
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    loadingMemOpt = false,
+                    memOptSnapshot = snap ?: it.memOptSnapshot
+                )
+            }
+        }
+    }
+
+    fun runGentleMemoryTrim() {
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在执行温和内存瘦身（不杀后台）...") }
+            val res = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.runGentleMemoryTrim(ctx)
+                } else if (st.rootAvailable) {
+                    RootAdvancedController.runGentleMemoryTrimRoot(st.config)
+                } else {
+                    null
+                }
+            }
+            val snap = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) SystemRpcClient.fetchMemoryOptSnapshot(ctx)
+                else if (st.rootAvailable) RootAdvancedController.fetchMemoryOptSnapshotRoot(_uiState.value.config)
+                else null
+            }
+            val msg = if (res != null) {
+                buildString {
+                    append("温和瘦身完成：整理 ${res.trimmedCount} 进程")
+                    if (res.compactedCount > 0) append("，ZRAM 压缩 ${res.compactedCount} 进程")
+                    append("，可用内存 +${res.freedMb} MB")
+                }
+            } else {
+                "温和瘦身暂不可用（请重启设备以加载新版系统模块）"
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    lastGentleTrimResult = res ?: it.lastGentleTrimResult,
+                    memOptSnapshot = snap ?: it.memOptSnapshot,
+                    message = msg
+                )
+            }
+        }
+    }
+
+    fun cleanParasiticChildren(singleProcessName: String?) {
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在清理闲置子进程...") }
+            val res = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.runCleanParasiticChildren(ctx, singleProcessName)
+                } else if (st.rootAvailable) {
+                    RootAdvancedController.runCleanParasiticChildrenRoot(st.config, singleProcessName)
+                } else {
+                    null
+                }
+            }
+            val snap = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) SystemRpcClient.fetchMemoryOptSnapshot(ctx)
+                else if (st.rootAvailable) RootAdvancedController.fetchMemoryOptSnapshotRoot(_uiState.value.config)
+                else null
+            }
+            val msg = when {
+                res == null -> "子进程清理不可用（请重启加载新版模块）"
+                res.killedCount == 0 -> "当前没有可安全清理的闲置子进程"
+                else -> "已清理 ${res.killedCount} 个寄生子进程，可用内存 +${res.freedMb} MB"
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    lastChildCleanResult = res ?: it.lastChildCleanResult,
+                    memOptSnapshot = snap ?: it.memOptSnapshot,
+                    message = msg
+                )
+            }
+        }
+    }
+
+    fun runArtCompileBatch(packages: List<String>, mode: ArtCompileMode, force: Boolean) {
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val cleanPkgs = packages.distinct().filter { it.isNotBlank() }
+        if (cleanPkgs.isEmpty()) return
+        artCompileJob?.cancel()
+        val ctx = getApplication<Application>()
+        artCompileJob = viewModelScope.launch {
+            var okCount = 0
+            _uiState.update {
+                it.copy(
+                    artCompileProgress = ArtCompileProgress(
+                        running = true,
+                        done = 0,
+                        total = cleanPkgs.size,
+                        okCount = 0,
+                        currentPkg = cleanPkgs.first()
+                    )
+                )
+            }
+            try {
+                cleanPkgs.forEachIndexed { idx, pkg ->
+                    _uiState.update {
+                        it.copy(
+                            artCompileProgress = it.artCompileProgress.copy(
+                                done = idx,
+                                currentPkg = pkg
+                            )
+                        )
+                    }
+                    val res = withContext(Dispatchers.IO) {
+                        if (st.lspEngineActive) {
+                            SystemRpcClient.runArtCompile(ctx, pkg, mode.filter, force)
+                        } else if (st.rootAvailable) {
+                            RootAdvancedController.runArtCompileRoot(pkg, mode.filter, force)
+                        } else {
+                            null
+                        }
+                    }
+                    if (res?.ok == true) okCount++
+                }
+                val summary = "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} 个应用"
+                _uiState.update {
+                    it.copy(
+                        artCompileProgress = ArtCompileProgress(
+                            running = false,
+                            done = cleanPkgs.size,
+                            total = cleanPkgs.size,
+                            okCount = okCount,
+                            summary = summary
+                        ),
+                        message = summary
+                    )
+                }
+            } catch (_: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        artCompileProgress = it.artCompileProgress.copy(
+                            running = false,
+                            summary = "已停止 ART 批量优化（已完成 ${it.artCompileProgress.done}/${cleanPkgs.size}）"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelArtCompileBatch() {
+        artCompileJob?.cancel()
+    }
+
+    fun runBackgroundDexOpt() {
+        val st = _uiState.value
+        if (!st.hasBackend) {
+            _uiState.update { it.copy(message = NO_BACKEND_HINT) }
+            return
+        }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在调度系统 ART 后台整理任务...") }
+            val res = withContext(Dispatchers.IO) {
+                if (st.lspEngineActive) {
+                    SystemRpcClient.runArtCompile(ctx, "", "bg-dexopt", false)
+                } else if (st.rootAvailable) {
+                    RootAdvancedController.runArtCompileRoot("", "bg-dexopt", false)
+                } else {
+                    null
+                }
+            }
+            val msg = res?.detail?.takeIf { it.isNotBlank() }
+                ?: if (res?.ok == true) "已触发系统 ART 后台整理" else "触发系统 bg-dexopt 失败"
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    artCompileProgress = it.artCompileProgress.copy(summary = msg),
+                    message = msg
+                )
+            }
         }
     }
 

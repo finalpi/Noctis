@@ -640,6 +640,222 @@ class SystemBridge(
         }
     }
 
+    /**
+     * Gently asks a background process to release caches (images, WebView, object pools)
+     * WITHOUT killing the process or losing UI state.
+     */
+    fun trimProcessMemory(ams: Any?, processName: String, userId: Int, level: Int = 80): Boolean {
+        if (ams == null || processName.isBlank()) return false
+        return withClearedIdentity {
+            runCatching {
+                val m = ams.javaClass.getMethod(
+                    "setProcessMemoryTrimLevel",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType
+                )
+                (m.invoke(ams, processName, userId, level) as? Boolean) ?: true
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun resolveCachedAppOptimizer(ams: Any?): Any? {
+        if (ams == null) return null
+        val oomAdj = readField(ams, "mOomAdjuster")
+        return (if (oomAdj != null) readField(oomAdj, "mCachedAppOptimizer") else null)
+            ?: readField(ams, "mCachedAppOptimizer")
+    }
+
+    fun isCachedCompactorAvailable(ams: Any?): Boolean {
+        val opt = resolveCachedAppOptimizer(ams) ?: return false
+        return opt.javaClass.declaredMethods.any {
+            it.name == "compactApp" || it.name == "compactAppFull" || it.name == "compactAppSome"
+        }
+    }
+
+    /**
+     * Triggers Android's native CachedAppOptimizer (process_madvise MADV_PAGEOUT -> ZRAM)
+     * on background/cached user processes (adj >= 200) without killing them.
+     * Returns (compactedCount, compactorSupported).
+     */
+    fun compactBackgroundProcesses(
+        ams: Any?,
+        protectedPkgs: Set<String>,
+        residentPkgs: Set<UserPkg>
+    ): Pair<Int, Boolean> {
+        if (ams == null) return 0 to false
+        val opt = resolveCachedAppOptimizer(ams) ?: return 0 to false
+        return withClearedIdentity {
+            runCatching {
+                val compact4 = opt.javaClass.declaredMethods.firstOrNull { m ->
+                    m.name == "compactApp" && m.parameterTypes.size == 4 &&
+                        m.parameterTypes[3] == Boolean::class.javaPrimitiveType
+                }?.apply { isAccessible = true }
+                val compactFull = opt.javaClass.declaredMethods.firstOrNull { m ->
+                    (m.name == "compactAppFull" || m.name == "compactAppSome") && m.parameterTypes.size == 1
+                }?.apply { isAccessible = true }
+
+                if (compact4 == null && compactFull == null) {
+                    return@runCatching 0 to false
+                }
+
+                // Resolve Android 14-17 CompactProfile & CompactSource enum constants if using 4-arg compactApp
+                var profileFull: Any? = null
+                var sourceShell: Any? = null
+                if (compact4 != null) {
+                    val profileConstants = compact4.parameterTypes[1].enumConstants
+                    profileFull = profileConstants?.firstOrNull { it.toString() == "FULL" }
+                        ?: profileConstants?.firstOrNull { it.toString() == "SOME" }
+                        ?: profileConstants?.lastOrNull()
+                    val sourceConstants = compact4.parameterTypes[2].enumConstants
+                    sourceShell = sourceConstants?.firstOrNull { it.toString() == "SHELL" }
+                        ?: sourceConstants?.firstOrNull { it.toString() == "APP" }
+                        ?: sourceConstants?.firstOrNull()
+                }
+
+                val procListObj = readField(ams, "mProcessList") ?: return@runCatching 0 to true
+                val rawLru = readField(procListObj, "mLruProcesses") as? List<*> ?: return@runCatching 0 to true
+                val snapshot = runCatching { ArrayList(rawLru) }.getOrNull() ?: return@runCatching 0 to true
+
+                var compacted = 0
+                for (pr in snapshot) {
+                    if (pr == null) continue
+                    val uid = (readField(pr, "uid") as? Int) ?: -1
+                    if (uid < 10000) continue
+                    val appInfo = readField(pr, "info") as? android.content.pm.ApplicationInfo ?: continue
+                    val pkg = appInfo.packageName ?: continue
+                    val userId = uid / 100000
+                    if (pkg in protectedPkgs) continue
+                    if (io.github.noctis.model.PolicyEngine.isProtectedCorePackage(pkg)) continue
+                    if (UserPkg(userId, pkg) in residentPkgs) continue
+
+                    // Read current OOM adj; only compact background/service/cached processes (adj >= 200)
+                    val stateObj = readField(pr, "mState")
+                    val curAdj = when {
+                        stateObj != null -> (readField(stateObj, "mCurAdj") as? Int)
+                            ?: (readField(stateObj, "mSetAdj") as? Int)
+                            ?: 900
+                        else -> (readField(pr, "curAdj") as? Int) ?: (readField(pr, "setAdj") as? Int) ?: 900
+                    }
+                    if (curAdj < 200) continue
+
+                    val invoked = runCatching {
+                        when {
+                            compact4 != null && profileFull != null && sourceShell != null -> {
+                                compact4.invoke(opt, pr, profileFull, sourceShell, true)
+                                true
+                            }
+                            compactFull != null -> {
+                                compactFull.invoke(opt, pr)
+                                true
+                            }
+                            else -> false
+                        }
+                    }.getOrDefault(false)
+                    if (invoked) compacted++
+                }
+                compacted to true
+            }.onFailure {
+                logWarn("compactBackgroundProcesses failed", it)
+            }.getOrDefault(0 to false)
+        }
+    }
+
+    /**
+     * Runs ART dex2oat optimization for a single package (or schedules system bg-dexopt)
+     * via Android 14-17 ArtManagerLocal first, with Android 12-13 IPackageManager.performDexOptMode fallback.
+     */
+    fun performDexOpt(pkg: String, compilerFilter: String, force: Boolean): Pair<Boolean, String> {
+        return withClearedIdentity {
+            if (compilerFilter == "bg-dexopt") {
+                return@withClearedIdentity triggerBackgroundDexOpt()
+            }
+            // Path A: Android 14-17 ART Service (ArtManagerLocal + PackageManagerLocal)
+            val artRes = runCatching {
+                val registryClass = Class.forName("com.android.server.LocalManagerRegistry")
+                val getManager = registryClass.getMethod("getManager", Class::class.java)
+                val artLocalClass = Class.forName("com.android.server.art.ArtManagerLocal")
+                val pmLocalClass = Class.forName("com.android.server.pm.PackageManagerLocal")
+                val artLocal = getManager.invoke(null, artLocalClass) ?: return@runCatching null
+                val pmLocal = getManager.invoke(null, pmLocalClass) ?: return@runCatching null
+
+                val builderClass = Class.forName("com.android.server.art.model.DexoptParams\$Builder")
+                val builder = builderClass.getConstructor(String::class.java).newInstance("noctis")
+                builderClass.getMethod("setCompilerFilter", String::class.java).invoke(builder, compilerFilter)
+                if (force) {
+                    val flagsClass = Class.forName("com.android.server.art.model.ArtFlags")
+                    val flagForce = flagsClass.getField("FLAG_FORCE").getInt(null)
+                    builderClass.getMethod(
+                        "setFlags",
+                        Int::class.javaPrimitiveType,
+                        Int::class.javaPrimitiveType
+                    ).invoke(builder, flagForce, flagForce)
+                }
+                val params = builderClass.getMethod("build").invoke(builder)
+
+                val snapshot = pmLocalClass.getMethod("withFilteredSnapshot").invoke(pmLocal) as AutoCloseable
+                snapshot.use { snap ->
+                    val dexoptMethod = artLocalClass.methods.firstOrNull {
+                        it.name == "dexoptPackage" && it.parameterTypes.size == 3
+                    } ?: return@runCatching null
+                    val result = dexoptMethod.invoke(artLocal, snap, pkg, params)
+                    val finalStatus = result?.javaClass?.methods
+                        ?.firstOrNull { it.name == "getFinalStatus" }
+                        ?.invoke(result) as? Int
+                    // DexoptResult: 10=SKIPPED, 20=PERFORMED, 30=FAILED, 40=CANCELLED
+                    when (finalStatus) {
+                        20 -> true to "已编译 ($compilerFilter)"
+                        10 -> true to "已是最新 ($compilerFilter)"
+                        30 -> false to "ART 编译失败 ($compilerFilter)"
+                        40 -> false to "已取消"
+                        else -> true to "完成 ($compilerFilter)"
+                    }
+                }
+            }.getOrNull()
+            if (artRes != null) return@withClearedIdentity artRes
+
+            // Path B: Android 12-13 (and compatible) IPackageManager.performDexOptMode
+            runCatching {
+                val pm = getIPackageManager() ?: return@runCatching false to "PackageManager 不可用"
+                val m = pm.javaClass.methods.firstOrNull {
+                    it.name == "performDexOptMode" && it.parameterTypes.size == 6
+                } ?: return@runCatching false to "系统未暴露 dexopt 接口"
+                val checkProfiles = compilerFilter.contains("profile")
+                val ok = (m.invoke(pm, pkg, checkProfiles, compilerFilter, force, true, null) as? Boolean) ?: false
+                if (ok) true to "已优化 ($compilerFilter)" else false to "跳过或未变更 ($compilerFilter)"
+            }.getOrElse { e ->
+                logWarn("performDexOpt failed for $pkg ($compilerFilter)", e)
+                false to (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    private fun triggerBackgroundDexOpt(): Pair<Boolean, String> {
+        val artOk = runCatching {
+            val registryClass = Class.forName("com.android.server.LocalManagerRegistry")
+            val getManager = registryClass.getMethod("getManager", Class::class.java)
+            val artLocalClass = Class.forName("com.android.server.art.ArtManagerLocal")
+            val artLocal = getManager.invoke(null, artLocalClass) ?: return@runCatching null
+            val m = artLocalClass.methods.firstOrNull {
+                it.name == "scheduleBackgroundDexoptJob" && it.parameterTypes.isEmpty()
+            } ?: return@runCatching null
+            m.invoke(artLocal)
+            true to "已调度系统 ART 后台整理任务"
+        }.getOrNull()
+        if (artOk != null) return artOk
+
+        return runCatching {
+            val pm = getIPackageManager() ?: return@runCatching false to "PackageManager 不可用"
+            val m = pm.javaClass.methods.firstOrNull {
+                it.name == "runBackgroundDexoptJob" && it.parameterTypes.size == 1
+            } ?: return@runCatching false to "当前系统不支持 bg-dexopt 触发"
+            val ok = (m.invoke(pm, null) as? Boolean) ?: false
+            if (ok) true to "已触发系统后台 DexOpt" else false to "系统后台 DexOpt 未启动"
+        }.getOrElse { e ->
+            false to (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+        }
+    }
+
     fun isUserRunning(ams: Any?, userId: Int): Boolean {
         if (userId == 0) return true
         if (ams == null) return false

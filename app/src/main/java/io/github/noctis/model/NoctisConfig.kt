@@ -158,6 +158,11 @@ data class NoctisConfig(
     val virtualGalleryTargetPkgs: Set<UserPkg> = emptySet(),
     val virtualGalleryTempItems: List<VirtualGalleryTempItem> = emptyList(),
 
+    // 23. Memory Deep Optimizer (内存深度优化 - 温和 trimMemory / ZRAM 压缩 / 寄生子进程清理)
+    val memAutoTrimOnScreenOff: Boolean = false,
+    val memAutoTrimDelaySeconds: Int = 5,
+    val memAutoCleanChildOnScreenOff: Boolean = false,
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

@@ -184,6 +184,7 @@ class SystemServerEngine(
     private val screenOffFreezeRunnable = Runnable { performScreenOffFreeze() }
     private val screenOffCleanRunnable = Runnable { performScreenOffBgClean() }
     private val screenOffStandbyRunnable = Runnable { performScreenOffStandby() }
+    private val screenOffMemOptRunnable = Runnable { performScreenOffMemoryOpt() }
     private val imRelayPulseRunnable = Runnable { performScheduledImRelayPulse() }
     private val imRelayRefreezeTasks = ConcurrentHashMap<String, Runnable>()
 
@@ -1789,6 +1790,7 @@ class SystemServerEngine(
         handler.removeCallbacks(screenOffFreezeRunnable)
         handler.removeCallbacks(screenOffCleanRunnable)
         handler.removeCallbacks(screenOffStandbyRunnable)
+        handler.removeCallbacks(screenOffMemOptRunnable)
 
         if (cfg.smartFreezeScreenOffEnabled && cfg.smartFreezePkgs.isNotEmpty()) {
             val delayMs = cfg.smartFreezeDelaySeconds.coerceAtLeast(0) * 1000L
@@ -1801,6 +1803,10 @@ class SystemServerEngine(
         if (cfg.smartStandbyEnabled && cfg.standbyOnScreenOff && cfg.smartStandbyPkgs.isNotEmpty()) {
             handler.postDelayed(screenOffStandbyRunnable, 1500L)
         }
+        if (cfg.memAutoTrimOnScreenOff || cfg.memAutoCleanChildOnScreenOff) {
+            val delayMs = cfg.memAutoTrimDelaySeconds.coerceIn(0, 120) * 1000L
+            handler.postDelayed(screenOffMemOptRunnable, delayMs.coerceAtLeast(2500L))
+        }
         if (cfg.profileEnabled) {
             profileExecutor.dispatch(ProfileTrigger.SCREEN_OFF)
         }
@@ -1812,6 +1818,7 @@ class SystemServerEngine(
         handler.removeCallbacks(screenOffFreezeRunnable)
         handler.removeCallbacks(screenOffCleanRunnable)
         handler.removeCallbacks(screenOffStandbyRunnable)
+        handler.removeCallbacks(screenOffMemOptRunnable)
         if (config.profileEnabled) {
             profileExecutor.dispatch(ProfileTrigger.SCREEN_ON)
         }
@@ -1913,6 +1920,57 @@ class SystemServerEngine(
         val targets = PolicyEngine.packagesToStandby(cfg, fg, audio, notifs, visibleWindows)
         for (target in targets) {
             applyStandbyToPackage(target, "screen_off")
+        }
+    }
+
+    private fun performScreenOffMemoryOpt() {
+        val ams = amsInstance ?: return
+        val cfg = config
+        if (!cfg.memAutoTrimOnScreenOff && !cfg.memAutoCleanChildOnScreenOff) return
+        val protectedPkgs = hashSetOf<String>()
+        resolveScreenOffForeground()?.let { protectedPkgs += it.packageName }
+        bridge.getActiveAudioFocusPackages(mediaFocusControl).forEach { protectedPkgs += it.packageName }
+        bridge.getRunningServices(ams, 250).forEach { svc ->
+            if (svc.foreground) svc.service?.packageName?.let { protectedPkgs += it }
+        }
+
+        val procs = bridge.getRunningAppProcesses(ams)
+        var killedChildren = 0
+        if (cfg.memAutoCleanChildOnScreenOff) {
+            for (p in procs) {
+                val pname = p.processName ?: continue
+                val userId = p.uid / 100000
+                if (io.github.noctis.model.MemoryOptPolicy.isSafeToCleanChild(pname, p.uid, userId, cfg, protectedPkgs)) {
+                    if (bridge.killApplicationProcess(ams, pname, p.uid)) killedChildren++
+                }
+            }
+        }
+
+        var trimmed = 0
+        var compacted = 0
+        if (cfg.memAutoTrimOnScreenOff) {
+            val seen = hashSetOf<String>()
+            for (p in procs) {
+                if (p.uid < 10000) continue
+                if (p.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) continue
+                val pname = p.processName ?: continue
+                val basePkg = pname.substringBefore(':')
+                val userId = p.uid / 100000
+                if (basePkg in protectedPkgs) continue
+                if (PolicyEngine.isProtectedCorePackage(basePkg)) continue
+                if (UserPkg(userId, basePkg) in cfg.residentPkgs) continue
+                if (seen.add("$userId:$pname") && bridge.trimProcessMemory(ams, pname, userId, 80)) {
+                    trimmed++
+                }
+            }
+            compacted = bridge.compactBackgroundProcesses(ams, protectedPkgs, cfg.residentPkgs).first
+        }
+        if (trimmed > 0 || compacted > 0 || killedChildren > 0) {
+            statusWriter.recordEvent(
+                RuntimeStatusWriter.EVENT_SYSTEM,
+                "screen_off_mem",
+                "trim=$trimmed, compact=$compacted, childClean=$killedChildren"
+            )
         }
     }
 

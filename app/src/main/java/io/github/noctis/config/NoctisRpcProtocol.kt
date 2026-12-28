@@ -40,6 +40,7 @@ object NoctisRpcProtocol {
     const val KEY_APK_FD = "apk_fd"
     const val KEY_APK_SIZE = "apk_size"
     const val KEY_RELAUNCH = "relaunch"
+    const val KEY_FORCE = "force"
 
     // RPC commands
     const val CMD_PING = "ping"
@@ -83,6 +84,10 @@ object NoctisRpcProtocol {
     const val CMD_INSTALL_SELF_UPDATE = "install_self_update"
     const val CMD_IM_RELAY_PULSE_NOW = "im_relay_pulse_now"
     const val CMD_REPORT_MEDIA_HOOK = "report_media_hook"
+    const val CMD_MEM_SNAPSHOT = "mem_snapshot"
+    const val CMD_MEM_GENTLE_TRIM = "mem_gentle_trim"
+    const val CMD_MEM_CLEAN_CHILDREN = "mem_clean_children"
+    const val CMD_MEM_DEXOPT = "mem_dexopt"
 
     val MEDIA_PROVIDER_PACKAGES: Set<String> = setOf(
         "com.android.providers.media.module",

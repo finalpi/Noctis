@@ -4,7 +4,13 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.ArtCompileResult
+import io.github.noctis.model.ChildProcessCleanResult
+import io.github.noctis.model.MemoryGentleTrimResult
+import io.github.noctis.model.MemoryOptPolicy
+import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import java.text.SimpleDateFormat
@@ -469,5 +475,133 @@ object RootAdvancedController {
             mv $path.tmp $path
         """.trimIndent()
         return RootShell.exec(script, timeoutSeconds = 6).isSuccess
+    }
+
+    fun fetchMemoryOptSnapshotRoot(config: NoctisConfig): MemoryOptSnapshot {
+        val (availMb, totalMb) = readMemInfoMb()
+        val usedMb = (totalMb - availMb).coerceAtLeast(0)
+        val usedPct = if (totalMb > 0) (usedMb * 100 / totalMb).coerceIn(0, 100) else 0
+        val swapRes = RootShell.exec("grep -E '^(SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null", timeoutSeconds = 5)
+        var swapTotalKb = 0L
+        var swapFreeKb = 0L
+        swapRes.stdout.lines().forEach { line ->
+            val v = line.split(Regex("\\s+")).getOrNull(1)?.toLongOrNull() ?: 0L
+            if (line.startsWith("SwapTotal:")) swapTotalKb = v
+            else if (line.startsWith("SwapFree:")) swapFreeKb = v
+        }
+        val swapTotalMb = (swapTotalKb / 1024L).toInt()
+        val swapUsedMb = ((swapTotalKb - swapFreeKb).coerceAtLeast(0L) / 1024L).toInt()
+        val swapPct = if (swapTotalMb > 0) (swapUsedMb * 100 / swapTotalMb).coerceIn(0, 100) else 0
+        val protectedPkgs = collectActiveProtectedPackages()
+
+        val psRes = RootShell.exec("ps -A -o PID,UID,RSS,NAME 2>/dev/null | grep ':'", timeoutSeconds = 6)
+        val children = mutableListOf<ParasiticChildEntry>()
+        psRes.stdout.lines().forEach { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size < 4) return@forEach
+            val pid = parts[0].toIntOrNull() ?: return@forEach
+            val uid = parts[1].toIntOrNull() ?: return@forEach
+            val rssKb = parts[2].toLongOrNull() ?: 0L
+            val procName = parts[3]
+            val userId = uid / 100000
+            if (!MemoryOptPolicy.isSafeToCleanChild(procName, uid, userId, config, protectedPkgs)) return@forEach
+            val cat = MemoryOptPolicy.classifyParasiticChild(procName) ?: return@forEach
+            children += ParasiticChildEntry(
+                pid = pid,
+                uid = uid,
+                userId = userId,
+                packageName = procName.substringBefore(':'),
+                processName = procName,
+                pssKb = rssKb,
+                category = cat
+            )
+        }
+        return MemoryOptSnapshot(
+            memTotalMb = totalMb,
+            memUsedMb = usedMb,
+            memAvailMb = availMb,
+            memUsedPct = usedPct,
+            swapTotalMb = swapTotalMb,
+            swapUsedMb = swapUsedMb,
+            swapUsedPct = swapPct,
+            cachedCompactorAvailable = false,
+            parasiticChildren = children.sortedByDescending { it.pssKb },
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun runGentleMemoryTrimRoot(config: NoctisConfig): MemoryGentleTrimResult {
+        val (availBefore, _) = readMemInfoMb()
+        val protectedPkgs = collectActiveProtectedPackages()
+        val psRes = RootShell.exec("ps -A -o UID,NAME 2>/dev/null", timeoutSeconds = 6)
+        val targets = linkedSetOf<Pair<Int, String>>()
+        psRes.stdout.lines().forEach { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            if (parts.size < 2) return@forEach
+            val uid = parts[0].toIntOrNull() ?: return@forEach
+            if (uid < 10000) return@forEach
+            val pname = parts[1]
+            val basePkg = pname.substringBefore(':')
+            val userId = uid / 100000
+            if (basePkg in protectedPkgs || PolicyEngine.isProtectedCorePackage(basePkg)) return@forEach
+            if (UserPkg(userId, basePkg) in config.residentPkgs) return@forEach
+            targets += userId to pname
+        }
+        var trimmed = 0
+        if (targets.isNotEmpty()) {
+            val script = buildString {
+                for ((u, p) in targets.take(60)) {
+                    appendLine("am send-trim-memory --user $u ${RootShell.quoteArg(p)} COMPLETE >/dev/null 2>&1 || true")
+                }
+            }
+            RootShell.exec(script, timeoutSeconds = 15)
+            trimmed = targets.size.coerceAtMost(60)
+        }
+        runCatching { Thread.sleep(400) }
+        val (availAfter, _) = readMemInfoMb()
+        return MemoryGentleTrimResult(
+            trimmedCount = trimmed,
+            compactedCount = 0,
+            compactorSupported = false,
+            freedMb = (availAfter - availBefore).coerceAtLeast(0),
+            availBeforeMb = availBefore,
+            availAfterMb = availAfter
+        )
+    }
+
+    fun runCleanParasiticChildrenRoot(config: NoctisConfig, singleProcessName: String? = null): ChildProcessCleanResult {
+        val (availBefore, _) = readMemInfoMb()
+        val snap = fetchMemoryOptSnapshotRoot(config)
+        val targets = snap.parasiticChildren.filter { singleProcessName == null || it.processName == singleProcessName }
+        if (targets.isEmpty()) return ChildProcessCleanResult()
+        val script = targets.joinToString("\n") { "kill -9 ${it.pid} >/dev/null 2>&1 || true" }
+        RootShell.exec(script, timeoutSeconds = 8)
+        runCatching { Thread.sleep(250) }
+        val (availAfter, _) = readMemInfoMb()
+        return ChildProcessCleanResult(
+            killedCount = targets.size,
+            freedMb = (availAfter - availBefore).coerceAtLeast(0),
+            killedProcesses = targets.map { it.processName }
+        )
+    }
+
+    fun runArtCompileRoot(packageName: String, filter: String, force: Boolean = false): ArtCompileResult {
+        val safeFilter = MemoryOptPolicy.sanitizeCompilerFilter(filter)
+            ?: return ArtCompileResult(packageName, filter, false, "不支持的编译模式")
+        val cmd = if (safeFilter == "bg-dexopt") {
+            "cmd package bg-dexopt-job"
+        } else {
+            val fFlag = if (force) "-f " else ""
+            "cmd package compile -m $safeFilter $fFlag${RootShell.quoteArg(packageName)}"
+        }
+        val res = RootShell.exec(cmd, timeoutSeconds = 45)
+        val out = (res.stdout + " " + res.stderr).trim()
+        val ok = res.isSuccess || out.contains("Success", ignoreCase = true)
+        return ArtCompileResult(
+            packageName = packageName,
+            mode = safeFilter,
+            ok = ok,
+            detail = out.take(120).ifBlank { if (ok) "已优化 ($safeFilter)" else "执行失败" }
+        )
     }
 }

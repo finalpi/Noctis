@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MarkChatUnread
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PauseCircleOutline
@@ -113,6 +114,16 @@ fun ToolboxScreen(
             title = "后台与优化",
             tint = ext.frost,
             tiles = listOf(
+                ToolTile(
+                    title = "内存深度优化",
+                    subtitle = if (cfg.memAutoTrimOnScreenOff || cfg.memAutoCleanChildOnScreenOff) {
+                        "锁屏自动瘦身已开启 · ZRAM / ART"
+                    } else {
+                        "温和瘦身 · 子进程清理 · ART 编译"
+                    },
+                    keywords = "内存 优化 瘦身 trim zram 压缩 子进程 小程序 预编译 dexopt art speed-profile space-profile memory",
+                    icon = Icons.Outlined.Memory
+                ) { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
                 ToolTile(
                     title = "一键优化模板",
                     subtitle = "预设方案与 AI 配置导入",

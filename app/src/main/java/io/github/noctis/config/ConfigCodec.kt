@@ -279,6 +279,10 @@ object ConfigCodec {
         }
         obj.put("virtualGalleryTempItems", vgTempArr)
 
+        obj.put("memAutoTrimOnScreenOff", config.memAutoTrimOnScreenOff)
+        obj.put("memAutoTrimDelaySeconds", config.memAutoTrimDelaySeconds.coerceIn(0, 120))
+        obj.put("memAutoCleanChildOnScreenOff", config.memAutoCleanChildOnScreenOff)
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -569,6 +573,9 @@ object ConfigCodec {
                 virtualGalleryWhitelistPkgs = decodePkgSet(obj.optJSONArray("virtualGalleryWhitelistPkgs")),
                 virtualGalleryTargetPkgs = decodePkgSet(obj.optJSONArray("virtualGalleryTargetPkgs")),
                 virtualGalleryTempItems = vgTemps,
+                memAutoTrimOnScreenOff = obj.optBoolean("memAutoTrimOnScreenOff", false),
+                memAutoTrimDelaySeconds = obj.optInt("memAutoTrimDelaySeconds", 5).coerceIn(0, 120),
+                memAutoCleanChildOnScreenOff = obj.optBoolean("memAutoCleanChildOnScreenOff", false),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

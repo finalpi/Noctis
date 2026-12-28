@@ -8,8 +8,13 @@ import android.os.ParcelFileDescriptor
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.ArtCompileResult
+import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.MemoryGentleTrimResult
+import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.AndroidUserRecord
@@ -644,6 +649,100 @@ object SystemRpcClient {
         val res = call(context, NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW) ?: return null
         if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
         return res.getInt(NoctisRpcProtocol.KEY_COUNT, 0)
+    }
+
+    fun fetchMemoryOptSnapshot(context: Context): MemoryOptSnapshot? {
+        val res = call(context, NoctisRpcProtocol.CMD_MEM_SNAPSHOT) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        val children = mutableListOf<ParasiticChildEntry>()
+        o.optJSONArray("children")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                children += ParasiticChildEntry(
+                    pid = c.optInt("pid"),
+                    uid = c.optInt("uid"),
+                    userId = c.optInt("userId"),
+                    packageName = c.optString("pkg"),
+                    processName = c.optString("proc"),
+                    pssKb = c.optLong("pssKb"),
+                    category = c.optString("cat")
+                )
+            }
+        }
+        return MemoryOptSnapshot(
+            memTotalMb = o.optInt("memTotal"),
+            memUsedMb = o.optInt("memUsed"),
+            memAvailMb = o.optInt("memAvail"),
+            memUsedPct = o.optInt("memPct"),
+            swapTotalMb = o.optInt("swapTotal"),
+            swapUsedMb = o.optInt("swapUsed"),
+            swapUsedPct = o.optInt("swapPct"),
+            cachedCompactorAvailable = o.optBoolean("compactorAvail", false),
+            parasiticChildren = children.sortedByDescending { it.pssKb },
+            updatedAtMs = o.optLong("ts", System.currentTimeMillis())
+        )
+    }
+
+    fun runGentleMemoryTrim(context: Context): MemoryGentleTrimResult? {
+        val res = call(context, NoctisRpcProtocol.CMD_MEM_GENTLE_TRIM) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        return MemoryGentleTrimResult(
+            trimmedCount = o.optInt("trimmedCount"),
+            compactedCount = o.optInt("compactedCount"),
+            compactorSupported = o.optBoolean("compactorSupported"),
+            freedMb = o.optInt("freedMb"),
+            availBeforeMb = o.optInt("availBeforeMb"),
+            availAfterMb = o.optInt("availAfterMb"),
+            swapBeforeMb = o.optInt("swapBeforeMb"),
+            swapAfterMb = o.optInt("swapAfterMb")
+        )
+    }
+
+    fun runCleanParasiticChildren(context: Context, singleProcessName: String? = null): ChildProcessCleanResult? {
+        val args = Bundle().apply {
+            if (!singleProcessName.isNullOrBlank()) {
+                putString(NoctisRpcProtocol.KEY_PROCESS_NAME, singleProcessName)
+            }
+        }
+        val res = call(context, NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        val killed = mutableListOf<String>()
+        o.optJSONArray("killedProcesses")?.let { arr ->
+            for (i in 0 until arr.length()) killed += arr.optString(i)
+        }
+        return ChildProcessCleanResult(
+            killedCount = o.optInt("killedCount"),
+            freedMb = o.optInt("freedMb"),
+            killedProcesses = killed
+        )
+    }
+
+    fun runArtCompile(context: Context, packageName: String, filter: String, force: Boolean = false): ArtCompileResult? {
+        val args = Bundle().apply {
+            putString(NoctisRpcProtocol.KEY_PKG, packageName)
+            putString(NoctisRpcProtocol.KEY_MODE, filter)
+            putBoolean(NoctisRpcProtocol.KEY_FORCE, force)
+        }
+        val res = call(context, NoctisRpcProtocol.CMD_MEM_DEXOPT, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
+            return ArtCompileResult(
+                packageName = packageName,
+                mode = filter,
+                ok = false,
+                detail = res.getString(NoctisRpcProtocol.KEY_ERROR).orEmpty()
+            )
+        }
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull()
+            ?: return ArtCompileResult(packageName, filter, true, "完成")
+        return ArtCompileResult(
+            packageName = o.optString("pkg", packageName),
+            mode = o.optString("mode", filter),
+            ok = o.optBoolean("ok", false),
+            detail = o.optString("detail")
+        )
     }
 
     private fun parseOverview(o: JSONObject): SystemOverviewStats = SystemOverviewStats(

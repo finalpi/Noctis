@@ -147,6 +147,16 @@ object RouteHelpRegistry {
                 "「AI 定制」可一键复制本机第三方应用清单与 JSON 规范发给任意 AI，直接粘贴 AI 回复即可校验并导入。"
             )
         )
+        FeatureRoute.MEMORY_OPTIMIZER -> RouteGuide(
+            key = "memory_optimizer",
+            title = "内存深度优化说明",
+            brief = "温和瘦身不杀后台，寄生子进程清理不动主界面，ART 分级编译避免全量预编译反增内存。",
+            bullets = listOf(
+                "温和瘦身：发送 TRIM_MEMORY_COMPLETE 释放图片/WebView 缓存，并调用系统 CachedAppOptimizer 把后台冷页压入 ZRAM，切回应用不重载。",
+                "寄生子进程清理：仅回收 :appbrand / :tools / :webview / :push 等闲置子进程，保留主进程与前台播音应用。",
+                "ART 分级编译：高频主力推荐 speed-profile，低频/冻结应用推荐 space-profile 或 verify（省 RAM 与闪存）；全量 speed 编译反而会增加内存占用。"
+            )
+        )
         FeatureRoute.APP_PROTECT_HUB, FeatureRoute.PREVENT_UNINSTALL, FeatureRoute.PREVENT_CLEAR_DATA, FeatureRoute.PREVENT_UPDATE -> RouteGuide(
             key = "app_protect",
             title = "防误操作保护说明",

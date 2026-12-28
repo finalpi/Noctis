@@ -50,6 +50,7 @@ enum class FeatureRoute(val title: String) {
     AUDIO_FOCUS_HISTORY("音频焦点历史"),
 
     // 系统与诊断
+    MEMORY_OPTIMIZER("内存深度优化"),
     OPTIMIZE_PRESETS("一键优化与配置模板"),
     LOGS("内核日志与诊断")
 }

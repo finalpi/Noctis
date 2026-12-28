@@ -1,0 +1,171 @@
+package io.github.noctis.model
+
+/**
+ * ART dex2oat compiler filter choices with honest RAM vs speed trade-offs.
+ */
+enum class ArtCompileMode(
+    val filter: String,
+    val label: String,
+    val shortTag: String,
+    val description: String,
+    val memoryFriendly: Boolean
+) {
+    SPEED_PROFILE(
+        filter = "speed-profile",
+        label = "流畅均衡（推荐）",
+        shortTag = "主力推荐",
+        description = "只编译真正常用的热点代码，流畅度接近全量编译，且不会大幅增加内存映射体积。",
+        memoryFriendly = true
+    ),
+    SPACE_PROFILE(
+        filter = "space-profile",
+        label = "省内存 / 省空间",
+        shortTag = "低频推荐",
+        description = "对热点代码做紧凑编译，显著减小 .odex 体积与常驻内存映射，适合低频与冻结列表应用。",
+        memoryFriendly = true
+    ),
+    VERIFY(
+        filter = "verify",
+        label = "极致省内存（仅校验）",
+        shortTag = "最省 RAM",
+        description = "清除臃肿 AOT 机器码仅做字节码校验，最大程度减少闪存与代码页内存占用。",
+        memoryFriendly = true
+    ),
+    SPEED(
+        filter = "speed",
+        label = "全量编译（慎用）",
+        shortTag = "反增内存",
+        description = "全量预编译所有方法，冷启动可能略快，但会明显增大 .odex 体积并提高常驻 RAM 占用。",
+        memoryFriendly = false
+    );
+
+    companion object {
+        fun fromFilter(filter: String?): ArtCompileMode =
+            entries.firstOrNull { it.filter.equals(filter, ignoreCase = true) } ?: SPEED_PROFILE
+    }
+}
+
+data class ParasiticChildEntry(
+    val pid: Int,
+    val uid: Int,
+    val userId: Int,
+    val packageName: String,
+    val processName: String,
+    val pssKb: Long,
+    val category: String
+) {
+    val pssMb: Int get() = (pssKb / 1024L).toInt()
+}
+
+data class MemoryOptSnapshot(
+    val memTotalMb: Int = 0,
+    val memUsedMb: Int = 0,
+    val memAvailMb: Int = 0,
+    val memUsedPct: Int = 0,
+    val swapTotalMb: Int = 0,
+    val swapUsedMb: Int = 0,
+    val swapUsedPct: Int = 0,
+    val cachedCompactorAvailable: Boolean = false,
+    val parasiticChildren: List<ParasiticChildEntry> = emptyList(),
+    val updatedAtMs: Long = 0L
+) {
+    val parasiticTotalMb: Int
+        get() = (parasiticChildren.sumOf { it.pssKb } / 1024L).toInt()
+}
+
+data class MemoryGentleTrimResult(
+    val trimmedCount: Int = 0,
+    val compactedCount: Int = 0,
+    val compactorSupported: Boolean = false,
+    val freedMb: Int = 0,
+    val availBeforeMb: Int = 0,
+    val availAfterMb: Int = 0,
+    val swapBeforeMb: Int = 0,
+    val swapAfterMb: Int = 0
+)
+
+data class ChildProcessCleanResult(
+    val killedCount: Int = 0,
+    val freedMb: Int = 0,
+    val killedProcesses: List<String> = emptyList()
+)
+
+data class ArtCompileResult(
+    val packageName: String,
+    val mode: String,
+    val ok: Boolean,
+    val detail: String = ""
+)
+
+/**
+ * Pure policy helpers for Memory Optimizer (safe child-process classification & target filtering).
+ */
+object MemoryOptPolicy {
+
+    private val MINI_PROGRAM_TOKENS = listOf("appbrand", "liteapp", "wxa", "miniapp", "miniprogram")
+    private val WEBVIEW_RENDER_TOKENS = listOf(
+        "toolsmp", "tools", "sandboxed_process", "privileged_process",
+        "webview", "render", "gpu", "child_process", "isolated_process"
+    )
+    private val PUSH_DAEMON_TOKENS = listOf(
+        "push", "channel", "xg_vip_service", "bdservice", "tpush", "mipush",
+        "hms", "daemon", "remote", "keepalive", "guard", "sync", "report", "stat"
+    )
+    private val PLUGIN_AUX_TOKENS = listOf(
+        "plugin", "patch", "exdevice", "hotpot", "downloader", "download", "splash", "adservice"
+    )
+
+    /**
+     * Classifies a running process name as a safe-to-reclaim idle parasitic child process.
+     * Returns a Chinese category label if matched, or null for main processes / unknown processes.
+     */
+    fun classifyParasiticChild(processName: String): String? {
+        val colonIdx = processName.indexOf(':')
+        if (colonIdx <= 0 || colonIdx >= processName.lastIndex) return null
+        val basePkg = processName.substring(0, colonIdx)
+        if (PolicyEngine.isProtectedCorePackage(basePkg)) return null
+        val suffix = processName.substring(colonIdx + 1).lowercase()
+        if (suffix.isBlank()) return null
+
+        return when {
+            MINI_PROGRAM_TOKENS.any { suffix.contains(it) } -> "小程序"
+            WEBVIEW_RENDER_TOKENS.any { suffix.contains(it) } -> "WebView/渲染"
+            PUSH_DAEMON_TOKENS.any { suffix.contains(it) } -> "推送/守护"
+            PLUGIN_AUX_TOKENS.any { suffix.contains(it) } -> "插件/辅助"
+            else -> null
+        }
+    }
+
+    fun isParasiticChildProcess(processName: String): Boolean =
+        classifyParasiticChild(processName) != null
+
+    /**
+     * Whether a running child process is safe to kill without disrupting foreground/protected apps.
+     */
+    fun isSafeToCleanChild(
+        processName: String,
+        uid: Int,
+        userId: Int,
+        config: NoctisConfig,
+        protectedPkgs: Set<String>
+    ): Boolean {
+        if (uid < 10000) return false
+        if (classifyParasiticChild(processName) == null) return false
+        val basePkg = processName.substringBefore(':')
+        if (basePkg in protectedPkgs) return false
+        if (PolicyEngine.isProtectedCorePackage(basePkg)) return false
+        if (UserPkg(userId, basePkg) in config.residentPkgs) return false
+        return true
+    }
+
+    /**
+     * Validates compiler filter names passed to system_server / Root dexopt commands.
+     */
+    fun sanitizeCompilerFilter(raw: String): String? {
+        val cleaned = raw.trim().lowercase()
+        return when (cleaned) {
+            "speed-profile", "space-profile", "verify", "speed", "quicken", "bg-dexopt" -> cleaned
+            else -> null
+        }
+    }
+}
