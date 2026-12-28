@@ -110,6 +110,7 @@ import io.github.noctis.ui.screens.AppTogglePolicyScreen
 import io.github.noctis.ui.screens.AppsAndRecentHubScreen
 import io.github.noctis.ui.screens.AudioFocusHistoryScreen
 import io.github.noctis.ui.screens.BackgroundControlHubScreen
+import io.github.noctis.ui.screens.BehaviorInsightsScreen
 import io.github.noctis.ui.screens.BgRestrictScreen
 import io.github.noctis.ui.screens.DualAppsScreen
 import io.github.noctis.ui.screens.FreezeAndStandbyHubScreen
@@ -531,6 +532,11 @@ private fun NoctisRoot(
                             // 系统与诊断
                             FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
                             FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
+                            FeatureRoute.BEHAVIOR_INSIGHTS -> BehaviorInsightsScreen(
+                                state = state,
+                                vm = vm,
+                                onOpenLanSync = { navigate(FeatureRoute.LAN_SYNC) }
+                            )
                             FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
                             FeatureRoute.LOGS -> LogsScreen(state, vm)
                         }

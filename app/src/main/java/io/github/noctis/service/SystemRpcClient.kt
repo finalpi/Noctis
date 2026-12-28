@@ -745,6 +745,13 @@ object SystemRpcClient {
         )
     }
 
+    fun drainTelemetryDelta(context: Context, clearOnly: Boolean = false): String? {
+        val args = Bundle().apply { putBoolean("clear", clearOnly) }
+        val res = call(context, NoctisRpcProtocol.CMD_DRAIN_TELEMETRY, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        return res.getString(NoctisRpcProtocol.KEY_JSON)
+    }
+
     private fun parseOverview(o: JSONObject): SystemOverviewStats = SystemOverviewStats(
         cpuPercent = o.optInt("cpu", 0),
         memUsedMb = o.optInt("memUsed", 0),

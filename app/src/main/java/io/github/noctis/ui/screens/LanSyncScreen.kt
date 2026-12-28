@@ -365,6 +365,7 @@ fun LanSyncScreen(
                 ) {
                     ApiDocRow("GET /api/info", "获取接口说明、设备概览与补丁示例")
                     ApiDocRow("GET /api/apps?thirdParty=1", "读取手机已装应用（含名称、包名、冻结/运行状态）")
+                    ApiDocRow("GET /api/insights", "读取本地滚动使用习惯画像、误冻摩擦与 AI 优化线索")
                     ApiDocRow("GET /api/config", "读取当前完整配置（?format=template 可读模板）")
                     ApiDocRow("PATCH /api/config", "局部合并 / add & remove 增删名单 / 直接导入模板")
                     ApiDocRow("PUT /api/config", "整体替换完整 NoctisConfig JSON")

@@ -3,9 +3,11 @@ package io.github.noctis.service
 import android.content.Context
 import android.util.Log
 import io.github.noctis.BuildConfig
+import io.github.noctis.config.BehaviorTelemetryRepository
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.ConfigRepository
 import io.github.noctis.config.LanConfigPatcher
+import io.github.noctis.model.BehaviorInsightsEngine
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.OptimizationPresets
 import io.github.noctis.root.ManagedAppInfo
@@ -228,13 +230,14 @@ object LanConfigServer {
             appendLine("常用接口：")
             appendLine("1. 查看接口说明与设备概览：`curl -s ${authHeader}\"$baseUrl/api/info\"`")
             appendLine("2. 读取手机已装第三方应用列表（含应用名、包名、冻结与运行状态）：`curl -s ${authHeader}\"$baseUrl/api/apps?thirdParty=1\"`")
-            appendLine("3. 读取当前完整配置：`curl -s ${authHeader}\"$baseUrl/api/config\"`")
-            appendLine("4. 局部增量更新配置（推荐，不会清空未提及的字段）：")
+            appendLine("3. 读取本地使用习惯画像与优化建议（滚动留存、仅行为元数据）：`curl -s ${authHeader}\"$baseUrl/api/insights\"`")
+            appendLine("4. 读取当前完整配置：`curl -s ${authHeader}\"$baseUrl/api/config\"`")
+            appendLine("5. 局部增量更新配置（推荐，不会清空未提及的字段）：")
             appendLine("   `curl -s -X PATCH ${authHeader}-H \"Content-Type: application/json\" -d '{\"add\":{\"smartFreezePkgs\":[\"com.example.app\"]},\"remove\":{\"smartFreezePkgs\":[]}}' \"$baseUrl/api/config\"`")
             appendLine("   （也支持直接发送 Noctis 可读模板 JSON 或 `PUT /api/config` 整体替换）")
-            appendLine("5. 如有误改可回滚：`curl -s -X POST ${authHeader}\"$baseUrl/api/rollback\"`")
+            appendLine("6. 如有误改可回滚：`curl -s -X POST ${authHeader}\"$baseUrl/api/rollback\"`")
             appendLine()
-            appendLine("请先拉取 `/api/apps?thirdParty=1` 和 `/api/config`，结合我的日常使用习惯给出分析，并在我确认后通过 `PATCH /api/config` 应用优化。")
+            appendLine("请先拉取 `/api/apps?thirdParty=1`、`/api/insights` 和 `/api/config`，结合我的真实使用习惯给出分析，并在我确认后通过 `PATCH /api/config` 应用优化。")
         }
     }
 
@@ -355,6 +358,34 @@ object LanConfigServer {
                             }
                         }
                         recordAudit(clientIp, req.method, req.path, 200, "读取运行状态")
+                        writeJson(output, 200, "OK", out)
+                    }
+                    req.method == "GET" && req.path == "/api/insights" -> {
+                        val cfg = loadCurrentConfig(ctx)
+                        val repo = BehaviorTelemetryRepository(ctx)
+                        val delta = if (cfg.telemetryEnabled) SystemRpcClient.drainTelemetryDelta(ctx) else null
+                        val store = if (delta != null) {
+                            repo.mergeDeltaAndPrune(delta, cfg.telemetryRetentionDays)
+                        } else {
+                            repo.pruneOnly(cfg.telemetryRetentionDays)
+                        }
+                        val apps = loadAppsList(ctx)
+                        val usage = SystemRpcClient.loadRecentUsageStats(ctx) ?: emptyList()
+                        val report = BehaviorInsightsEngine.buildReport(
+                            store = store,
+                            config = cfg,
+                            apps = apps,
+                            recentUsage = usage,
+                            retentionDays = cfg.telemetryRetentionDays
+                        )
+                        val maxApps = req.query["limit"]?.toIntOrNull()?.coerceIn(10, 400) ?: 120
+                        val out = BehaviorInsightsEngine.encodeReportJson(
+                            report = report,
+                            recordingEnabled = cfg.telemetryEnabled,
+                            storageBytes = repo.storageBytes(),
+                            maxApps = maxApps
+                        )
+                        recordAudit(clientIp, req.method, req.path, 200, "读取 ${report.trackedAppCount} 个应用行为画像")
                         writeJson(output, 200, "OK", out)
                     }
                     (req.method == "PATCH" && req.path == "/api/config") ||
@@ -481,6 +512,7 @@ object LanConfigServer {
         put("endpoints", JSONObject().apply {
             put("GET /api/info", "Service manifest and schema")
             put("GET /api/apps", "Installed apps (?thirdParty=1&running=1&q=keyword)")
+            put("GET /api/insights", "Local rolling behavior insights & AI hints (?limit=120)")
             put("GET /api/config", "Current NoctisConfig (?format=template for readable template)")
             put("PATCH /api/config", "Partial NoctisConfig merge, incremental add/remove arrays, or Noctis template JSON")
             put("PUT /api/config", "Full NoctisConfig JSON replace")
@@ -527,6 +559,7 @@ object LanConfigServer {
                 <ul>
                   <li><code>GET /api/info</code> — 服务说明与补丁格式示例</li>
                   <li><code>GET /api/apps?thirdParty=1</code> — 获取手机已装应用（含名称、包名、冻结/运行状态）</li>
+                  <li><code>GET /api/insights</code> — 读取本地滚动行为画像、冷热/摩擦统计与 AI 建议</li>
                   <li><code>GET /api/config</code> — 读取当前完整配置（支持 <code>?format=template</code>）</li>
                   <li><code>PATCH /api/config</code> — 局部字段更新 / <code>add</code> &amp; <code>remove</code> 增删 / 模板导入</li>
                   <li><code>PUT /api/config</code> — 整体替换配置</li>

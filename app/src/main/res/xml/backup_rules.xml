@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Strictly exclude local behavior insights and LAN auth token from cloud/ADB backups -->
+    <exclude domain="file" path="insights" />
+    <exclude domain="file" path="insights/" />
+    <exclude domain="sharedpref" path="noctis_lan_server.xml" />
+</full-backup-content>

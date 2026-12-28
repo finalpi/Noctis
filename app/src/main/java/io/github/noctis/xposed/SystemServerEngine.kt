@@ -133,6 +133,8 @@ class SystemServerEngine(
         registerHook = ::registerHook
     )
 
+    private val telemetry = BehaviorTelemetryCollector { config.telemetryEnabled }
+
     private val systemIpc = SystemServerIpc(
         xposed = xposed,
         classLoader = classLoader,
@@ -159,6 +161,7 @@ class SystemServerEngine(
         onUnlockToken = ::applyUnlockToken,
         onLaunchAllowToken = ::applyLaunchAllowToken,
         onTriggerImRelayPulse = ::triggerImRelayPulseNow,
+        telemetry = telemetry,
         registerHook = ::registerHook
     )
 
@@ -199,6 +202,15 @@ class SystemServerEngine(
     fun start(restoredState: Map<String, Any?>? = null) {
         xposed.log(Log.INFO, TAG, "Noctis SystemServerEngine v3 starting (SDK ${Build.VERSION.SDK_INT})")
         loadInitialConfig()
+        telemetry.loadCheckpointOnBoot()
+        statusWriter.onTelemetryEvent = { type, pkg ->
+            when (type) {
+                RuntimeStatusWriter.EVENT_FREEZE -> telemetry.recordFreeze(pkg)
+                RuntimeStatusWriter.EVENT_UNFREEZE -> telemetry.recordUnfreeze(pkg)
+                RuntimeStatusWriter.EVENT_FORCE_STOP -> telemetry.recordForceStop(pkg)
+                RuntimeStatusWriter.EVENT_START_BLOCK -> telemetry.recordStartBlocked(pkg)
+            }
+        }
         if (restoredState != null) {
             mediaFocusControl = restoredState["mediaFocusControl"]
             nmsInstance = restoredState["nms"]
@@ -459,9 +471,11 @@ class SystemServerEngine(
                     val prev = lastResumedPkg
                     if (prev != null && prev != current) {
                         lastResumedPkg = current
+                        telemetry.recordForeground(pkg)
                         onForegroundAppSwitched(prev, current)
                     } else if (prev == null) {
                         lastResumedPkg = current
+                        telemetry.recordForeground(pkg)
                     }
                 }
                 result
@@ -1810,6 +1824,7 @@ class SystemServerEngine(
         if (cfg.profileEnabled) {
             profileExecutor.dispatch(ProfileTrigger.SCREEN_OFF)
         }
+        handler.postDelayed({ telemetry.flushCheckpointIfDirty() }, 1200L)
     }
 
     private fun onScreenOn() {

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.LightMode
@@ -137,6 +138,16 @@ fun ToolboxScreen(
                     keywords = "局域网 lan wifi http api ai 远程 配置 同步 助手 claude codex openclaw",
                     icon = Icons.Outlined.Lan
                 ) { onNavigate(FeatureRoute.LAN_SYNC) },
+                ToolTile(
+                    title = "行为洞察统计",
+                    subtitle = if (cfg.telemetryEnabled) {
+                        "纯本地 ${cfg.telemetryRetentionDays} 天滚动 · 供 AI 分析"
+                    } else {
+                        "已暂停本地记录"
+                    },
+                    keywords = "习惯 行为 统计 洞察 画像 学习 进化 ai 隐私 本地 insights telemetry",
+                    icon = Icons.Outlined.Insights
+                ) { onNavigate(FeatureRoute.BEHAVIOR_INSIGHTS) },
                 ToolTile(
                     title = "一键优化模板",
                     subtitle = "预设方案与 AI 配置导入",

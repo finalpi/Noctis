@@ -53,6 +53,9 @@ class RuntimeStatusWriter(
     @Volatile
     private var flushScheduled = false
 
+    @Volatile
+    var onTelemetryEvent: ((type: String, pkg: String) -> Unit)? = null
+
     fun attachHandler(handler: Handler) {
         flushHandler = handler
         scheduleFlush()
@@ -172,6 +175,12 @@ class RuntimeStatusWriter(
             }
             if (events.size >= MAX_EVENTS) events.removeLast()
             events.addFirst(RuntimeEvent(System.currentTimeMillis(), type, target, detail))
+        }
+        onTelemetryEvent?.let { cb ->
+            if (type == EVENT_FREEZE || type == EVENT_UNFREEZE || type == EVENT_FORCE_STOP || type == EVENT_START_BLOCK) {
+                val pkg = target.substringAfter(':', target)
+                if (pkg.isNotBlank()) cb(type, pkg)
+            }
         }
         scheduleFlush()
     }

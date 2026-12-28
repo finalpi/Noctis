@@ -163,6 +163,10 @@ data class NoctisConfig(
     val memAutoTrimDelaySeconds: Int = 5,
     val memAutoCleanChildOnScreenOff: Boolean = false,
 
+    // 24. Local Behavior Telemetry (严格本地使用习惯统计 - 仅元数据、排除云备份)
+    val telemetryEnabled: Boolean = true,
+    val telemetryRetentionDays: Int = BehaviorInsightsEngine.DEFAULT_RETENTION_DAYS,
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

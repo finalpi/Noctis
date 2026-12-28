@@ -51,6 +51,7 @@ class SystemServerIpc(
     private val onUnlockToken: (String) -> Unit,
     private val onLaunchAllowToken: (String) -> Unit,
     private val onTriggerImRelayPulse: () -> Int = { 0 },
+    private val telemetry: BehaviorTelemetryCollector? = null,
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     private data class CpuSample(val total: Long, val idle: Long)
@@ -209,6 +210,7 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_MEM_GENTLE_TRIM -> handleGentleMemoryTrim()
             NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN -> handleCleanParasiticChildren(args)
             NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
+            NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
             else -> errBundle("unknown cmd: $cmd")
         }
     }
@@ -529,6 +531,7 @@ class SystemServerIpc(
             val pssKb = memInfos.getOrNull(idx)?.totalPss?.toLong()
                 ?: readProcMemKb(proc.pid).first
             val basePkg = proc.processName.substringBefore(':')
+            telemetry?.recordPeakPssMb(basePkg, (pssKb / 1024L).toInt())
             childrenArr.put(
                 JSONObject().apply {
                     put("pid", proc.pid)
@@ -594,6 +597,7 @@ class SystemServerIpc(
         runCatching { Thread.sleep(450) }
         val memAfter = readMemInfo()
         val freedMb = (memAfter.availMb - memBefore.availMb).coerceAtLeast(0)
+        telemetry?.recordTrimSession(freedMb)
         statusWriter.recordEvent(
             RuntimeStatusWriter.EVENT_SYSTEM,
             "mem_trim",
@@ -627,6 +631,7 @@ class SystemServerIpc(
             if (!MemoryOptPolicy.isSafeToCleanChild(pname, p.uid, userId, cfg, protectedPkgs)) continue
             if (bridge.killApplicationProcess(ams, pname, p.uid)) {
                 killed += pname
+                telemetry?.recordChildCleaned(pname.substringBefore(':'))
             }
         }
         if (killed.isNotEmpty()) {
@@ -669,6 +674,16 @@ class SystemServerIpc(
             put("detail", detail)
         }
         return okJson(obj.toString())
+    }
+
+    private fun handleDrainTelemetry(args: Bundle): Bundle {
+        val clearOnly = args.getBoolean("clear", false)
+        if (clearOnly) {
+            telemetry?.clearAll()
+            return okJson("{}")
+        }
+        val json = telemetry?.drainDeltaJson() ?: "{}"
+        return okJson(json)
     }
 
     private fun handleProcessSnapshot(): Bundle {

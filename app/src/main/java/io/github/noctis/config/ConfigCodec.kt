@@ -283,6 +283,9 @@ object ConfigCodec {
         obj.put("memAutoTrimDelaySeconds", config.memAutoTrimDelaySeconds.coerceIn(0, 120))
         obj.put("memAutoCleanChildOnScreenOff", config.memAutoCleanChildOnScreenOff)
 
+        obj.put("telemetryEnabled", config.telemetryEnabled)
+        obj.put("telemetryRetentionDays", config.telemetryRetentionDays.coerceIn(7, 180))
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -576,6 +579,8 @@ object ConfigCodec {
                 memAutoTrimOnScreenOff = obj.optBoolean("memAutoTrimOnScreenOff", false),
                 memAutoTrimDelaySeconds = obj.optInt("memAutoTrimDelaySeconds", 5).coerceIn(0, 120),
                 memAutoCleanChildOnScreenOff = obj.optBoolean("memAutoCleanChildOnScreenOff", false),
+                telemetryEnabled = obj.optBoolean("telemetryEnabled", true),
+                telemetryRetentionDays = obj.optInt("telemetryRetentionDays", 30).coerceIn(7, 180),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

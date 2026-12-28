@@ -4,12 +4,15 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.noctis.config.BehaviorTelemetryRepository
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.ConfigRepository
 import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.ArtCompileMode
+import io.github.noctis.model.BehaviorInsightsEngine
+import io.github.noctis.model.BehaviorInsightsReport
 import io.github.noctis.model.BuiltinProfileTemplates
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.CustomOptimizationTemplate
@@ -144,6 +147,9 @@ data class MainUiState(
     val lastGentleTrimResult: MemoryGentleTrimResult? = null,
     val lastChildCleanResult: ChildProcessCleanResult? = null,
     val artCompileProgress: ArtCompileProgress = ArtCompileProgress(),
+    val behaviorInsights: BehaviorInsightsReport? = null,
+    val behaviorStorageBytes: Long = 0L,
+    val loadingInsights: Boolean = false,
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -2161,6 +2167,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshBehaviorInsights() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingInsights = true) }
+            val (report, bytes) = withContext(Dispatchers.IO) {
+                val cfg = _uiState.value.config
+                val telemetryRepo = BehaviorTelemetryRepository(ctx)
+                val delta = if (cfg.telemetryEnabled && (_uiState.value.lspEngineActive || SystemRpcClient.isAvailable)) {
+                    SystemRpcClient.drainTelemetryDelta(ctx)
+                } else null
+                val store = if (delta != null) {
+                    telemetryRepo.mergeDeltaAndPrune(delta, cfg.telemetryRetentionDays)
+                } else {
+                    telemetryRepo.pruneOnly(cfg.telemetryRetentionDays)
+                }
+                val apps = _uiState.value.apps.ifEmpty {
+                    SystemRpcClient.loadManagedApps(ctx)
+                        ?: RootAppController.loadManagedApps(ctx, _uiState.value.rootAvailable)
+                }
+                val usage = if (_uiState.value.lspEngineActive || SystemRpcClient.isAvailable) {
+                    SystemRpcClient.loadRecentUsageStats(ctx) ?: emptyList()
+                } else {
+                    emptyList()
+                }
+                val built = BehaviorInsightsEngine.buildReport(
+                    store = store,
+                    config = cfg,
+                    apps = apps,
+                    recentUsage = usage,
+                    retentionDays = cfg.telemetryRetentionDays
+                )
+                built to telemetryRepo.storageBytes()
+            }
+            _uiState.update {
+                it.copy(
+                    loadingInsights = false,
+                    behaviorInsights = report,
+                    behaviorStorageBytes = bytes
+                )
+            }
+        }
+    }
+
+    fun setTelemetryRetentionDays(days: Int) {
+        val safe = days.coerceIn(7, 180)
+        updateConfig { it.copy(telemetryRetentionDays = safe) }
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                BehaviorTelemetryRepository(ctx).pruneOnly(safe)
+            }
+            refreshBehaviorInsights()
+            _uiState.update { it.copy(message = "习惯统计滚动留存已设为 $safe 天") }
+        }
+    }
+
+    fun clearAllBehaviorInsights() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                BehaviorTelemetryRepository(ctx).clearAll()
+                if (_uiState.value.lspEngineActive || SystemRpcClient.isAvailable) {
+                    SystemRpcClient.drainTelemetryDelta(ctx, clearOnly = true)
+                }
+            }
+            refreshBehaviorInsights()
+            _uiState.update { it.copy(message = "已彻底清空全部本地行为统计记录") }
+        }
+    }
+
     fun refreshMemoryOptSnapshot() {
         val st = _uiState.value
         if (!st.hasBackend) return
@@ -2381,6 +2457,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastQuietRefreshMs = now
         viewModelScope.launch {
             refreshAppsQuietly()
+            val cur = _uiState.value
+            if (cur.config.telemetryEnabled && (cur.lspEngineActive || SystemRpcClient.isAvailable)) {
+                withContext(Dispatchers.IO) {
+                    val ctx = getApplication<Application>()
+                    val delta = SystemRpcClient.drainTelemetryDelta(ctx)
+                    if (!delta.isNullOrBlank()) {
+                        BehaviorTelemetryRepository(ctx).mergeDeltaAndPrune(delta, cur.config.telemetryRetentionDays)
+                    }
+                }
+            }
         }
     }
 

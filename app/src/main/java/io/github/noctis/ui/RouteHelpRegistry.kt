@@ -160,11 +160,21 @@ object RouteHelpRegistry {
         FeatureRoute.LAN_SYNC -> RouteGuide(
             key = "lan_sync",
             title = "局域网配置与 AI 接口说明",
-            brief = "在手机本地开启轻量 HTTP API，方便同一 Wi-Fi 下的 AI 工具直接读取本机应用与配置并增量下发。",
+            brief = "在手机本地开启轻量 HTTP API，方便同一 Wi-Fi 下的 AI 工具直接读取本机应用、行为画像与配置并增量下发。",
             bullets = listOf(
-                "点击「一键复制给 AI 的连接指令」发给 Claude Code / Codex / OpenClaw 等助手，AI 即可直接拉取手机应用清单与配置。",
+                "点击「一键复制给 AI 的连接指令」发给 Claude Code / Codex / OpenClaw 等助手，AI 即可直接拉取手机应用清单、本地习惯画像（/api/insights）与配置。",
                 "支持 PATCH /api/config 局部增量更新（含 add/remove 数组增删，不会误删其他规则），且每次写入前都会自动保存备份。",
                 "如 AI 改动不满意，点击「撤销上次远程修改」或调用 POST /api/rollback 即可秒级恢复；不用时关闭开关即停止后台服务。"
+            )
+        )
+        FeatureRoute.BEHAVIOR_INSIGHTS -> RouteGuide(
+            key = "behavior_insights",
+            title = "本地行为洞察与隐私边界",
+            brief = "严格本地 0600 私有存储、排除云备份、绝不记录任何内容，仅积累冷热与误冻统计供你与 AI 优化策略。",
+            bullets = listOf(
+                "数据仅保存在 Noctis 私有目录 files/insights/（0600），其他应用不可读，且已通过 backup_rules / data_extraction_rules 排除出云备份与换机传输。",
+                "仅记录启动频次、24 小时活跃时段、解冻与 5 分钟内误冻摩擦、后台拦截次数、峰值内存与 4 秒内联动启动对等数值元数据。",
+                "默认按 30 天滚动留存（可在 7~90 天间随时切换），超期自动清理；开启局域网服务后，AI 可直接通过 GET /api/insights 读取这份脱敏画像。"
             )
         )
         FeatureRoute.APP_PROTECT_HUB, FeatureRoute.PREVENT_UNINSTALL, FeatureRoute.PREVENT_CLEAR_DATA, FeatureRoute.PREVENT_UPDATE -> RouteGuide(
