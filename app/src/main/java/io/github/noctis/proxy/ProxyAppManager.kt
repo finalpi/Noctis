@@ -220,8 +220,8 @@ object ProxyAppManager {
             val saveCount = canvas.save()
             val clipPath = Path().apply { addCircle(cx, cy, r - size * 0.008f, Path.Direction.CW) }
             canvas.clipPath(clipPath)
-            // Slight 1.16x zoom so adaptive icon padding fills the circular badge cleanly
-            val drawR = (r * 1.16f).roundToInt()
+            // 1.48x zoom matches Android adaptive 72dp visible viewport so the N fills the circular badge crisply
+            val drawR = (r * 1.48f).roundToInt()
             logoDrawable.setBounds(
                 (cx - drawR).roundToInt(),
                 (cy - drawR).roundToInt(),
