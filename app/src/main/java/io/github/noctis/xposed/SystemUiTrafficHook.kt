@@ -1,0 +1,661 @@
+package io.github.noctis.xposed
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.TrafficStats
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import io.github.libxposed.api.XposedInterface
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.TrafficOverlayConfig
+import io.github.noctis.model.TrafficOverlayLayout
+import io.github.noctis.model.TrafficOverlayStyle
+import io.github.noctis.model.TrafficStatsFormatter
+import io.github.noctis.model.TrafficStatusBarSlot
+import org.json.JSONObject
+import java.io.File
+import java.lang.ref.WeakReference
+import java.lang.reflect.Executable
+import kotlin.math.roundToInt
+
+/**
+ * Native SystemUI StatusBar embedded traffic view (Scheme 2):
+ * - Inserts a lightweight TextView directly into PhoneStatusBarView's native LinearLayout
+ *   (left of system icons, right of clock, or left of clock) so Wi-Fi/BT/VPN/notification icons
+ *   reflow smoothly with ZERO overlap ever.
+ * - Automatically syncs Dark/Light status bar tint directly from the stock Clock view
+ *   (frame-accurate via Clock.onDarkChanged hook + tick fallback).
+ * - Reports heartbeat to system_server so the fallback floating overlay automatically stands down
+ *   when native STATUS_BAR mode is active, and takes over seamlessly in CAPSULE mode or if SystemUI
+ *   is not enabled in LSPosed scope.
+ */
+class SystemUiTrafficHook(
+    private val xposed: XposedInterface,
+    private val classLoader: ClassLoader
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
+    private val settingsUri: Uri = Uri.parse(NoctisRpcProtocol.SETTINGS_URI)
+
+    private var workerThread: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var screenReceiver: BroadcastReceiver? = null
+    private var remotePrefs: SharedPreferences? = null
+
+    @Volatile
+    private var destroyed = false
+
+    @Volatile
+    private var screenInteractive = true
+
+    @Volatile
+    private var config: TrafficOverlayConfig = TrafficOverlayConfig()
+
+    @Volatile
+    private var lastTopAppName: String = ""
+
+    @Volatile
+    private var lastSyncMs: Long = 0L
+
+    @Volatile
+    private var currentAttachedSlot: TrafficStatusBarSlot? = null
+
+    @Volatile
+    private var lastTintColor: Int = Color.WHITE
+
+    private var appContextRef: WeakReference<Context>? = null
+    private var statusBarRootRef: WeakReference<ViewGroup>? = null
+    private var clockViewRef: WeakReference<TextView>? = null
+    private var speedViewRef: WeakReference<TextView>? = null
+
+    private var lastSampleElapsedMs: Long = 0L
+    private var lastTotalRx: Long = -1L
+    private var lastTotalTx: Long = -1L
+    private var idleSinceMs: Long = 0L
+
+    private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+        if (key == ConfigCodec.KEY_CONFIG_JSON || key == null) {
+            reloadFromRemotePrefs(prefs)
+        }
+    }
+
+    private val tickRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed) return
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSyncMs >= 2500L) {
+                lastSyncMs = now
+                syncWithSystemServer()
+            }
+
+            val cfg = config
+            val activeNative = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && screenInteractive
+            if (!activeNative) {
+                mainHandler.post {
+                    if (!destroyed) {
+                        speedViewRef?.get()?.visibility = View.GONE
+                    }
+                }
+                if (screenInteractive) {
+                    workerHandler?.postDelayed(this, 2500L)
+                }
+                return
+            }
+
+            val (curRx, curTx) = readTotalTrafficBytes()
+            var rxBps = 0L
+            var txBps = 0L
+            if (lastSampleElapsedMs > 0L && lastTotalRx >= 0L && lastTotalTx >= 0L) {
+                val deltaMs = now - lastSampleElapsedMs
+                rxBps = TrafficStatsFormatter.computeSafeRate(lastTotalRx, curRx, deltaMs)
+                txBps = TrafficStatsFormatter.computeSafeRate(lastTotalTx, curTx, deltaMs)
+            }
+            lastTotalRx = curRx
+            lastTotalTx = curTx
+            lastSampleElapsedMs = now
+
+            val totalBps = rxBps + txBps
+            if (totalBps < 1024L) {
+                if (idleSinceMs == 0L) idleSinceMs = now
+            } else {
+                idleSinceMs = 0L
+            }
+            val hideIdle = cfg.hideWhenIdle && idleSinceMs > 0L && (now - idleSinceMs >= 3000L)
+
+            val finalRx = rxBps
+            val finalTx = txBps
+            mainHandler.post {
+                if (!destroyed) {
+                    ensureAttachedAndRenderOnMain(cfg, finalRx, finalTx, hideIdle)
+                }
+            }
+
+            val delayMs = cfg.refreshIntervalMs.coerceIn(500, 3000).toLong()
+            workerHandler?.postDelayed(this, delayMs)
+        }
+    }
+
+    fun install(restoredRoot: ViewGroup? = null) {
+        xposed.log(Log.INFO, TAG, "Noctis SystemUiTrafficHook starting (SDK ${Build.VERSION.SDK_INT})")
+        loadInitialPrefs()
+        val thread = HandlerThread("NoctisSysUiTraffic").apply { start() }
+        workerThread = thread
+        workerHandler = Handler(thread.looper)
+
+        hookCollapsedStatusBarFragment()
+        hookPhoneStatusBarView()
+        hookClockDarkChanged()
+
+        if (restoredRoot != null && restoredRoot.isAttachedToWindow) {
+            mainHandler.post { onStatusBarRootCaptured(restoredRoot) }
+        }
+    }
+
+    fun captureStatusBarRoot(): ViewGroup? = statusBarRootRef?.get()
+
+    fun destroy() {
+        destroyed = true
+        runCatching { remotePrefs?.unregisterOnSharedPreferenceChangeListener(prefListener) }
+        runCatching {
+            val ctx = appContextRef?.get()
+            val rcv = screenReceiver
+            if (ctx != null && rcv != null) ctx.unregisterReceiver(rcv)
+        }
+        workerHandler?.removeCallbacksAndMessages(null)
+        workerThread?.quitSafely()
+        mainHandler.post {
+            runCatching {
+                val v = speedViewRef?.get()
+                (v?.parent as? ViewGroup)?.removeView(v)
+            }
+            speedViewRef = null
+        }
+        hookHandles.forEach { runCatching { it.unhook() } }
+        hookHandles.clear()
+        xposed.log(Log.INFO, TAG, "Noctis SystemUiTrafficHook stopped")
+    }
+
+    private fun registerHook(exec: Executable, hooker: XposedInterface.Hooker) {
+        val h = xposed.hook(exec).intercept(hooker)
+        hookHandles += h
+    }
+
+    private fun loadInitialPrefs() {
+        runCatching {
+            val prefs = xposed.getRemotePreferences(ConfigCodec.PREF_GROUP)
+            remotePrefs = prefs
+            prefs.registerOnSharedPreferenceChangeListener(prefListener)
+            reloadFromRemotePrefs(prefs)
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "RemotePreferences unavailable in SystemUI yet", it)
+        }
+    }
+
+    private fun reloadFromRemotePrefs(prefs: SharedPreferences) {
+        runCatching {
+            val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
+            if (!raw.isNullOrBlank()) {
+                val decoded = ConfigCodec.decodeConfig(raw).trafficOverlay
+                applyConfigUpdate(decoded)
+            }
+        }
+    }
+
+    private fun applyConfigUpdate(newCfg: TrafficOverlayConfig) {
+        val prev = config
+        config = newCfg
+        if (prev == newCfg) return
+        idleSinceMs = 0L
+        mainHandler.post {
+            if (destroyed) return@post
+            val root = statusBarRootRef?.get() ?: return@post
+            if (!newCfg.enabled || newCfg.style != TrafficOverlayStyle.STATUS_BAR) {
+                speedViewRef?.get()?.visibility = View.GONE
+            } else {
+                attachOrMoveSpeedViewOnMain(root, newCfg)
+            }
+        }
+        workerHandler?.let { h ->
+            h.removeCallbacks(tickRunnable)
+            h.post {
+                lastSyncMs = SystemClock.elapsedRealtime()
+                syncWithSystemServer()
+            }
+            if (screenInteractive) {
+                h.postDelayed(tickRunnable, 80L)
+            }
+        }
+    }
+
+    private fun hookCollapsedStatusBarFragment() {
+        runCatching {
+            val clazz = Class.forName(
+                "com.android.systemui.statusbar.phone.fragment.CollapsedStatusBarFragment",
+                false,
+                classLoader
+            )
+            val methods = clazz.declaredMethods.filter {
+                it.name == "onViewCreated" && it.parameterTypes.size >= 1
+            }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val res = chain.proceed()
+                    val root = chain.args.firstOrNull() as? ViewGroup
+                    if (root != null) {
+                        mainHandler.post { onStatusBarRootCaptured(root) }
+                    }
+                    res
+                }
+            }
+            xposed.log(Log.INFO, TAG, "Hooked CollapsedStatusBarFragment.onViewCreated (${methods.size})")
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "CollapsedStatusBarFragment hook skipped: ${it.message}")
+        }
+    }
+
+    private fun hookPhoneStatusBarView() {
+        runCatching {
+            val clazz = Class.forName(
+                "com.android.systemui.statusbar.phone.PhoneStatusBarView",
+                false,
+                classLoader
+            )
+            val m = clazz.declaredMethods.firstOrNull {
+                it.name == "onFinishInflate" && it.parameterTypes.isEmpty()
+            } ?: return
+            registerHook(m) { chain ->
+                val res = chain.proceed()
+                val view = chain.thisObject as? ViewGroup
+                if (view != null) {
+                    mainHandler.post { onStatusBarRootCaptured(view) }
+                }
+                res
+            }
+            xposed.log(Log.INFO, TAG, "Hooked PhoneStatusBarView.onFinishInflate")
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "PhoneStatusBarView hook skipped: ${it.message}")
+        }
+    }
+
+    private fun hookClockDarkChanged() {
+        runCatching {
+            val clazz = Class.forName(
+                "com.android.systemui.statusbar.policy.Clock",
+                false,
+                classLoader
+            )
+            val methods = clazz.declaredMethods.filter { it.name == "onDarkChanged" }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val res = chain.proceed()
+                    val clock = chain.thisObject as? TextView
+                    val tracked = clockViewRef?.get()
+                    if (clock != null && (tracked == null || clock === tracked)) {
+                        val color = clock.currentTextColor
+                        speedViewRef?.get()?.let { tv ->
+                            applyTextTint(tv, color)
+                        }
+                    }
+                    res
+                }
+            }
+            xposed.log(Log.INFO, TAG, "Hooked Clock.onDarkChanged (${methods.size})")
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "Clock.onDarkChanged hook skipped: ${it.message}")
+        }
+    }
+
+    private fun onStatusBarRootCaptured(root: ViewGroup) {
+        if (destroyed) return
+        val ctx = root.context.applicationContext ?: root.context
+        appContextRef = WeakReference(ctx)
+        statusBarRootRef = WeakReference(root)
+
+        registerScreenReceiverOnce(ctx)
+        screenInteractive = runCatching {
+            ctx.getSystemService(PowerManager::class.java)?.isInteractive ?: true
+        }.getOrDefault(true)
+
+        val cfg = config
+        attachOrMoveSpeedViewOnMain(root, cfg)
+
+        workerHandler?.let { h ->
+            h.removeCallbacks(tickRunnable)
+            h.post {
+                lastSyncMs = SystemClock.elapsedRealtime()
+                syncWithSystemServer()
+            }
+            if (screenInteractive) {
+                h.postDelayed(tickRunnable, 250L)
+            }
+        }
+    }
+
+    private fun registerScreenReceiverOnce(ctx: Context) {
+        if (screenReceiver != null) return
+        val rcv = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        screenInteractive = false
+                        workerHandler?.removeCallbacks(tickRunnable)
+                    }
+                    Intent.ACTION_SCREEN_ON -> {
+                        screenInteractive = true
+                        lastSampleElapsedMs = 0L
+                        idleSinceMs = 0L
+                        workerHandler?.let { h ->
+                            h.removeCallbacks(tickRunnable)
+                            h.postDelayed(tickRunnable, 350L)
+                        }
+                    }
+                }
+            }
+        }
+        screenReceiver = rcv
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                ctx.registerReceiver(rcv, filter)
+            }
+        }
+    }
+
+    private fun attachOrMoveSpeedViewOnMain(root: ViewGroup, cfg: TrafficOverlayConfig) {
+        val existingTagged = root.findViewWithTag<TextView>(NOCTIS_VIEW_TAG)
+        val speedView = existingTagged ?: speedViewRef?.get() ?: TextView(root.context).apply {
+            tag = NOCTIS_VIEW_TAG
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            maxLines = 2
+            setLineSpacing(0f, 0.85f)
+        }
+        speedViewRef = WeakReference(speedView)
+
+        val clockView = findClockView(root)
+        if (clockView != null) {
+            clockViewRef = WeakReference(clockView)
+        }
+
+        val desiredSlot = cfg.statusBarSlot
+        if (speedView.parent == null || currentAttachedSlot != desiredSlot) {
+            (speedView.parent as? ViewGroup)?.removeView(speedView)
+            val inserted = insertIntoStatusBarSlot(root, clockView, speedView, desiredSlot)
+            if (inserted) {
+                currentAttachedSlot = desiredSlot
+            } else {
+                currentAttachedSlot = null
+            }
+        }
+
+        val sp = cfg.fontSizeSp.coerceIn(8, 13).toFloat()
+        speedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        speedView.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
+        clockView?.currentTextColor?.let { applyTextTint(speedView, it) }
+
+        if (!cfg.enabled || cfg.style != TrafficOverlayStyle.STATUS_BAR) {
+            speedView.visibility = View.GONE
+        }
+    }
+
+    private fun insertIntoStatusBarSlot(
+        root: ViewGroup,
+        clockView: TextView?,
+        speedView: TextView,
+        slot: TrafficStatusBarSlot
+    ): Boolean {
+        val density = root.resources.displayMetrics.density
+        val marginPx = (3.5f * density).roundToInt()
+
+        fun makeLayoutParams(parent: ViewGroup): ViewGroup.LayoutParams {
+            return if (parent is LinearLayout) {
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    marginStart = marginPx
+                    marginEnd = marginPx
+                }
+            } else {
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+        }
+
+        val res = root.resources
+        val pkg = root.context.packageName
+
+        fun findByName(name: String): View? {
+            val id = res.getIdentifier(name, "id", pkg)
+            return if (id != 0) root.findViewById(id) else null
+        }
+
+        when (slot) {
+            TrafficStatusBarSlot.LEFT_OF_ICONS -> {
+                // Primary target: insert directly before statusIcons inside system_icons LinearLayout
+                val statusIcons = findByName("statusIcons")
+                val statusIconsParent = statusIcons?.parent as? ViewGroup
+                if (statusIcons != null && statusIconsParent != null) {
+                    val idx = statusIconsParent.indexOfChild(statusIcons).coerceAtLeast(0)
+                    statusIconsParent.addView(speedView, idx, makeLayoutParams(statusIconsParent))
+                    return true
+                }
+                val sysIcons = findByName("system_icons") as? ViewGroup
+                    ?: findByName("status_icon_area") as? ViewGroup
+                    ?: findByName("status_bar_end_side_content") as? ViewGroup
+                if (sysIcons != null) {
+                    sysIcons.addView(speedView, 0, makeLayoutParams(sysIcons))
+                    return true
+                }
+            }
+            TrafficStatusBarSlot.RIGHT_OF_CLOCK -> {
+                val clockParent = clockView?.parent as? ViewGroup
+                if (clockView != null && clockParent != null) {
+                    val idx = (clockParent.indexOfChild(clockView) + 1).coerceIn(0, clockParent.childCount)
+                    clockParent.addView(speedView, idx, makeLayoutParams(clockParent))
+                    return true
+                }
+            }
+            TrafficStatusBarSlot.LEFT_OF_CLOCK -> {
+                val clockParent = clockView?.parent as? ViewGroup
+                if (clockView != null && clockParent != null) {
+                    val idx = clockParent.indexOfChild(clockView).coerceAtLeast(0)
+                    clockParent.addView(speedView, idx, makeLayoutParams(clockParent))
+                    return true
+                }
+            }
+        }
+
+        // Universal fallback: right after clock if icons container wasn't found, or inside clock parent
+        val fallbackParent = clockView?.parent as? ViewGroup
+        if (clockView != null && fallbackParent != null) {
+            val idx = (fallbackParent.indexOfChild(clockView) + 1).coerceIn(0, fallbackParent.childCount)
+            fallbackParent.addView(speedView, idx, makeLayoutParams(fallbackParent))
+            return true
+        }
+        return false
+    }
+
+    private fun findClockView(root: ViewGroup): TextView? {
+        val res = root.resources
+        val pkg = root.context.packageName
+        for (name in arrayOf("clock", "left_clock", "status_bar_clock")) {
+            val id = res.getIdentifier(name, "id", pkg)
+            if (id != 0) {
+                val v = root.findViewById<View>(id)
+                if (v is TextView) return v
+            }
+        }
+        return findFirstByClassName(root, "com.android.systemui.statusbar.policy.Clock") as? TextView
+    }
+
+    private fun findFirstByClassName(group: ViewGroup, targetClassName: String): View? {
+        for (i in 0 until group.childCount) {
+            val child = group.getChildAt(i)
+            if (child.javaClass.name == targetClassName) return child
+            if (child is ViewGroup) {
+                val found = findFirstByClassName(child, targetClassName)
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun ensureAttachedAndRenderOnMain(
+        cfg: TrafficOverlayConfig,
+        rxBps: Long,
+        txBps: Long,
+        hideIdle: Boolean
+    ) {
+        val root = statusBarRootRef?.get() ?: return
+        var tv = speedViewRef?.get()
+        if (tv == null || tv.parent == null || currentAttachedSlot != cfg.statusBarSlot) {
+            attachOrMoveSpeedViewOnMain(root, cfg)
+            tv = speedViewRef?.get() ?: return
+        }
+
+        if (!cfg.enabled || cfg.style != TrafficOverlayStyle.STATUS_BAR || hideIdle) {
+            tv.visibility = View.GONE
+            return
+        }
+
+        val sp = cfg.fontSizeSp.coerceIn(8, 13).toFloat()
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        tv.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
+
+        val baseColor = clockViewRef?.get()?.currentTextColor ?: Color.WHITE
+        val mutedColor = Color.argb(
+            ((Color.alpha(baseColor) * 0.78f).roundToInt()).coerceIn(90, 255),
+            Color.red(baseColor),
+            Color.green(baseColor),
+            Color.blue(baseColor)
+        )
+
+        val downStr = TrafficStatsFormatter.formatSpeed(rxBps, compact = true)
+        val upStr = TrafficStatsFormatter.formatSpeed(txBps, compact = true)
+        val sb = SpannableStringBuilder()
+        fun append(t: String, color: Int) {
+            val s = sb.length
+            sb.append(t)
+            sb.setSpan(ForegroundColorSpan(color), s, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+
+        when (cfg.layout) {
+            TrafficOverlayLayout.DUAL_LINE -> {
+                append("↑", mutedColor)
+                append(upStr, baseColor)
+                sb.append('\n')
+                append("↓", mutedColor)
+                append(downStr, baseColor)
+            }
+            TrafficOverlayLayout.SINGLE_BOTH -> {
+                append("↑", mutedColor)
+                append(upStr, baseColor)
+                append(" ↓", mutedColor)
+                append(downStr, baseColor)
+            }
+            TrafficOverlayLayout.SINGLE_DOWN -> {
+                append("↓", mutedColor)
+                append(downStr, baseColor)
+            }
+        }
+        tv.text = sb
+        if (tv.visibility != View.VISIBLE) {
+            tv.visibility = View.VISIBLE
+        }
+    }
+
+    private fun applyTextTint(tv: TextView, color: Int) {
+        if (color == lastTintColor && tv.currentTextColor == color) return
+        lastTintColor = color
+        tv.setTextColor(color)
+        val text = tv.text
+        if (text is Spanned && text.isNotEmpty()) {
+            val sb = SpannableStringBuilder(text)
+            sb.getSpans(0, sb.length, ForegroundColorSpan::class.java).forEach { sb.removeSpan(it) }
+            sb.setSpan(ForegroundColorSpan(color), 0, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            tv.text = sb
+        }
+    }
+
+    private fun syncWithSystemServer() {
+        val ctx = appContextRef?.get() ?: return
+        val attached = speedViewRef?.get()?.parent != null && currentAttachedSlot != null
+        val slotName = currentAttachedSlot?.name ?: "NONE"
+        runCatching {
+            val args = Bundle().apply {
+                putBoolean(NoctisRpcProtocol.KEY_ACTIVE, attached)
+                putString(NoctisRpcProtocol.KEY_MODE, slotName)
+            }
+            val res = ctx.contentResolver.call(
+                settingsUri,
+                NoctisRpcProtocol.METHOD_NOCTIS_RPC,
+                NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE,
+                args
+            )
+            if (res != null && res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) {
+                val json = res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()
+                if (json.isNotBlank()) {
+                    val o = JSONObject(json)
+                    val cfgObj = o.optJSONObject("cfg")
+                    if (cfgObj != null) {
+                        val remoteCfg = ConfigCodec.decodeConfig(
+                            JSONObject().put("trafficOverlay", cfgObj).toString()
+                        ).trafficOverlay
+                        if (remoteCfg != config) {
+                            applyConfigUpdate(remoteCfg)
+                        }
+                    }
+                    lastTopAppName = o.optString("topApp", "")
+                }
+            }
+        }
+    }
+
+    private fun readTotalTrafficBytes(): Pair<Long, Long> {
+        val rx = runCatching { TrafficStats.getTotalRxBytes() }.getOrDefault(-1L)
+        val tx = runCatching { TrafficStats.getTotalTxBytes() }.getOrDefault(-1L)
+        if (rx >= 0L && tx >= 0L) return rx to tx
+        return runCatching {
+            TrafficStatsFormatter.parseProcNetDev(File("/proc/net/dev").readText(Charsets.UTF_8))
+        }.getOrDefault(0L to 0L)
+    }
+
+    companion object {
+        private const val TAG = "NoctisSysUI"
+        private const val NOCTIS_VIEW_TAG = "noctis_native_sb_traffic"
+    }
+}

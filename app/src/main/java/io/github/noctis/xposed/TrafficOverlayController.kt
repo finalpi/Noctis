@@ -27,6 +27,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -110,6 +111,24 @@ class TrafficOverlayController(
     @Volatile
     private var overlayError: String = ""
 
+    @Volatile
+    private var lastTopAppName: String = ""
+
+    @Volatile
+    private var systemUiAttached: Boolean = false
+
+    @Volatile
+    private var lastSystemUiHeartbeatMs: Long = 0L
+
+    @Volatile
+    private var lastStatusBarHeightDp: Int = 0
+
+    @Volatile
+    private var lastCutoutLeftDp: Int = 0
+
+    @Volatile
+    private var lastCutoutRightDp: Int = 0
+
     // Sampling state (strictly owned by samplerLock)
     private val samplerLock = Any()
     private var lastSampleElapsedMs: Long = 0L
@@ -147,20 +166,60 @@ class TrafficOverlayController(
         }
     }
 
+    fun isSystemUiNativeActive(): Boolean =
+        systemUiAttached && (SystemClock.elapsedRealtime() - lastSystemUiHeartbeatMs < 15_000L)
+
+    fun onSystemUiHeartbeat(attached: Boolean, slotName: String) {
+        val wasNative = isSystemUiNativeActive()
+        systemUiAttached = attached
+        lastSystemUiHeartbeatMs = SystemClock.elapsedRealtime()
+        val nowNative = isSystemUiNativeActive()
+        if (wasNative != nowNative) {
+            applyConfig(configProvider())
+        }
+    }
+
+    fun buildTrafficStateForSystemUiJson(): String {
+        val cfg = configProvider()
+        val cfgObj = JSONObject()
+            .put("enabled", cfg.enabled)
+            .put("style", cfg.style.name)
+            .put("layout", cfg.layout.name)
+            .put("statusBarSlot", cfg.statusBarSlot.name)
+            .put("touchThrough", cfg.touchThrough)
+            .put("showTopApp", cfg.showTopApp)
+            .put("hideWhenIdle", cfg.hideWhenIdle)
+            .put("hideInLandscape", cfg.hideInLandscape)
+            .put("snapToEdge", cfg.snapToEdge)
+            .put("fontSizeSp", cfg.fontSizeSp)
+            .put("opacityPercent", cfg.opacityPercent)
+            .put("refreshIntervalMs", cfg.refreshIntervalMs)
+            .put("posXDp", cfg.posXDp)
+            .put("posYDp", cfg.posYDp)
+        return JSONObject()
+            .put("cfg", cfgObj)
+            .put("topApp", lastTopAppName)
+            .toString()
+    }
+
     fun onSystemReady() {
         if (destroyed) return
         screenInteractive = isScreenCurrentlyInteractive()
+        refreshDisplayCutoutMetrics()
         applyConfig(configProvider())
     }
 
     fun applyConfig(newCfg: TrafficOverlayConfig) {
         if (destroyed) return
-        val prev = lastAppliedCfg
         lastAppliedCfg = newCfg
         val worker = workerHandlerProvider() ?: return
         worker.removeCallbacks(tickRunnable)
 
-        if (!newCfg.enabled) {
+        val delegatedToSystemUi = newCfg.enabled &&
+            newCfg.style == TrafficOverlayStyle.STATUS_BAR &&
+            isSystemUiNativeActive()
+
+        if (!newCfg.enabled || delegatedToSystemUi) {
             overlayError = ""
             uiHandler.post { detachOverlayOnUi() }
             return
@@ -169,11 +228,9 @@ class TrafficOverlayController(
         // Keep overlay visible briefly as live preview while user adjusts sliders/options
         synchronized(samplerLock) { idleSinceMs = 0L }
 
-        val needsReattach = !overlayAttached ||
-            (prev != null && prev.touchThrough != newCfg.touchThrough)
-
         uiHandler.post {
             if (destroyed) return@post
+            val needsReattach = !overlayAttached || attachedTouchThrough != newCfg.touchThrough
             if (needsReattach) {
                 detachOverlayOnUi()
                 attachOverlayOnUi(newCfg)
@@ -208,6 +265,7 @@ class TrafficOverlayController(
         }
         val cfg = configProvider()
         if (!cfg.enabled || destroyed) return
+        if (cfg.style == TrafficOverlayStyle.STATUS_BAR && isSystemUiNativeActive()) return
         uiHandler.post {
             if (!overlayAttached) {
                 attachOverlayOnUi(cfg)
@@ -283,6 +341,10 @@ class TrafficOverlayController(
             )
         }
 
+        if (lastStatusBarHeightDp <= 0) {
+            refreshDisplayCutoutMetrics()
+        }
+
         return JSONObject()
             .put("rxBps", rxBps)
             .put("txBps", txBps)
@@ -292,8 +354,40 @@ class TrafficOverlayController(
             .put("attached", overlayAttached)
             .put("winType", attachedWindowType)
             .put("err", overlayError)
+            .put("sysUiNative", isSystemUiNativeActive())
+            .put("sbH", lastStatusBarHeightDp)
+            .put("cutL", lastCutoutLeftDp)
+            .put("cutR", lastCutoutRightDp)
             .put("topApps", appsArr)
             .toString()
+    }
+
+    private fun refreshDisplayCutoutMetrics() {
+        val sysCtx = contextProvider() ?: return
+        withClearedIdentity {
+            runCatching {
+                val dm = sysCtx.getSystemService(DisplayManager::class.java)
+                val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
+                val dCtx = if (display != null) sysCtx.createDisplayContext(display) else sysCtx
+                val wm = dCtx.getSystemService(WindowManager::class.java) ?: return@runCatching
+                val density = dCtx.resources.displayMetrics.density.coerceAtLeast(1f)
+                val metrics = wm.currentWindowMetrics
+                val sbTopPx = metrics.windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top
+                val cutTop = metrics.windowInsets.displayCutout?.boundingRectTop
+                val fallbackSbPx = runCatching {
+                    val id = dCtx.resources.getIdentifier("status_bar_height", "dimen", "android")
+                    if (id != 0) dCtx.resources.getDimensionPixelSize(id) else 0
+                }.getOrDefault(0)
+                val effectiveSbPx = sbTopPx.takeIf { it > 0 } ?: cutTop?.height()?.takeIf { it > 0 } ?: fallbackSbPx
+                if (effectiveSbPx > 0) {
+                    lastStatusBarHeightDp = (effectiveSbPx / density).roundToInt()
+                }
+                if (cutTop != null && cutTop.width() > 0) {
+                    lastCutoutLeftDp = (cutTop.left / density).roundToInt()
+                    lastCutoutRightDp = (cutTop.right / density).roundToInt()
+                }
+            }
+        }
     }
 
     private fun performSampleAndPushUi(cfg: TrafficOverlayConfig, forceUidScan: Boolean) {
@@ -323,6 +417,7 @@ class TrafficOverlayController(
         } else {
             ""
         }
+        lastTopAppName = topAppName
 
         uiHandler.post {
             if (destroyed || !overlayAttached) return@post
@@ -514,6 +609,7 @@ class TrafficOverlayController(
         }
 
         var lastErr = ""
+        var attachedOk = false
         withClearedIdentity {
             val dm = sysCtx.getSystemService(DisplayManager::class.java)
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
@@ -544,9 +640,10 @@ class TrafficOverlayController(
                     attachedTouchThrough = cfg.touchThrough
                     overlayAttached = true
                     overlayError = ""
+                    attachedOk = true
 
                     renderSampleOnUi(cfg, lastRxBps, lastTxBps, "", false)
-                    return@withClearedIdentity
+                    break
                 } catch (t: Throwable) {
                     lastErr = "type=$winType ${t.javaClass.simpleName}: ${t.message}"
                     logWarn("TrafficOverlay attach attempt failed ($lastErr)", t)
@@ -554,9 +651,11 @@ class TrafficOverlayController(
             }
         }
 
-        overlayAttached = false
-        attachedWindowType = 0
-        overlayError = lastErr.ifBlank { "无法挂载系统悬浮窗" }
+        if (!attachedOk) {
+            overlayAttached = false
+            attachedWindowType = 0
+            overlayError = lastErr.ifBlank { "无法挂载系统悬浮窗" }
+        }
     }
 
     private fun detachOverlayOnUi() {
@@ -594,7 +693,7 @@ class TrafficOverlayController(
         withClearedIdentity {
             runCatching { wm.updateViewLayout(container, lp) }
         }
-        renderSampleOnUi(cfg, lastRxBps, lastTxBps, "", false)
+        renderSampleOnUi(cfg, lastRxBps, lastTxBps, lastTopAppName, false)
     }
 
     private fun buildLayoutParams(
@@ -636,7 +735,7 @@ class TrafficOverlayController(
             gravity = Gravity.CENTER_VERTICAL
         }
         val tv = TextView(wCtx).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
             gravity = Gravity.END
@@ -682,11 +781,11 @@ class TrafficOverlayController(
             }
             TrafficOverlayStyle.STATUS_BAR -> {
                 container.background = null
-                val hPad = dpToPx(3, density)
-                val vPad = dpToPx(1, density)
+                val hPad = dpToPx(2, density)
+                val vPad = dpToPx(0, density)
                 container.setPadding(hPad, vPad, hPad, vPad)
-                tv.setShadowLayer(2.6f, 0f, 1.1f, 0xCC000000.toInt())
-                tv.setLineSpacing(0f, 0.88f)
+                tv.setShadowLayer(2.2f, 0f, 1f, 0xCC000000.toInt())
+                tv.setLineSpacing(0f, 0.86f)
                 container.alpha = opacity
             }
         }
@@ -826,14 +925,16 @@ class TrafficOverlayController(
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
 
+        val isStatusBar = cfg.style == TrafficOverlayStyle.STATUS_BAR
+        val arrowGap = if (isStatusBar) "" else " "
         when (cfg.layout) {
             TrafficOverlayLayout.DUAL_LINE -> {
-                appendColored("↑ ", upColor)
+                appendColored("↑$arrowGap", upColor)
                 appendColored(upStr, textColor)
                 sb.append('\n')
-                appendColored("↓ ", downColor)
+                appendColored("↓$arrowGap", downColor)
                 appendColored(downStr, textColor)
-                if (trimmedApp.isNotEmpty() && cfg.style == TrafficOverlayStyle.CAPSULE) {
+                if (trimmedApp.isNotEmpty() && !isStatusBar) {
                     appendColored(" · $trimmedApp", appColor)
                 }
             }
@@ -842,14 +943,14 @@ class TrafficOverlayController(
                 appendColored(upStr, textColor)
                 appendColored(" ↓", downColor)
                 appendColored(downStr, textColor)
-                if (trimmedApp.isNotEmpty()) {
+                if (trimmedApp.isNotEmpty() && !isStatusBar) {
                     appendColored(" · $trimmedApp", appColor)
                 }
             }
             TrafficOverlayLayout.SINGLE_DOWN -> {
-                appendColored("↓ ", downColor)
+                appendColored("↓$arrowGap", downColor)
                 appendColored(downStr, textColor)
-                if (trimmedApp.isNotEmpty()) {
+                if (trimmedApp.isNotEmpty() && !isStatusBar) {
                     appendColored(" · $trimmedApp", appColor)
                 }
             }

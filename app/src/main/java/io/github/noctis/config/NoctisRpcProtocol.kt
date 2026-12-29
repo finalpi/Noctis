@@ -90,6 +90,10 @@ object NoctisRpcProtocol {
     const val CMD_MEM_DEXOPT = "mem_dexopt"
     const val CMD_DRAIN_TELEMETRY = "drain_telemetry"
     const val CMD_TRAFFIC_SNAPSHOT = "traffic_snapshot"
+    const val CMD_REPORT_SYSTEMUI_TRAFFIC = "report_systemui_traffic"
+    const val CMD_GET_TRAFFIC_STATE = "get_traffic_state"
+
+    const val SYSTEMUI_PACKAGE = "com.android.systemui"
 
     val MEDIA_PROVIDER_PACKAGES: Set<String> = setOf(
         "com.android.providers.media.module",
@@ -124,4 +128,7 @@ object NoctisRpcProtocol {
 
     fun isAuthorizedMediaProvider(packagesForUid: Array<String>): Boolean =
         packagesForUid.any { it in MEDIA_PROVIDER_PACKAGES }
+
+    fun isAuthorizedSystemUi(packagesForUid: Array<String>): Boolean =
+        SYSTEMUI_PACKAGE in packagesForUid
 }

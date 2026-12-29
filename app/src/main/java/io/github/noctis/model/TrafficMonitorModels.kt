@@ -24,13 +24,29 @@ enum class TrafficOverlayLayout {
 }
 
 /**
- * Configuration for the system_server native floating traffic speed overlay.
- * Coordinates are stored in dp relative to top-start so positions survive DPI changes cleanly.
+ * Insertion slot when embedded natively inside SystemUI's status bar layout (auto-reflow, zero overlap).
+ */
+enum class TrafficStatusBarSlot {
+    LEFT_OF_ICONS,
+    RIGHT_OF_CLOCK,
+    LEFT_OF_CLOCK;
+
+    companion object {
+        fun fromName(raw: String?): TrafficStatusBarSlot =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: LEFT_OF_ICONS
+    }
+}
+
+/**
+ * Configuration for Noctis traffic speed display:
+ * - In STATUS_BAR style with SystemUI scope enabled: embeds natively into status bar with auto-reflow
+ * - Otherwise (or in CAPSULE style): renders via system_server native overlay with DisplayCutout alignment
  */
 data class TrafficOverlayConfig(
     val enabled: Boolean = false,
     val style: TrafficOverlayStyle = TrafficOverlayStyle.CAPSULE,
     val layout: TrafficOverlayLayout = TrafficOverlayLayout.DUAL_LINE,
+    val statusBarSlot: TrafficStatusBarSlot = TrafficStatusBarSlot.LEFT_OF_ICONS,
     val touchThrough: Boolean = false,
     val showTopApp: Boolean = true,
     val hideWhenIdle: Boolean = false,
@@ -66,6 +82,10 @@ data class TrafficSnapshot(
     val overlayAttached: Boolean = false,
     val overlayWindowType: Int = 0,
     val overlayError: String = "",
+    val systemUiNativeActive: Boolean = false,
+    val statusBarHeightDp: Int = 0,
+    val cutoutLeftDp: Int = 0,
+    val cutoutRightDp: Int = 0,
     val topApps: List<AppTrafficItem> = emptyList()
 ) {
     val totalBytesPerSec: Long get() = rxBytesPerSec + txBytesPerSec
@@ -165,5 +185,40 @@ object TrafficStatsFormatter {
             b < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", b / (1024.0 * 1024.0))
             else -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
         }
+    }
+
+    /**
+     * Computes cutout-aware `(xDp, yDp)` coordinates for the fallback system_server status-bar overlay
+     * so it avoids top camera punch-holes and aligns vertically with the real status bar center.
+     */
+    fun computeSmartCutoutPosition(
+        screenWidthDp: Int,
+        statusBarHeightDp: Int,
+        cutoutLeftDp: Int,
+        cutoutRightDp: Int,
+        alignRightSide: Boolean,
+        estimatedWidthDp: Int = 36,
+        estimatedHeightDp: Int = 21
+    ): Pair<Int, Int> {
+        val safeW = screenWidthDp.coerceAtLeast(320)
+        val safeSbH = statusBarHeightDp.coerceIn(24, 68)
+        val centerY = ((safeSbH - estimatedHeightDp) / 2).coerceIn(4, (safeSbH - 12).coerceAtLeast(4))
+        val hasCutout = cutoutRightDp > cutoutLeftDp && cutoutRightDp <= safeW
+
+        val x = if (hasCutout) {
+            val cutoutCenter = (cutoutLeftDp + cutoutRightDp) / 2f
+            val isCenterCutout = cutoutCenter in (safeW * 0.34f)..(safeW * 0.66f)
+            val isLeftCutout = cutoutCenter < safeW * 0.34f
+            when {
+                isCenterCutout && alignRightSide -> (cutoutRightDp + 6).coerceAtMost(safeW - estimatedWidthDp - 8)
+                isCenterCutout && !alignRightSide -> (cutoutLeftDp - estimatedWidthDp - 6).coerceAtLeast(56)
+                isLeftCutout && !alignRightSide -> (cutoutRightDp + 8).coerceAtMost(safeW - estimatedWidthDp - 8)
+                alignRightSide -> (safeW - 196).coerceAtLeast(160)
+                else -> 70
+            }
+        } else {
+            if (alignRightSide) (safeW - 196).coerceAtLeast(160) else 70
+        }
+        return x.coerceIn(0, (safeW - estimatedWidthDp).coerceAtLeast(0)) to centerY
     }
 }

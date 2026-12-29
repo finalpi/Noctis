@@ -6,6 +6,7 @@ import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
 import io.github.noctis.model.TrafficStatsFormatter
+import io.github.noctis.model.TrafficStatusBarSlot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,6 +76,7 @@ class TrafficMonitorTest {
                 enabled = true,
                 style = TrafficOverlayStyle.STATUS_BAR,
                 layout = TrafficOverlayLayout.SINGLE_BOTH,
+                statusBarSlot = TrafficStatusBarSlot.RIGHT_OF_CLOCK,
                 touchThrough = true,
                 showTopApp = false,
                 hideWhenIdle = true,
@@ -94,5 +96,29 @@ class TrafficMonitorTest {
         // Legacy JSON without trafficOverlay field falls back cleanly to defaults
         val legacyDecoded = ConfigCodec.decodeConfig("""{"schemaVersion":3}""")
         assertEquals(TrafficOverlayConfig(), legacyDecoded.trafficOverlay)
+    }
+
+    @Test
+    fun smartCutoutAlignmentAvoidsCenterPunchHoleAndCentersVertically() {
+        // Real device geometry: 420dp width, 54dp status bar, center punch-hole at [192..228]dp
+        val (rightX, rightY) = TrafficStatsFormatter.computeSmartCutoutPosition(
+            screenWidthDp = 420,
+            statusBarHeightDp = 54,
+            cutoutLeftDp = 192,
+            cutoutRightDp = 228,
+            alignRightSide = true
+        )
+        assertEquals(234, rightX) // sits cleanly right of punch-hole, left of Wi-Fi icon
+        assertEquals(16, rightY)  // vertically centered in 54dp status bar
+
+        val (leftX, leftY) = TrafficStatsFormatter.computeSmartCutoutPosition(
+            screenWidthDp = 420,
+            statusBarHeightDp = 54,
+            cutoutLeftDp = 192,
+            cutoutRightDp = 228,
+            alignRightSide = false
+        )
+        assertEquals(150, leftX)  // sits cleanly left of punch-hole
+        assertEquals(16, leftY)
     }
 }

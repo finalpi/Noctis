@@ -2325,7 +2325,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SystemRpcClient.readTrafficSnapshot(ctx)
             }
             if (snap != null) {
-                _uiState.update { it.copy(trafficSnapshot = snap) }
+                _uiState.update {
+                    it.copy(
+                        trafficSnapshot = snap,
+                        lspEngineActive = true
+                    )
+                }
             }
         }
     }
@@ -2753,10 +2758,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshOnResume() {
         val st = _uiState.value
-        if (st.loading || !st.hasBackend) return
+        if (st.loading) return
         val now = System.currentTimeMillis()
         if (now - lastQuietRefreshMs < 1500L) return
         lastQuietRefreshMs = now
+        if (!st.lspEngineActive) {
+            // Re-probe IPC in case LSPosed hot-reload just finished right after app launch
+            viewModelScope.launch {
+                val ping = withContext(Dispatchers.IO) { SystemRpcClient.ping(getApplication()) }
+                if (ping.active) {
+                    refreshAll()
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             refreshAppsQuietly()
             val cur = _uiState.value

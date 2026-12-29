@@ -65,6 +65,11 @@ class SystemRpcProtocolTest {
         assertFalse(NoctisRpcProtocol.isAuthorizedCaller(1001, arrayOf("com.android.phone")))
         assertFalse(NoctisRpcProtocol.isAuthorizedCaller(10300, arrayOf("com.evil.spoof")))
         assertFalse(NoctisRpcProtocol.isAuthorizedCaller(10300, emptyArray()))
+
+        // SystemUI authorization gate strictly matches com.android.systemui only
+        assertTrue(NoctisRpcProtocol.isAuthorizedSystemUi(arrayOf("com.android.systemui")))
+        assertFalse(NoctisRpcProtocol.isAuthorizedSystemUi(arrayOf("com.evil.spoof")))
+        assertFalse(NoctisRpcProtocol.isAuthorizedSystemUi(emptyArray()))
     }
 
     @Test

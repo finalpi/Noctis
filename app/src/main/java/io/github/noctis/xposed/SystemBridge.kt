@@ -1120,7 +1120,7 @@ class SystemBridge(
                             if (relaunch) {
                                 mainHandler.postDelayed({
                                     launchAppAsUser(ctx, expectedPkg, callingUserId)
-                                }, 700L)
+                                }, 1200L)
                             }
                         } else {
                             resultRef.set(false to "status=$status $msg".trim())

@@ -53,6 +53,7 @@ class SystemServerIpc(
     private val onTriggerImRelayPulse: () -> Int = { 0 },
     private val telemetry: BehaviorTelemetryCollector? = null,
     private val onTrafficSnapshot: () -> String = { "{}" },
+    private val onSystemUiTrafficSync: (attached: Boolean, slot: String) -> String = { _, _ -> "{}" },
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     private data class CpuSample(val total: Long, val idle: Long)
@@ -139,7 +140,10 @@ class SystemServerIpc(
         val isMediaAuthorized = !isPrimaryAuthorized &&
             NoctisRpcProtocol.isAuthorizedMediaProvider(pkgs) &&
             (cmd == NoctisRpcProtocol.CMD_GET_CONFIG || cmd == NoctisRpcProtocol.CMD_REPORT_MEDIA_HOOK)
-        if (!isPrimaryAuthorized && !isMediaAuthorized) {
+        val isSystemUiAuthorized = !isPrimaryAuthorized &&
+            NoctisRpcProtocol.isAuthorizedSystemUi(pkgs) &&
+            (cmd == NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE || cmd == NoctisRpcProtocol.CMD_REPORT_SYSTEMUI_TRAFFIC)
+        if (!isPrimaryAuthorized && !isMediaAuthorized && !isSystemUiAuthorized) {
             xposed.log(Log.WARN, TAG, "IPC unauthorized cmd=$cmd uid=$callingUid pkgs=${pkgs.joinToString()}")
             return errBundle("unauthorized uid=$callingUid pkgs=${pkgs.joinToString()}")
         }
@@ -217,6 +221,13 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
             NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
             NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT -> okJson(onTrafficSnapshot())
+            NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE,
+            NoctisRpcProtocol.CMD_REPORT_SYSTEMUI_TRAFFIC -> {
+                val active = args.getBoolean(NoctisRpcProtocol.KEY_ACTIVE, false)
+                val slot = args.getString(NoctisRpcProtocol.KEY_MODE).orEmpty().ifBlank { "NONE" }
+                statusWriter.recordHook("SystemUI.statusBarTraffic", if (active) "OK($slot)" else "STANDBY")
+                okJson(onSystemUiTrafficSync(active, slot))
+            }
             else -> errBundle("unknown cmd: $cmd")
         }
     }

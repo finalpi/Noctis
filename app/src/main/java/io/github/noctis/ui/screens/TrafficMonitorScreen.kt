@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -53,6 +56,7 @@ import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
 import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.TrafficStatsFormatter
+import io.github.noctis.model.TrafficStatusBarSlot
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
@@ -89,16 +93,18 @@ fun TrafficMonitorScreen(
     val screenConf = LocalConfiguration.current
     val maxScreenW = screenConf.screenWidthDp.coerceAtLeast(320)
     val maxScreenH = screenConf.screenHeightDp.coerceAtLeast(640)
+    val statusBarHeightDp = snap.statusBarHeightDp.takeIf { it > 0 }
+        ?: WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value.roundToInt().coerceIn(24, 64)
+    val isNativeStatusBar = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && snap.systemUiNativeActive
     val guide = remember { RouteHelpRegistry.guideFor(FeatureRoute.TRAFFIC_MONITOR) }
 
     // Rolling log-scaled speed waveform for visual feedback on this page
     val speedHistory = remember { mutableStateListOf(0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f) }
 
-    LaunchedEffect(state.lspEngineActive) {
-        if (!state.lspEngineActive) return@LaunchedEffect
+    LaunchedEffect(Unit) {
         while (true) {
             vm.refreshTrafficSnapshot()
-            delay(1300L)
+            delay(if (state.lspEngineActive || state.trafficSnapshot != null) 1300L else 2500L)
         }
     }
 
@@ -162,14 +168,16 @@ fun TrafficMonitorScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             BreathingStatusDot(
-                                active = cfg.enabled && snap.overlayAttached,
+                                active = cfg.enabled && (snap.overlayAttached || isNativeStatusBar),
                                 activeColor = ext.emerald,
                                 inactiveColor = if (cfg.enabled) ext.amber else MaterialTheme.colorScheme.outline
                             )
+                            val serviceOnline = state.lspEngineActive || state.trafficSnapshot != null
                             Text(
                                 text = when {
-                                    !state.lspEngineActive -> "系统服务未连接"
-                                    cfg.enabled && snap.overlayAttached -> "浮窗已挂载（层 ${snap.overlayWindowType}）"
+                                    !serviceOnline -> "系统服务未连接"
+                                    isNativeStatusBar -> "状态栏原生排版（自动挤让 · 0 重叠）"
+                                    cfg.enabled && snap.overlayAttached -> "系统浮窗运行中（层 ${snap.overlayWindowType}）"
                                     cfg.enabled && snap.overlayError.isNotBlank() -> "浮窗挂载异常"
                                     cfg.enabled -> "正在同步浮窗..."
                                     else -> "悬浮窗已关闭"
@@ -292,28 +300,44 @@ fun TrafficMonitorScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         PresetPositionChip("状态栏左", Modifier.weight(1f)) {
+                            val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
+                                screenWidthDp = maxScreenW,
+                                statusBarHeightDp = statusBarHeightDp,
+                                cutoutLeftDp = snap.cutoutLeftDp,
+                                cutoutRightDp = snap.cutoutRightDp,
+                                alignRightSide = false
+                            )
                             vm.updateTrafficOverlay {
                                 it.copy(
                                     enabled = true,
                                     style = TrafficOverlayStyle.STATUS_BAR,
                                     layout = TrafficOverlayLayout.DUAL_LINE,
+                                    statusBarSlot = TrafficStatusBarSlot.RIGHT_OF_CLOCK,
                                     touchThrough = true,
                                     fontSizeSp = 9,
-                                    posXDp = 76,
-                                    posYDp = 8
+                                    posXDp = smartX,
+                                    posYDp = smartY
                                 )
                             }
                         }
                         PresetPositionChip("状态栏右", Modifier.weight(1f)) {
+                            val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
+                                screenWidthDp = maxScreenW,
+                                statusBarHeightDp = statusBarHeightDp,
+                                cutoutLeftDp = snap.cutoutLeftDp,
+                                cutoutRightDp = snap.cutoutRightDp,
+                                alignRightSide = true
+                            )
                             vm.updateTrafficOverlay {
                                 it.copy(
                                     enabled = true,
                                     style = TrafficOverlayStyle.STATUS_BAR,
                                     layout = TrafficOverlayLayout.DUAL_LINE,
+                                    statusBarSlot = TrafficStatusBarSlot.LEFT_OF_ICONS,
                                     touchThrough = true,
                                     fontSizeSp = 9,
-                                    posXDp = (maxScreenW - 156).coerceAtLeast(180),
-                                    posYDp = 8
+                                    posXDp = smartX,
+                                    posYDp = smartY
                                 )
                             }
                         }
@@ -326,7 +350,7 @@ fun TrafficMonitorScreen(
                                     touchThrough = false,
                                     fontSizeSp = 11,
                                     posXDp = 14,
-                                    posYDp = 52
+                                    posYDp = statusBarHeightDp + 10
                                 )
                             }
                         }
@@ -338,8 +362,8 @@ fun TrafficMonitorScreen(
                                     layout = TrafficOverlayLayout.DUAL_LINE,
                                     touchThrough = false,
                                     fontSizeSp = 11,
-                                    posXDp = (maxScreenW - 122).coerceAtLeast(180),
-                                    posYDp = 52
+                                    posXDp = (maxScreenW - 118).coerceAtLeast(180),
+                                    posYDp = statusBarHeightDp + 10
                                 )
                             }
                         }
@@ -391,22 +415,75 @@ fun TrafficMonitorScreen(
                             vm.updateTrafficOverlay { it.copy(layout = nextLayout) }
                         }
                     )
+
+                    if (cfg.style == TrafficOverlayStyle.STATUS_BAR) {
+                        Text(
+                            text = if (snap.systemUiNativeActive) "状态栏原生插槽（已激活自动挤让）" else "状态栏插槽（勾选系统界面作用域后生效）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        NoctisInlineOptionRow(
+                            options = listOf("图标左侧", "时钟右侧", "时钟左侧"),
+                            selectedIndex = when (cfg.statusBarSlot) {
+                                TrafficStatusBarSlot.LEFT_OF_ICONS -> 0
+                                TrafficStatusBarSlot.RIGHT_OF_CLOCK -> 1
+                                TrafficStatusBarSlot.LEFT_OF_CLOCK -> 2
+                            },
+                            onSelect = { idx ->
+                                val nextSlot = when (idx) {
+                                    0 -> TrafficStatusBarSlot.LEFT_OF_ICONS
+                                    1 -> TrafficStatusBarSlot.RIGHT_OF_CLOCK
+                                    else -> TrafficStatusBarSlot.LEFT_OF_CLOCK
+                                }
+                                val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
+                                    screenWidthDp = maxScreenW,
+                                    statusBarHeightDp = statusBarHeightDp,
+                                    cutoutLeftDp = snap.cutoutLeftDp,
+                                    cutoutRightDp = snap.cutoutRightDp,
+                                    alignRightSide = nextSlot == TrafficStatusBarSlot.LEFT_OF_ICONS
+                                )
+                                vm.updateTrafficOverlay {
+                                    it.copy(
+                                        statusBarSlot = nextSlot,
+                                        posXDp = smartX,
+                                        posYDp = smartY
+                                    )
+                                }
+                            }
+                        )
+                        if (!snap.systemUiNativeActive) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = ext.frost.copy(alpha = 0.10f),
+                                border = BorderStroke(0.6.dp, ext.frost.copy(alpha = 0.28f))
+                            ) {
+                                Text(
+                                    text = "提示：在 LSPosed 中为 Noctis 额外勾选「系统界面 (com.android.systemui)」并重启一次，状态栏网速将直接融入系统原生排版，图标增减自动挤让、明暗背景自动变色且永不重叠；未勾选时自动使用避孔悬浮窗模式。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
                 }
 
-                NoctisDivider(insetStart = 16.dp)
-                NoctisSwitchRow(
-                    title = "触摸穿透（锁定位置）",
-                    subtitle = "开启后点击穿透不挡操作，适合停靠状态栏；关闭后可自由拖动并单击打开流量榜",
-                    checked = cfg.touchThrough,
-                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(touchThrough = v) } }
-                )
-                NoctisDivider(insetStart = 16.dp)
-                NoctisSwitchRow(
-                    title = "显示当前高耗流应用名",
-                    subtitle = "高网速时在悬浮窗附带当前消耗最高的应用名称",
-                    checked = cfg.showTopApp,
-                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(showTopApp = v) } }
-                )
+                if (!isNativeStatusBar) {
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "触摸穿透（锁定位置）",
+                        subtitle = "开启后点击穿透不挡操作，适合停靠状态栏；关闭后可自由拖动并单击打开流量榜",
+                        checked = cfg.touchThrough,
+                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(touchThrough = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "显示当前高耗流应用名",
+                        subtitle = "高网速时在悬浮窗附带当前消耗最高的应用名称",
+                        checked = cfg.showTopApp,
+                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(showTopApp = v) } }
+                    )
+                }
                 NoctisDivider(insetStart = 16.dp)
                 NoctisSwitchRow(
                     title = "零流量自动淡隐",
@@ -414,21 +491,23 @@ fun TrafficMonitorScreen(
                     checked = cfg.hideWhenIdle,
                     onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideWhenIdle = v) } }
                 )
-                NoctisDivider(insetStart = 16.dp)
-                NoctisSwitchRow(
-                    title = "横屏全屏自动隐藏",
-                    subtitle = "横屏看视频或玩游戏时自动隐藏不挡画面",
-                    checked = cfg.hideInLandscape,
-                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
-                )
-                if (!cfg.touchThrough) {
+                if (!isNativeStatusBar) {
                     NoctisDivider(insetStart = 16.dp)
                     NoctisSwitchRow(
-                        title = "拖动靠边自动吸附",
-                        subtitle = "拖到屏幕左右边缘附近松手时自动贴边对齐",
-                        checked = cfg.snapToEdge,
-                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(snapToEdge = v) } }
+                        title = "横屏全屏自动隐藏",
+                        subtitle = "横屏看视频或玩游戏时自动隐藏不挡画面",
+                        checked = cfg.hideInLandscape,
+                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
                     )
+                    if (!cfg.touchThrough) {
+                        NoctisDivider(insetStart = 16.dp)
+                        NoctisSwitchRow(
+                            title = "拖动靠边自动吸附",
+                            subtitle = "拖到屏幕左右边缘附近松手时自动贴边对齐",
+                            checked = cfg.snapToEdge,
+                            onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(snapToEdge = v) } }
+                        )
+                    }
                 }
             }
         }
@@ -473,24 +552,26 @@ fun TrafficMonitorScreen(
                         if (next != cfg.refreshIntervalMs) vm.updateTrafficOverlay { it.copy(refreshIntervalMs = next) }
                     }
 
-                    TrafficSliderRow(
-                        label = "水平坐标 X",
-                        valueText = "${cfg.posXDp} dp",
-                        value = cfg.posXDp.coerceIn(0, maxScreenW).toFloat(),
-                        valueRange = 0f..maxScreenW.toFloat()
-                    ) { v ->
-                        val next = v.roundToInt().coerceIn(0, maxScreenW)
-                        if (next != cfg.posXDp) vm.updateTrafficOverlay { it.copy(posXDp = next) }
-                    }
+                    if (!isNativeStatusBar) {
+                        TrafficSliderRow(
+                            label = "水平坐标 X",
+                            valueText = "${cfg.posXDp} dp",
+                            value = cfg.posXDp.coerceIn(0, maxScreenW).toFloat(),
+                            valueRange = 0f..maxScreenW.toFloat()
+                        ) { v ->
+                            val next = v.roundToInt().coerceIn(0, maxScreenW)
+                            if (next != cfg.posXDp) vm.updateTrafficOverlay { it.copy(posXDp = next) }
+                        }
 
-                    TrafficSliderRow(
-                        label = "垂直坐标 Y",
-                        valueText = "${cfg.posYDp} dp",
-                        value = cfg.posYDp.coerceIn(0, maxScreenH).toFloat(),
-                        valueRange = 0f..maxScreenH.toFloat()
-                    ) { v ->
-                        val next = v.roundToInt().coerceIn(0, maxScreenH)
-                        if (next != cfg.posYDp) vm.updateTrafficOverlay { it.copy(posYDp = next) }
+                        TrafficSliderRow(
+                            label = "垂直坐标 Y",
+                            valueText = "${cfg.posYDp} dp",
+                            value = cfg.posYDp.coerceIn(0, maxScreenH).toFloat(),
+                            valueRange = 0f..maxScreenH.toFloat()
+                        ) { v ->
+                            val next = v.roundToInt().coerceIn(0, maxScreenH)
+                            if (next != cfg.posYDp) vm.updateTrafficOverlay { it.copy(posYDp = next) }
+                        }
                     }
                 }
             }

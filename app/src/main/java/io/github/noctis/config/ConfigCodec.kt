@@ -25,6 +25,7 @@ import io.github.noctis.model.TemplateRuleAction
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
+import io.github.noctis.model.TrafficStatusBarSlot
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import io.github.noctis.model.VirtualGalleryPolicy
@@ -300,6 +301,7 @@ object ConfigCodec {
                 .put("enabled", to.enabled)
                 .put("style", to.style.name)
                 .put("layout", to.layout.name)
+                .put("statusBarSlot", to.statusBarSlot.name)
                 .put("touchThrough", to.touchThrough)
                 .put("showTopApp", to.showTopApp)
                 .put("hideWhenIdle", to.hideWhenIdle)
@@ -500,6 +502,7 @@ object ConfigCodec {
                     enabled = t.optBoolean("enabled", false),
                     style = TrafficOverlayStyle.fromName(t.optString("style")),
                     layout = TrafficOverlayLayout.fromName(t.optString("layout")),
+                    statusBarSlot = TrafficStatusBarSlot.fromName(t.optString("statusBarSlot")),
                     touchThrough = t.optBoolean("touchThrough", false),
                     showTopApp = t.optBoolean("showTopApp", true),
                     hideWhenIdle = t.optBoolean("hideWhenIdle", false),

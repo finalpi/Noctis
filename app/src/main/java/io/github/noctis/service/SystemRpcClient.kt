@@ -792,6 +792,10 @@ object SystemRpcClient {
             overlayAttached = o.optBoolean("attached", false),
             overlayWindowType = o.optInt("winType", 0),
             overlayError = o.optString("err", ""),
+            systemUiNativeActive = o.optBoolean("sysUiNative", false),
+            statusBarHeightDp = o.optInt("sbH", 0),
+            cutoutLeftDp = o.optInt("cutL", 0),
+            cutoutRightDp = o.optInt("cutR", 0),
             topApps = topApps
         )
     }
