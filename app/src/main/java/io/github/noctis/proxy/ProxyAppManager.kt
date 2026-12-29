@@ -7,17 +7,27 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import io.github.noctis.R
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.RootAppController
 import io.github.noctis.root.RootShell
 import io.github.noctis.service.SystemRpcClient
 import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.roundToInt
+
+enum class ProxyBadgePosition(val label: String) {
+    TOP_LEFT("左上"),
+    TOP_RIGHT("右上"),
+    BOTTOM_LEFT("左下"),
+    BOTTOM_RIGHT("右下"),
+    NONE("无角标")
+}
 
 data class InstalledProxyApp(
     val proxyPackageName: String,
@@ -70,7 +80,7 @@ object ProxyAppManager {
         context: Context,
         target: UserPkg,
         displayLabel: String,
-        addSnowflakeBadge: Boolean = false,
+        badgePosition: ProxyBadgePosition = ProxyBadgePosition.BOTTOM_RIGHT,
         rootFallback: Boolean = false
     ): ProxyInstallResult {
         val templateBytes = runCatching {
@@ -79,7 +89,7 @@ object ProxyAppManager {
             return ProxyInstallResult(false, "", error = "缺少代理模板资源: ${it.message}")
         }
 
-        val iconPng = renderProxyIconPng(context, target.packageName, addSnowflakeBadge)
+        val iconPng = renderProxyIconPng(context, target.packageName, badgePosition)
         val signingDir = File(context.filesDir, "proxy_signing")
         val signingMaterial = ApkV2Signer.loadOrCreateSigningMaterial(signingDir)
 
@@ -149,7 +159,11 @@ object ProxyAppManager {
         return false to intent
     }
 
-    private fun renderProxyIconPng(context: Context, targetPkg: String, addSnowflakeBadge: Boolean): ByteArray? {
+    private fun renderProxyIconPng(
+        context: Context,
+        targetPkg: String,
+        badgePosition: ProxyBadgePosition
+    ): ByteArray? {
         val drawable: Drawable = RootAppController.loadAppIcon(context, targetPkg) ?: return null
         val size = 192
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -157,8 +171,8 @@ object ProxyAppManager {
         drawable.setBounds(0, 0, size, size)
         drawable.draw(canvas)
 
-        if (addSnowflakeBadge) {
-            drawSnowflakeBadge(canvas, size)
+        if (badgePosition != ProxyBadgePosition.NONE) {
+            drawNoctisLogoBadge(context, canvas, size, badgePosition)
         }
         return ByteArrayOutputStream().use { out ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
@@ -166,37 +180,64 @@ object ProxyAppManager {
         }
     }
 
-    private fun drawSnowflakeBadge(canvas: Canvas, size: Int) {
-        val cx = size * 0.78f
-        val cy = size * 0.78f
-        val r = size * 0.19f
+    private fun drawNoctisLogoBadge(
+        context: Context,
+        canvas: Canvas,
+        size: Int,
+        position: ProxyBadgePosition
+    ) {
+        val r = size * 0.195f
+        val margin = size * 0.235f
+        val (cx, cy) = when (position) {
+            ProxyBadgePosition.TOP_LEFT -> margin to margin
+            ProxyBadgePosition.TOP_RIGHT -> (size - margin) to margin
+            ProxyBadgePosition.BOTTOM_LEFT -> margin to (size - margin)
+            ProxyBadgePosition.BOTTOM_RIGHT -> (size - margin) to (size - margin)
+            ProxyBadgePosition.NONE -> return
+        }
 
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 11, 23, 46)
+        // Subtle dark outer halo so the logo badge stays crisp on white or dark icons
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(150, 8, 12, 20)
             style = Paint.Style.FILL
         }
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(240, 125, 211, 252)
-            style = Paint.Style.STROKE
-            strokeWidth = size * 0.018f
-        }
-        val flakePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = size * 0.022f
-            strokeCap = Paint.Cap.ROUND
-        }
+        canvas.drawCircle(cx, cy + size * 0.008f, r + size * 0.016f, shadowPaint)
 
+        // Base fill behind Noctis launcher icon
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(11, 16, 28)
+            style = Paint.Style.FILL
+        }
         canvas.drawCircle(cx, cy, r, bgPaint)
-        canvas.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
 
-        // Draw crisp 6-branch ice crystal inside badge
-        val arm = r * 0.56f
-        for (i in 0 until 3) {
-            val rad = Math.toRadians((i * 60.0) - 90.0)
-            val dx = (cos(rad) * arm).toFloat()
-            val dy = (sin(rad) * arm).toFloat()
-            canvas.drawLine(cx - dx, cy - dy, cx + dx, cy + dy, flakePaint)
+        // Draw Noctis app logo clipped inside the circular badge
+        val logoDrawable = runCatching {
+            ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
+                ?: context.packageManager.getApplicationIcon(context.packageName)
+        }.getOrNull()
+
+        if (logoDrawable != null) {
+            val saveCount = canvas.save()
+            val clipPath = Path().apply { addCircle(cx, cy, r - size * 0.008f, Path.Direction.CW) }
+            canvas.clipPath(clipPath)
+            // Slight 1.16x zoom so adaptive icon padding fills the circular badge cleanly
+            val drawR = (r * 1.16f).roundToInt()
+            logoDrawable.setBounds(
+                (cx - drawR).roundToInt(),
+                (cy - drawR).roundToInt(),
+                (cx + drawR).roundToInt(),
+                (cy + drawR).roundToInt()
+            )
+            logoDrawable.draw(canvas)
+            canvas.restoreToCount(saveCount)
         }
+
+        // Crisp subtle rim ring
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(235, 226, 232, 240)
+            style = Paint.Style.STROKE
+            strokeWidth = size * 0.015f
+        }
+        canvas.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
     }
 }

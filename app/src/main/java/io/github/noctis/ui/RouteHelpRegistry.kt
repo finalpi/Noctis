@@ -1,6 +1,7 @@
 package io.github.noctis.ui
 
 import android.content.Context
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,16 +13,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -85,22 +88,23 @@ object RouteHelpRegistry {
         FeatureRoute.TRAFFIC_MONITOR -> RouteGuide(
             key = "traffic_monitor",
             title = "流量悬浮窗说明",
-            brief = "支持状态栏原生自动排版（需勾选系统界面作用域，图标自动挤让、明暗自动变色）与系统级悬浮窗（自动避孔对齐、自由拖动胶囊）双模式。",
+            brief = "内置 1:1 真实状态栏模拟器、1dp/5dp 精细微调、状态栏自动取色与自定义显隐阈值，无需额外权限。",
             bullets = listOf(
-                "状态栏原生模式：在 LSPosed 额外勾选「系统界面 (com.android.systemui)」并重启一次，网速将直接嵌入系统状态栏原生布局，随图标增减自动挤让、永不重叠。",
-                "系统悬浮窗回退：未勾选系统界面或选用「胶囊悬浮」样式时，由系统服务自动按挖孔与状态栏高度对齐渲染，无需悬浮窗权限与常驻通知。",
-                "自由拖动模式下支持拖动调位、靠边吸附，单击浮窗直达实时应用流量榜；息屏自动停止采样。",
-                "实时应用流量榜基于系统层逐 UID 流量计数，可直接定位正在后台跑流量的应用并一键强停或冻结。"
+                "真实状态栏模拟：自动读取本机真实状态栏高度与挖孔区域，可在页面中央安全拖动或一键贴齐挖孔左右，不触发侧边返回手势。",
+                "锁定当前位置：开启锁定后将直接固定当前实际所在坐标（包含手动在屏幕顶部拖好的位置），并开启触摸穿透防误触。",
+                "状态栏自动取色：通过系统框架实时感知浅色/深色状态栏自动切换深黑或纯白文字；勾选「系统界面」作用域后还可启用原生挤让排版。",
+                "显示阈值：支持始终显示或仅在网速达到指定 KB/s（如 >1K / >10K / 自定义）时出现，息屏自动停止采样。"
             )
         )
         FeatureRoute.SMART_FREEZE, FeatureRoute.SMART_STANDBY -> RouteGuide(
             key = "freeze_standby",
             title = "冻结与休眠说明",
-            brief = "「智能冻结」彻底挂起零内存；「乖巧休眠」切后台后优雅停服置闲，不改变图标。",
+            brief = "点击顶部标题可直接切换「冻结」与「休眠」；抽屉、多选代理、分组依赖与策略收纳在右上角菜单中。",
             bullets = listOf(
-                "智能冻结默认采用「挂起（暗色图标）」，熄屏自动冻结并强停，点桌面图标直接秒醒；已做四重后台进程拦截，防止挂起后偷偷复活占内存。",
-                "「分组依赖」支持自动识别 YouTube Morphe / ReVanced 与 MicroG RE，打开主应用前先自动解冻框架，播音时不误冻。",
-                "「乖巧休眠」适合不想把图标变暗的高频应用：切后台自动解绑/停服并置为闲置，可在策略里写 KEEP 规则豁免特定服务。"
+                "智能冻结：默认挂起（暗色图标），熄屏自动冻结并强停，点桌面图标直接秒醒；筛选与系统应用在搜索栏右侧漏斗里。",
+                "独立代理：使用 Noctis App Logo 角标（左上/右上/左下/右下/无角标可选），支持多选一键批量创建。",
+                "分组依赖：支持自动识别 YouTube Morphe / ReVanced 与 MicroG RE，打开主应用前先自动解冻框架。",
+                "乖巧休眠：切后台优雅停服置闲不改图标，可在右上角菜单配置 KEEP 保留规则与策略。"
             )
         )
         FeatureRoute.BG_CONTROL_HUB, FeatureRoute.BG_RESTRICT, FeatureRoute.START_BLOCK, FeatureRoute.TASK_CLEAN, FeatureRoute.RESIDENT -> RouteGuide(
@@ -354,6 +358,78 @@ fun NoctisFirstTimeGuide(
 }
 
 /**
+ * Unified first-time tip popover anchored directly beneath the TopAppBar "?" help icon.
+ * Appears once per route key until dismissed ("知道了" or tapping "?" / "详细说明"),
+ * then stays tucked cleanly inside the top "?" button without ever cluttering page content.
+ */
+@Composable
+fun NoctisTopHelpTipPopover(
+    guide: RouteGuide,
+    onShowDetail: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
+    val accent = if (guide.isWarning) ext.amber else cs.primary
+    Surface(
+        modifier = modifier.widthIn(min = 230.dp, max = 318.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainerHigh,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+        shadowElevation = 8.dp,
+        tonalElevation = 4.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 11.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = guide.title,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                text = guide.brief,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onShowDetail,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text("详细说明", style = MaterialTheme.typography.labelMedium)
+                }
+                TextButton(
+                    onClick = onDismiss,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                ) {
+                    Text("知道了", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+/**
  * Clean ModalBottomSheet displaying the full structured guide when the user taps the TopAppBar "?" button.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -382,7 +458,7 @@ fun NoctisGuideBottomSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(Icons.Outlined.HelpOutline, null, tint = accent, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Outlined.HelpOutline, null, tint = accent, modifier = Modifier.size(20.dp))
                 Text(
                     text = guide.title,
                     style = MaterialTheme.typography.titleMedium,

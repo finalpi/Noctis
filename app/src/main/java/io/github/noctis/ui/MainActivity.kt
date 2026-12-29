@@ -18,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -28,8 +29,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,15 +59,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.SpaceDashboard
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.SpaceDashboard
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -226,20 +230,20 @@ private fun NoctisRoot(
     val backStack = remember { mutableStateListOf(FeatureRoute.HOME) }
     var transitionKind by remember { mutableStateOf(NavTransitionKind.TAB) }
     var tabDirection by remember { mutableIntStateOf(1) }
-    var refreshSpinStep by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
     var showHomeSettings by remember { mutableStateOf(false) }
     var activeHelpGuide by remember { mutableStateOf<RouteGuide?>(null) }
+    var guideDismissVersion by remember { mutableIntStateOf(0) }
+    var freezeHubTab by remember { mutableIntStateOf(0) } // 0 = 冻结, 1 = 休眠
+    var freezeToolsTrigger by remember { mutableIntStateOf(0) }
 
     val currentRoute = backStack.last()
     val currentGuide = remember(currentRoute) { RouteHelpRegistry.guideFor(currentRoute) }
+    val showOnceHelpPopover = remember(currentGuide?.key, guideDismissVersion) {
+        currentGuide != null && !RouteHelpRegistry.isDismissed(context, currentGuide.key)
+    }
     val isPrimaryScreen = backStack.size == 1 && currentRoute in PRIMARY_ROUTES
     val snackbarHostState = remember { SnackbarHostState() }
-
-    val refreshRotation by animateFloatAsState(
-        targetValue = refreshSpinStep * 360f,
-        animationSpec = tween(520, easing = FastOutSlowInEasing),
-        label = "topbar_refresh_spin"
-    )
 
     fun selectTab(route: FeatureRoute) {
         if (backStack.size == 1 && backStack.first() == route) return
@@ -302,42 +306,69 @@ private fun NoctisRoot(
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
                 title = {
-                    if (currentRoute == FeatureRoute.HOME) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Noctis",
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            MaterialTheme.colorScheme.onSurface,
-                                            LocalNoctisColors.current.frost
-                                        )
-                                    )
-                                )
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                border = BorderStroke(0.6.dp, LocalNoctisColors.current.cardBorder)
+                    when (currentRoute) {
+                        FeatureRoute.HOME -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "v${BuildConfig.VERSION_NAME}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    text = "Noctis",
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    border = BorderStroke(0.6.dp, LocalNoctisColors.current.cardBorder)
+                                ) {
+                                    Text(
+                                        text = "v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        FeatureRoute.SMART_FREEZE -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                TopBarSwitchTitle(
+                                    label = "冻结",
+                                    count = state.config.smartFreezePkgs.size,
+                                    selected = freezeHubTab == 0,
+                                    onClick = {
+                                        if (freezeHubTab != 0) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            freezeHubTab = 0
+                                        }
+                                    }
+                                )
+                                TopBarSwitchTitle(
+                                    label = "休眠",
+                                    count = state.config.smartStandbyPkgs.size,
+                                    selected = freezeHubTab == 1,
+                                    onClick = {
+                                        if (freezeHubTab != 1) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            freezeHubTab = 1
+                                        }
+                                    }
                                 )
                             }
                         }
-                    } else {
-                        Text(
-                            text = currentRoute.title,
-                            style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        else -> {
+                            Text(
+                                text = currentRoute.title,
+                                style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
@@ -348,14 +379,111 @@ private fun NoctisRoot(
                     }
                 },
                 actions = {
+                    if (currentRoute == FeatureRoute.SMART_FREEZE) {
+                        if (freezeHubTab == 0) {
+                            val activeFreezeCount = remember(state.apps, state.config.smartFreezePkgs) {
+                                state.apps.count { it.userPkg in state.config.smartFreezePkgs && !it.isFrozen }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = if (activeFreezeCount > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    0.7.dp,
+                                    if (activeFreezeCount > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.42f) else LocalNoctisColors.current.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable(enabled = !state.busy) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        vm.freezeAllSmartFreeze()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.AcUnit,
+                                        contentDescription = "一键冻结",
+                                        tint = if (activeFreezeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (activeFreezeCount > 0) "冻结 $activeFreezeCount" else "全已冻",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = if (activeFreezeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(11.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)),
+                                modifier = Modifier
+                                    .padding(end = 2.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .clickable(enabled = !state.busy) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        vm.applySmartStandbyNow()
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.PauseCircleOutline,
+                                        contentDescription = "执行休眠",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "休眠",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                freezeToolsTrigger++
+                            }
+                        ) {
+                            Icon(Icons.Outlined.Tune, contentDescription = "工具与策略")
+                        }
+                    }
                     if (currentGuide != null) {
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                RouteHelpRegistry.dismiss(context, currentGuide.key)
+                                guideDismissVersion++
                                 activeHelpGuide = currentGuide
                             }
                         ) {
-                            Icon(Icons.Outlined.HelpOutline, contentDescription = "使用说明")
+                            Box {
+                                Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = "使用说明")
+                                if (showOnceHelpPopover) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (currentGuide.isWarning) LocalNoctisColors.current.amber
+                                                else MaterialTheme.colorScheme.primary
+                                            )
+                                    )
+                                }
+                            }
                         }
                     }
                     if (currentRoute == FeatureRoute.HOME) {
@@ -367,19 +495,6 @@ private fun NoctisRoot(
                         ) {
                             Icon(Icons.Outlined.Tune, contentDescription = "设置与迁移")
                         }
-                    }
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            refreshSpinStep++
-                            vm.refreshAll()
-                        }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = "刷新",
-                            modifier = Modifier.rotate(refreshRotation)
-                        )
                     }
                 }
             )
@@ -469,7 +584,12 @@ private fun NoctisRoot(
                             FeatureRoute.START_BLOCK -> StartBlockScreen(state, vm)
                             FeatureRoute.BG_RESTRICT -> BgRestrictScreen(state, vm)
                             FeatureRoute.TASK_CLEAN -> TaskCleanScreen(state, vm)
-                            FeatureRoute.SMART_FREEZE -> FreezeAndStandbyHubScreen(state, vm)
+                            FeatureRoute.SMART_FREEZE -> FreezeAndStandbyHubScreen(
+                                state = state,
+                                vm = vm,
+                                activeTab = freezeHubTab,
+                                openToolsTrigger = freezeToolsTrigger
+                            )
                             FeatureRoute.APPS_HUB -> AppsAndRecentHubScreen(state, vm) { app ->
                                 vm.selectAppForDetail(app)
                                 navigate(FeatureRoute.APP_DETAIL)
@@ -542,6 +662,32 @@ private fun NoctisRoot(
                             FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
                             FeatureRoute.LOGS -> LogsScreen(state, vm)
                         }
+                    }
+                }
+
+                // Unified first-time tip anchored directly below the top "?" help icon (shows strictly once per route)
+                val tipGuide = currentGuide
+                AnimatedVisibility(
+                    visible = tipGuide != null && showOnceHelpPopover && activeHelpGuide == null && !state.loading,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
+                    exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 12.dp)
+                ) {
+                    if (tipGuide != null) {
+                        NoctisTopHelpTipPopover(
+                            guide = tipGuide,
+                            onShowDetail = {
+                                RouteHelpRegistry.dismiss(context, tipGuide.key)
+                                guideDismissVersion++
+                                activeHelpGuide = tipGuide
+                            },
+                            onDismiss = {
+                                RouteHelpRegistry.dismiss(context, tipGuide.key)
+                                guideDismissVersion++
+                            }
+                        )
                     }
                 }
             }
@@ -663,11 +809,27 @@ private fun NoctisRoot(
                         }
 
                         if (upd.releaseNotes.isNotBlank()) {
-                            Text(
-                                upd.releaseNotes.take(1600),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            val bullets = remember(upd.releaseNotes) { extractConciseChangelogBullets(upd.releaseNotes) }
+                            if (bullets.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    bullets.forEach { item ->
+                                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            Text(
+                                                text = "•",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = item,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (upd.hasUpdate && !prog.isRunning && upd.releaseUrl.isNotBlank()) {
@@ -849,4 +1011,99 @@ private fun NoctisBottomNavBar(
             }
         }
     }
+}
+
+@Composable
+private fun TopBarSwitchTitle(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = if (selected) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.padding(bottom = 2.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(if (selected) 26.dp else 0.dp)
+                .height(2.5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary)
+        )
+    }
+}
+
+/**
+ * Extracts ONLY concise changelog bullet items from GitHub Release markdown,
+ * stripping boilerplate intros, SHA-256 checksums, and usage instructions.
+ */
+private fun extractConciseChangelogBullets(rawNotes: String): List<String> {
+    val lines = rawNotes.lines()
+    val out = mutableListOf<String>()
+    var inIgnoredSection = false
+    for (raw in lines) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) continue
+        if (trimmed.startsWith("---")) {
+            inIgnoredSection = true
+            continue
+        }
+        if (trimmed.startsWith("#")) {
+            val lower = trimmed.lowercase()
+            inIgnoredSection = lower.contains("校验") ||
+                lower.contains("签名") ||
+                lower.contains("使用说明") ||
+                lower.contains("checksum") ||
+                lower.contains("构建与")
+            continue
+        }
+        if (inIgnoredSection) continue
+        if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")) {
+            val cleaned = trimmed
+                .removePrefix("- ")
+                .removePrefix("* ")
+                .removePrefix("• ")
+                .replace("**", "")
+                .replace("`", "")
+                .trim()
+            if (cleaned.isNotEmpty() && !cleaned.startsWith("安装包") && !cleaned.startsWith("APK SHA-256")) {
+                out += cleaned
+            }
+        }
+    }
+    if (out.isNotEmpty()) return out.take(12)
+    // Fallback if a release had plain non-bulleted lines
+    return lines
+        .map { it.trim().replace("**", "").replace("`", "") }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("---") }
+        .take(6)
 }

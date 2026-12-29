@@ -122,12 +122,6 @@ fun BehaviorInsightsScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            RouteHelpRegistry.guideFor(FeatureRoute.BEHAVIOR_INSIGHTS)?.let { guide ->
-                NoctisFirstTimeGuide(guide = guide)
-            }
-        }
-
         // 1. Privacy & Retention Control Card
         item {
             NoctisCard(modifier = Modifier.fillMaxWidth()) {

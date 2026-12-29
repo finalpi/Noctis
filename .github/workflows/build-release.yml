@@ -130,25 +130,15 @@ jobs:
           cat > release_notes.md <<EOF
           ## Noctis ${TAG}
 
-          开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102）。
+          ### 更新内容
+          - 流量悬浮窗重构：新增 1:1 真实状态栏与挖孔模拟器（远离侧边防返回手势）、1dp/5dp 像素精调、锁定当前实时位置、快捷字号/字体、自定义显隐阈值及状态栏自动取色。
+          - 深色模式视觉净化：移除首页多色渐变与旋转彩色光斑，统一纯净炭黑卡片与单一主色，修复首页「虚拟相册守护中」卡片高度不统一的问题。
+          - 冻结与休眠极简重构：顶部标题直接点击切换「冻结 / 休眠」，抽屉、代理、分组与策略收纳至右上角菜单，搜索旁改为漏斗筛选图标（收纳分类与系统应用）。
+          - 独立代理升级：移除雪花微标，改用 Noctis App Logo 作为角标，支持左上/右上/左下/右下/无角标实时预览，并支持多选一键批量创建。
+          - 交互精简：移除全局无用顶部刷新按钮，全站提示统一收进顶部 \`?\` 图标（每页仅首次访问浮出一次），应用内更新弹窗改为简洁列表展示。
 
-          ### 本版亮点
-          - **修复禁用冻结应用仍在桌面抽屉残留占位图标的问题**：
-            - 根因修复：\`ComputerEngine.smartWake\` 智能唤醒查询 Hook 此前对无 \`action\` 的显式组件探测放行了 \`MATCH_DISABLED_COMPONENTS\`，导致系统 \`LauncherAppsService.getHiddenAppActivityInfo\` 查询 \`android.app.AppDetailsActivity\` 时误返回禁用应用的合成占位入口，使知乎、微信、支付宝等已冻结应用仍出现在应用抽屉中；
-            - 现在在策略判定（\`PolicyEngine.shouldExposeDisabledForIntentQuery\`）与结果合并层双重拦截 \`android.app.AppDetailsActivity\`、\`CATEGORY_INFO\` 桌面探测及无 \`action\`/\`component\`/\`scheme\` 的纯包名空查询；
-            - 完整保留深链（如 \`weixin://\`、\`alipays://\`）、系统分享菜单与第三方 SDK 显式业务组件的智能唤醒能力；
-            - 若旧版本已在桌面抽屉缓存了占位图标，更新并热重载/重启后对对应应用解冻再冻结一次（或重启桌面/重启系统）即可自动清除。
-          - 包含 \`v0.1.23\` 的状态栏原生自动排版网速（\`SystemUI\` 可选作用域）与避孔浮窗对齐优化。
-
-          ### 构建与签名校验
-          - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）
-          - **APK SHA-256**：\`${APK_SHA256}\`
-          - **签名证书 SHA-256**：\`${CERT_SHA256}\`
-          - **系统要求**：Android 12–17（\`minSdk 31\` / \`targetSdk 36\` / \`compileSdk 37\`）
-
-          ### 使用说明
-          1. 安装 APK 后，在 **LSPosed** 中勾选启用 \`Noctis\`（作用域：\`系统框架 system\`；如需「虚拟相册」额外勾选 \`媒体存储 MediaProvider\`；如需「状态栏原生自动排版网速」额外勾选 \`系统界面 SystemUI\`）并重启一次即可生效。
-          2. 桌面可添加「智能冻结搜索」与「Noctis 快捷控制栏」微件，或在冻结页直接创建「xx代理」独立图标。
+          ---
+          APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`
           EOF
 
           if gh release view "$TAG" >/dev/null 2>&1; then

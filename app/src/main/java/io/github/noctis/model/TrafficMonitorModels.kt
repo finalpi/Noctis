@@ -37,6 +37,17 @@ enum class TrafficStatusBarSlot {
     }
 }
 
+enum class TrafficFontStyle(val label: String) {
+    CONDENSED_BOLD("紧凑粗体"),
+    NORMAL("标准体"),
+    MONOSPACE("等宽体");
+
+    companion object {
+        fun fromName(raw: String?): TrafficFontStyle =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CONDENSED_BOLD
+    }
+}
+
 /**
  * Configuration for Noctis traffic speed display:
  * - In STATUS_BAR style with SystemUI scope enabled: embeds natively into status bar with auto-reflow
@@ -44,20 +55,29 @@ enum class TrafficStatusBarSlot {
  */
 data class TrafficOverlayConfig(
     val enabled: Boolean = false,
-    val style: TrafficOverlayStyle = TrafficOverlayStyle.CAPSULE,
+    val style: TrafficOverlayStyle = TrafficOverlayStyle.STATUS_BAR,
     val layout: TrafficOverlayLayout = TrafficOverlayLayout.DUAL_LINE,
     val statusBarSlot: TrafficStatusBarSlot = TrafficStatusBarSlot.LEFT_OF_ICONS,
     val touchThrough: Boolean = false,
-    val showTopApp: Boolean = true,
+    val showTopApp: Boolean = false,
     val hideWhenIdle: Boolean = false,
+    val hideThresholdKBps: Int = 0, // 0 = always show; >0 = auto-hide when total speed < N KB/s for 3s
     val hideInLandscape: Boolean = true,
-    val snapToEdge: Boolean = true,
-    val fontSizeSp: Int = 11,
-    val opacityPercent: Int = 88,
+    val snapToEdge: Boolean = false,
+    val autoStatusBarColor: Boolean = true,
+    val fontStyle: TrafficFontStyle = TrafficFontStyle.CONDENSED_BOLD,
+    val fontSizeSp: Int = 10,
+    val opacityPercent: Int = 90,
     val refreshIntervalMs: Int = 1000,
-    val posXDp: Int = 18,
-    val posYDp: Int = 46
-)
+    val posXDp: Int = 72,
+    val posYDp: Int = 10
+) {
+    val effectiveHideThresholdBytes: Long
+        get() {
+            val kb = if (hideThresholdKBps > 0) hideThresholdKBps else if (hideWhenIdle) 1 else 0
+            return kb.toLong() * 1024L
+        }
+}
 
 data class AppTrafficItem(
     val uid: Int,
@@ -86,6 +106,9 @@ data class TrafficSnapshot(
     val statusBarHeightDp: Int = 0,
     val cutoutLeftDp: Int = 0,
     val cutoutRightDp: Int = 0,
+    val livePosXDp: Int = -1,
+    val livePosYDp: Int = -1,
+    val isLightStatusBar: Boolean = false,
     val topApps: List<AppTrafficItem> = emptyList()
 ) {
     val totalBytesPerSec: Long get() = rxBytesPerSec + txBytesPerSec

@@ -941,120 +941,35 @@ fun NoctisSectionHeader(
 }
 
 /**
- * Dimensional aurora glass hero container:
- * renders two slowly drifting, GPU-accelerated radial ambient glows with a top-edge specular rim border.
+ * Clean obsidian hero container:
+ * Solid refined surface with crisp hairline border and subtle active state highlight (no rainbow glow blobs).
  */
 @Composable
 fun AuroraGlassCard(
     primaryGlow: Color,
     secondaryGlow: Color,
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 26.dp,
+    cornerRadius: Dp = 22.dp,
     pulseActive: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val ext = LocalNoctisColors.current
     val shape = RoundedCornerShape(cornerRadius)
-    val baseColor = if (ext.isDark) ext.heroEnd else Color.White
-
-    val animPrimary by animateColorAsState(
-        targetValue = primaryGlow,
-        animationSpec = tween(550, easing = FastOutSlowInEasing),
-        label = "aurora_primary"
+    val baseColor = if (ext.isDark) MaterialTheme.colorScheme.surfaceContainerLow else Color.White
+    val borderColor by animateColorAsState(
+        targetValue = if (pulseActive) primaryGlow.copy(alpha = 0.45f) else ext.cardBorder,
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "hero_border"
     )
-    val animSecondary by animateColorAsState(
-        targetValue = secondaryGlow,
-        animationSpec = tween(550, easing = FastOutSlowInEasing),
-        label = "aurora_secondary"
-    )
-
-    val infinite = rememberInfiniteTransition(label = "aurora_drift")
-    val drift by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "aurora_phase"
-    )
-    val breathe by infinite.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.12f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "aurora_breathe"
-    )
-    val boostGlow by animateFloatAsState(
-        targetValue = if (pulseActive) 1.55f else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 220f),
-        label = "aurora_boost_glow"
-    )
-
-    val rimBrush = remember(ext.isDark, ext.cardBorder, animPrimary) {
-        Brush.linearGradient(
-            colors = listOf(
-                animPrimary.copy(alpha = if (ext.isDark) 0.42f else 0.30f),
-                ext.cardBorder.copy(alpha = if (ext.isDark) 0.75f else 0.90f),
-                animSecondary.copy(alpha = if (ext.isDark) 0.24f else 0.16f)
-            )
-        )
-    }
 
     Surface(
         modifier = modifier,
         shape = shape,
         color = baseColor,
-        border = BorderStroke(0.9.dp, rimBrush),
-        shadowElevation = if (ext.isDark) 0.dp else 2.dp
+        border = BorderStroke(0.9.dp, borderColor),
+        shadowElevation = if (ext.isDark) 0.dp else 1.5.dp
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    val w = size.width
-                    val h = size.height
-                    val alphaScale = (if (ext.isDark) 1f else 0.62f) * boostGlow
-
-                    // Orb 1: top-left frost/status orb slowly orbiting
-                    val cx1 = w * (0.20f + 0.08f * cos(drift))
-                    val cy1 = h * (0.22f + 0.09f * sin(drift))
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animPrimary.copy(alpha = (0.22f * alphaScale).coerceAtMost(0.42f)),
-                                animPrimary.copy(alpha = (0.07f * alphaScale).coerceAtMost(0.18f)),
-                                Color.Transparent
-                            ),
-                            center = Offset(cx1, cy1),
-                            radius = w * 0.62f * breathe
-                        ),
-                        center = Offset(cx1, cy1),
-                        radius = w * 0.62f * breathe
-                    )
-
-                    // Orb 2: bottom-right atmospheric counter-orb
-                    val cx2 = w * (0.84f - 0.07f * sin(drift * 0.8f))
-                    val cy2 = h * (0.78f - 0.08f * cos(drift * 0.8f))
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animSecondary.copy(alpha = (0.18f * alphaScale).coerceAtMost(0.35f)),
-                                animSecondary.copy(alpha = (0.05f * alphaScale).coerceAtMost(0.14f)),
-                                Color.Transparent
-                            ),
-                            center = Offset(cx2, cy2),
-                            radius = w * 0.56f * (2f - breathe)
-                        ),
-                        center = Offset(cx2, cy2),
-                        radius = w * 0.56f * (2f - breathe)
-                    )
-                }
-        ) {
-            Column(content = content)
-        }
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
     }
 }
 
@@ -1142,23 +1057,8 @@ fun FlagshipOrbitalGauge(
                 )
             }
 
-            // Soft central aura glow
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        animatedAccent.copy(alpha = if (ext.isDark) 0.16f else 0.11f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = this.size.minDimension * 0.48f
-                ),
-                radius = this.size.minDimension * 0.48f,
-                center = center
-            )
-
-            // Rotate coordinate system so 0° sits at bottom-left start of 250° dial (145° screen angle)
+            // Clean solid-accent active arc (no multi-color halo noise)
             rotate(degrees = 145f, pivot = center) {
-                // Calibrated micro tick marks along outer rim (26 ticks)
                 val tickCount = 25
                 val outerR = this.size.minDimension / 2f - outerTickInset
                 for (i in 0..tickCount) {
@@ -1166,14 +1066,14 @@ fun FlagshipOrbitalGauge(
                     val deg = frac * sweepTotal
                     val rad = deg * (PI.toFloat() / 180f)
                     val isMajor = i % 5 == 0
-                    val len = if (isMajor) 4.2.dp.toPx() else 2.2.dp.toPx()
+                    val len = if (isMajor) 3.8.dp.toPx() else 2.dp.toPx()
                     val activeTick = frac <= animatedProgress + 0.01f
-                    val color = if (activeTick) animatedAccent.copy(alpha = if (isMajor) 0.72f else 0.42f) else tickColor
+                    val color = if (activeTick) animatedAccent.copy(alpha = if (isMajor) 0.68f else 0.36f) else tickColor
                     drawLine(
                         color = color,
                         start = Offset(center.x + cos(rad) * (outerR - len), center.y + sin(rad) * (outerR - len)),
                         end = Offset(center.x + cos(rad) * outerR, center.y + sin(rad) * outerR),
-                        strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx(),
+                        strokeWidth = if (isMajor) 1.4.dp.toPx() else 1.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                 }
@@ -1190,59 +1090,14 @@ fun FlagshipOrbitalGauge(
                 )
 
                 if (activeSweep > 1f) {
-                    // Ambient halo behind active arc
                     drawArc(
-                        color = animatedAccent.copy(alpha = if (ext.isDark) 0.22f else 0.14f),
-                        startAngle = 0f,
-                        sweepAngle = activeSweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokePx * 1.9f, cap = StrokeCap.Round)
-                    )
-
-                    // Smooth multi-stop active arc
-                    drawArc(
-                        brush = Brush.sweepGradient(
-                            0.0f to animatedSecondary.copy(alpha = 0.65f),
-                            0.42f to animatedAccent.copy(alpha = 0.92f),
-                            1.0f to animatedAccent
-                        ),
+                        color = animatedAccent,
                         startAngle = 0f,
                         sweepAngle = activeSweep,
                         useCenter = false,
                         topLeft = topLeft,
                         size = arcSize,
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
-
-                    // Subtle traveling specular highlight pulse gliding across the active arc
-                    val glintSpan = (activeSweep * 0.22f).coerceIn(8f, 32f)
-                    val glintStart = (activeSweep - glintSpan) * glintPhase
-                    val glintAlpha = sin(glintPhase * PI.toFloat()) * 0.35f
-                    if (glintAlpha > 0.02f && activeSweep > 14f) {
-                        drawArc(
-                            color = Color.White.copy(alpha = glintAlpha),
-                            startAngle = glintStart,
-                            sweepAngle = glintSpan,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = strokePx * 0.45f, cap = StrokeCap.Round)
-                        )
-                    }
-
-                    // Crisp glowing terminal bead
-                    val radius = arcSize.width / 2f
-                    val endRad = activeSweep * (PI.toFloat() / 180f)
-                    val tipOffset = Offset(
-                        x = center.x + cos(endRad) * radius,
-                        y = center.y + sin(endRad) * radius
-                    )
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.94f),
-                        radius = strokePx * 0.24f,
-                        center = tipOffset
                     )
                 }
             }

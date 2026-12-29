@@ -796,6 +796,9 @@ object SystemRpcClient {
             statusBarHeightDp = o.optInt("sbH", 0),
             cutoutLeftDp = o.optInt("cutL", 0),
             cutoutRightDp = o.optInt("cutR", 0),
+            livePosXDp = o.optInt("posX", -1),
+            livePosYDp = o.optInt("posY", -1),
+            isLightStatusBar = o.optBoolean("lightSb", false),
             topApps = topApps
         )
     }

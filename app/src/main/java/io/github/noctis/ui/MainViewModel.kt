@@ -41,6 +41,7 @@ import io.github.noctis.model.VirtualGalleryPolicy
 import io.github.noctis.model.VirtualGalleryTempItem
 import io.github.noctis.proxy.InstalledProxyApp
 import io.github.noctis.proxy.ProxyAppManager
+import io.github.noctis.proxy.ProxyBadgePosition
 import io.github.noctis.root.AndroidUserRecord
 import io.github.noctis.root.AppComponentItem
 import io.github.noctis.root.AppOpEntry
@@ -1889,7 +1890,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun createProxyApp(
         target: UserPkg,
         displayLabel: String,
-        addSnowflakeBadge: Boolean = false,
+        badgePosition: ProxyBadgePosition = ProxyBadgePosition.BOTTOM_RIGHT,
         onFallbackIntent: (Intent) -> Unit = {}
     ) {
         val ctx = getApplication<Application>()
@@ -1901,7 +1902,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     context = ctx,
                     target = target,
                     displayLabel = displayLabel,
-                    addSnowflakeBadge = addSnowflakeBadge,
+                    badgePosition = badgePosition,
                     rootFallback = rootFallback
                 )
             }
@@ -1928,6 +1929,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(busy = false, message = "创建代理应用失败：${res.error.ifBlank { "未知错误" }}")
                 }
             }
+        }
+    }
+
+    fun createProxyAppsBatch(
+        items: List<Pair<UserPkg, String>>,
+        badgePosition: ProxyBadgePosition = ProxyBadgePosition.BOTTOM_RIGHT,
+        onFallbackIntent: (Intent) -> Unit = {}
+    ) {
+        if (items.isEmpty()) return
+        val ctx = getApplication<Application>()
+        val rootFallback = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            var okCount = 0
+            var failCount = 0
+            var firstFallback: Intent? = null
+            items.forEachIndexed { idx, (target, displayLabel) ->
+                _uiState.update {
+                    it.copy(busy = true, message = "正在批量创建代理 (${idx + 1}/${items.size})：$displayLabel")
+                }
+                val res = withContext(Dispatchers.IO) {
+                    ProxyAppManager.createAndInstallProxyApp(
+                        context = ctx,
+                        target = target,
+                        displayLabel = displayLabel,
+                        badgePosition = badgePosition,
+                        rootFallback = rootFallback
+                    )
+                }
+                if (res.installedSilently) {
+                    okCount++
+                } else if (res.fallbackInstallIntent != null) {
+                    if (firstFallback == null) firstFallback = res.fallbackInstallIntent
+                } else {
+                    failCount++
+                }
+            }
+            val updatedProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
+            val summary = buildString {
+                append("批量创建完成：成功 $okCount 个")
+                if (failCount > 0) append("，失败 $failCount 个")
+                if (firstFallback != null) append("（部分需在系统弹窗确认安装）")
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    installedProxyApps = updatedProxies,
+                    message = summary
+                )
+            }
+            firstFallback?.let(onFallbackIntent)
         }
     }
 
@@ -2314,8 +2365,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun exportConfigJson(): String = ConfigCodec.encodeConfig(_uiState.value.config)
 
+    @Volatile
+    private var lastLocalTrafficEditMs: Long = 0L
+
     fun updateTrafficOverlay(transform: (TrafficOverlayConfig) -> TrafficOverlayConfig) {
+        lastLocalTrafficEditMs = System.currentTimeMillis()
         updateConfig { cur -> cur.copy(trafficOverlay = transform(cur.trafficOverlay)) }
+    }
+
+    /**
+     * Locks or unlocks the traffic overlay strictly at its CURRENT live position (including
+     * any drag adjustments done directly on screen).
+     */
+    fun setTrafficOverlayLocked(locked: Boolean) {
+        lastLocalTrafficEditMs = System.currentTimeMillis()
+        val snap = _uiState.value.trafficSnapshot
+        updateConfig { cur ->
+            val curTo = cur.trafficOverlay
+            val lockX = if (locked && snap != null && snap.livePosXDp >= 0) snap.livePosXDp else curTo.posXDp
+            val lockY = if (locked && snap != null && snap.livePosYDp >= 0) snap.livePosYDp else curTo.posYDp
+            cur.copy(
+                trafficOverlay = curTo.copy(
+                    touchThrough = locked,
+                    posXDp = lockX,
+                    posYDp = lockY
+                )
+            )
+        }
     }
 
     fun refreshTrafficSnapshot() {
@@ -2325,8 +2401,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SystemRpcClient.readTrafficSnapshot(ctx)
             }
             if (snap != null) {
-                _uiState.update {
-                    it.copy(
+                val recentlyEdited = (System.currentTimeMillis() - lastLocalTrafficEditMs) < 1600L
+                _uiState.update { st ->
+                    val syncedCfg = if (!recentlyEdited &&
+                        snap.livePosXDp >= 0 &&
+                        snap.livePosYDp >= 0 &&
+                        (st.config.trafficOverlay.posXDp != snap.livePosXDp || st.config.trafficOverlay.posYDp != snap.livePosYDp)
+                    ) {
+                        st.config.copy(
+                            trafficOverlay = st.config.trafficOverlay.copy(
+                                posXDp = snap.livePosXDp,
+                                posYDp = snap.livePosYDp
+                            )
+                        )
+                    } else {
+                        st.config
+                    }
+                    st.copy(
+                        config = syncedCfg,
                         trafficSnapshot = snap,
                         lspEngineActive = true
                     )

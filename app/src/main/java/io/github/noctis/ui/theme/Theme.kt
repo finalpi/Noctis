@@ -31,16 +31,16 @@ data class NoctisExtendedColors(
 
 private val DarkExtended = NoctisExtendedColors(
     isDark = true,
-    cardBorder = Color(0xFF1F2B3E),
-    subtleDivider = Color(0xFF1A2333),
-    frost = Color(0xFF38BDF8),
+    cardBorder = Color(0xFF202634),
+    subtleDivider = Color(0xFF1A202C),
+    frost = Color(0xFF60A5FA),
     emerald = Color(0xFF34D399),
     amber = Color(0xFFFBBF24),
     rose = Color(0xFFFB7185),
     violet = Color(0xFFA78BFA),
     teal = Color(0xFF2DD4BF),
-    heroStart = Color(0xFF0E1B30),
-    heroEnd = Color(0xFF0B1322)
+    heroStart = Color(0xFF131720),
+    heroEnd = Color(0xFF131720)
 )
 
 private val LightExtended = NoctisExtendedColors(
@@ -60,34 +60,34 @@ private val LightExtended = NoctisExtendedColors(
 val LocalNoctisColors = staticCompositionLocalOf { DarkExtended }
 
 private val NoctisDarkScheme = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    onPrimary = Color(0xFF032333),
-    primaryContainer = Color(0xFF0C354D),
-    onPrimaryContainer = Color(0xFFCBEFFF),
+    primary = Color(0xFF60A5FA),
+    onPrimary = Color(0xFF071321),
+    primaryContainer = Color(0xFF1B283C),
+    onPrimaryContainer = Color(0xFFD6E8FF),
     secondary = Color(0xFF94A3B8),
     onSecondary = Color(0xFF0F172A),
-    secondaryContainer = Color(0xFF1A2538),
+    secondaryContainer = Color(0xFF191F2C),
     onSecondaryContainer = Color(0xFFD8E4F2),
-    tertiary = Color(0xFFA78BFA),
-    onTertiary = Color(0xFF1E1038),
-    tertiaryContainer = Color(0xFF2C1F4A),
-    onTertiaryContainer = Color(0xFFE9DDFF),
-    background = Color(0xFF070B12),
+    tertiary = Color(0xFF94A3B8),
+    onTertiary = Color(0xFF111827),
+    tertiaryContainer = Color(0xFF1E2432),
+    onTertiaryContainer = Color(0xFFE2E8F0),
+    background = Color(0xFF0B0D11),
     onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF070B12),
+    surface = Color(0xFF0B0D11),
     onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF151E2E),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLowest = Color(0xFF05080F),
-    surfaceContainerLow = Color(0xFF0F1624),
-    surfaceContainer = Color(0xFF141D2E),
-    surfaceContainerHigh = Color(0xFF1C273B),
-    surfaceContainerHighest = Color(0xFF24324A),
-    outline = Color(0xFF2D3B52),
-    outlineVariant = Color(0xFF1E293B),
+    surfaceVariant = Color(0xFF161B26),
+    onSurfaceVariant = Color(0xFF8B95A5),
+    surfaceContainerLowest = Color(0xFF080A0E),
+    surfaceContainerLow = Color(0xFF131720),
+    surfaceContainer = Color(0xFF171C27),
+    surfaceContainerHigh = Color(0xFF1D2330),
+    surfaceContainerHighest = Color(0xFF252D3D),
+    outline = Color(0xFF2E3749),
+    outlineVariant = Color(0xFF1F2634),
     error = Color(0xFFFB7185),
     onError = Color(0xFF3B0612),
-    errorContainer = Color(0xFF4C0D1D),
+    errorContainer = Color(0xFF3B1520),
     onErrorContainer = Color(0xFFFFD9DF)
 )
 

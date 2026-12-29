@@ -112,12 +112,6 @@ fun MemoryOptimizerScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            RouteHelpRegistry.guideFor(FeatureRoute.MEMORY_OPTIMIZER)?.let { guide ->
-                NoctisFirstTimeGuide(guide = guide)
-            }
-        }
-
         // 1. Live RAM + ZRAM Telemetry Card
         item {
             NoctisCard(modifier = Modifier.fillMaxWidth()) {

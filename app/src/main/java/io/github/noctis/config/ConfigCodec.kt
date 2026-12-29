@@ -22,6 +22,7 @@ import io.github.noctis.model.SensitiveOps
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.StartBlockRecord
 import io.github.noctis.model.TemplateRuleAction
+import io.github.noctis.model.TrafficFontStyle
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -304,10 +305,13 @@ object ConfigCodec {
                 .put("statusBarSlot", to.statusBarSlot.name)
                 .put("touchThrough", to.touchThrough)
                 .put("showTopApp", to.showTopApp)
-                .put("hideWhenIdle", to.hideWhenIdle)
+                .put("hideWhenIdle", to.hideThresholdKBps > 0 || to.hideWhenIdle)
+                .put("hideThresholdKBps", to.hideThresholdKBps.coerceIn(0, 100_000))
                 .put("hideInLandscape", to.hideInLandscape)
                 .put("snapToEdge", to.snapToEdge)
-                .put("fontSizeSp", to.fontSizeSp.coerceIn(8, 16))
+                .put("autoStatusBarColor", to.autoStatusBarColor)
+                .put("fontStyle", to.fontStyle.name)
+                .put("fontSizeSp", to.fontSizeSp.coerceIn(7, 18))
                 .put("opacityPercent", to.opacityPercent.coerceIn(25, 100))
                 .put("refreshIntervalMs", to.refreshIntervalMs.coerceIn(500, 3000))
                 .put("posXDp", to.posXDp.coerceIn(0, 600))
@@ -498,21 +502,30 @@ object ConfigCodec {
             }
 
             val trafficOverlayCfg = obj.optJSONObject("trafficOverlay")?.let { t ->
+                val legacyHideIdle = t.optBoolean("hideWhenIdle", false)
+                val thresholdKb = if (t.has("hideThresholdKBps")) {
+                    t.optInt("hideThresholdKBps", 0).coerceIn(0, 100_000)
+                } else if (legacyHideIdle) {
+                    1
+                } else 0
                 TrafficOverlayConfig(
                     enabled = t.optBoolean("enabled", false),
                     style = TrafficOverlayStyle.fromName(t.optString("style")),
                     layout = TrafficOverlayLayout.fromName(t.optString("layout")),
                     statusBarSlot = TrafficStatusBarSlot.fromName(t.optString("statusBarSlot")),
                     touchThrough = t.optBoolean("touchThrough", false),
-                    showTopApp = t.optBoolean("showTopApp", true),
-                    hideWhenIdle = t.optBoolean("hideWhenIdle", false),
+                    showTopApp = t.optBoolean("showTopApp", false),
+                    hideWhenIdle = thresholdKb > 0,
+                    hideThresholdKBps = thresholdKb,
                     hideInLandscape = t.optBoolean("hideInLandscape", true),
-                    snapToEdge = t.optBoolean("snapToEdge", true),
-                    fontSizeSp = t.optInt("fontSizeSp", 11).coerceIn(8, 16),
-                    opacityPercent = t.optInt("opacityPercent", 88).coerceIn(25, 100),
+                    snapToEdge = t.optBoolean("snapToEdge", false),
+                    autoStatusBarColor = t.optBoolean("autoStatusBarColor", true),
+                    fontStyle = TrafficFontStyle.fromName(t.optString("fontStyle")),
+                    fontSizeSp = t.optInt("fontSizeSp", 10).coerceIn(7, 18),
+                    opacityPercent = t.optInt("opacityPercent", 90).coerceIn(25, 100),
                     refreshIntervalMs = t.optInt("refreshIntervalMs", 1000).coerceIn(500, 3000),
-                    posXDp = t.optInt("posXDp", 18).coerceIn(0, 600),
-                    posYDp = t.optInt("posYDp", 46).coerceIn(0, 1200)
+                    posXDp = t.optInt("posXDp", 72).coerceIn(0, 600),
+                    posYDp = t.optInt("posYDp", 10).coerceIn(0, 1200)
                 )
             } ?: TrafficOverlayConfig()
 

@@ -19,32 +19,20 @@ import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 
 /**
- * Unified Freeze + Smart Standby screen: combines Smart Freeze (suspend/disable) and
- * Smart Standby (gentle background idle) under one clean segmented control.
+ * Unified Freeze + Smart Standby screen:
+ * TopAppBar title directly switches between 冻结 (0) and 休眠 (1) — zero extra segmented bar chrome!
  */
 @Composable
 fun FreezeAndStandbyHubScreen(
     state: MainUiState,
     vm: MainViewModel,
-    initialTab: Int = 0
+    activeTab: Int = 0,
+    openToolsTrigger: Int = 0
 ) {
-    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
-    val cfg = state.config
-    Column(Modifier.fillMaxSize()) {
-        NoctisSegmentedControl(
-            items = listOf(
-                "智能冻结 (${cfg.smartFreezePkgs.size})",
-                "乖巧休眠 (${cfg.smartStandbyPkgs.size})"
-            ),
-            selectedIndex = tab,
-            onSelect = { tab = it },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        )
-        Box(Modifier.weight(1f)) {
-            when (tab) {
-                0 -> FreezeScreen(state, vm)
-                else -> SmartStandbyScreen(state, vm)
-            }
+    Box(Modifier.fillMaxSize()) {
+        when (activeTab) {
+            0 -> FreezeScreen(state, vm, openToolsTrigger = openToolsTrigger)
+            else -> SmartStandbyScreen(state, vm, openToolsTrigger = openToolsTrigger)
         }
     }
 }

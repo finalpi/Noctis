@@ -409,6 +409,7 @@ class SystemServerEngine(
         hookActiveServicesStartAndBind()
         hookContentProviderStartBlocker()
         hookProcessListStartProcess()
+        hookStatusBarAppearance()
     }
 
     private fun hookAmsSystemReady() {
@@ -1836,6 +1837,63 @@ class SystemServerEngine(
                 }
             }
             statusWriter.recordHook(hookName, "OK(${methods.size})")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun hookStatusBarAppearance() {
+        val hookName = "DisplayPolicy.statusBarAppearance"
+        runCatching {
+            var hooked = 0
+            // Path 1: DisplayPolicy.updateSystemBarAttributes -> reads mLastAppearance (APPEARANCE_LIGHT_STATUS_BARS = 8)
+            runCatching {
+                val dpClass = Class.forName("com.android.server.wm.DisplayPolicy", false, classLoader)
+                dpClass.declaredMethods.filter { it.name == "updateSystemBarAttributes" }.forEach { m ->
+                    registerHook(m) { chain ->
+                        val res = chain.proceed()
+                        val dp = chain.thisObject
+                        if (dp != null) {
+                            val dc = bridge.readField(dp, "mDisplayContent")
+                            val displayId = if (dc != null) {
+                                runCatching { dc.javaClass.getMethod("getDisplayId").invoke(dc) as? Int }.getOrDefault(0)
+                            } else 0
+                            if (displayId == 0) {
+                                val appearance = (bridge.readField(dp, "mLastAppearance") as? Int) ?: 0
+                                val isLight = (appearance and 8) != 0
+                                trafficOverlay.onStatusBarAppearanceChanged(isLight)
+                            }
+                        }
+                        res
+                    }
+                    hooked++
+                }
+            }
+            // Path 2: StatusBarManagerService / inner LocalService onSystemBarAttributesChanged(displayId, appearance, ...)
+            runCatching {
+                val sbmsClass = Class.forName("com.android.server.statusbar.StatusBarManagerService", false, classLoader)
+                val candidates = listOf(sbmsClass) + sbmsClass.declaredClasses.toList()
+                candidates.forEach { c ->
+                    c.declaredMethods.filter {
+                        it.name == "onSystemBarAttributesChanged" &&
+                            it.parameterTypes.size >= 2 &&
+                            it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                            it.parameterTypes[1] == Int::class.javaPrimitiveType
+                    }.forEach { m ->
+                        registerHook(m) { chain ->
+                            val displayId = (chain.args.getOrNull(0) as? Int) ?: -1
+                            val appearance = (chain.args.getOrNull(1) as? Int) ?: 0
+                            if (displayId == 0) {
+                                trafficOverlay.onStatusBarAppearanceChanged((appearance and 8) != 0)
+                            }
+                            chain.proceed()
+                        }
+                        hooked++
+                    }
+                }
+            }
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)

@@ -119,7 +119,7 @@ fun ToolboxScreen(
     val sections = listOf(
         ToolSection(
             title = "后台与优化",
-            tint = ext.frost,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             tiles = listOf(
                 ToolTile(
                     title = "内存深度优化",
@@ -179,7 +179,7 @@ fun ToolboxScreen(
         ),
         ToolSection(
             title = "隐私与权限保护",
-            tint = ext.emerald,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             tiles = listOf(
                 ToolTile(
                     title = "虚拟相册",
@@ -221,7 +221,7 @@ fun ToolboxScreen(
         ),
         ToolSection(
             title = "自动化与拓展",
-            tint = ext.violet,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             tiles = listOf(
                 ToolTile(
                     title = "情景模式",
@@ -255,7 +255,7 @@ fun ToolboxScreen(
         ),
         ToolSection(
             title = "通知与系统",
-            tint = ext.amber,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             tiles = listOf(
                 ToolTile(
                     title = "推送代收（实验）",
@@ -386,28 +386,28 @@ private fun ToolboxTileCard(
     modifier: Modifier = Modifier
 ) {
     NoctisCard(
-        modifier = modifier,
-        cornerRadius = 16.dp,
+        modifier = modifier.height(64.dp),
+        cornerRadius = 15.dp,
         onClick = tile.onClick
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(tint.copy(alpha = 0.13f)),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = tile.icon,
                     contentDescription = null,
                     tint = tint,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
             Spacer(Modifier.width(10.dp))

@@ -1,11 +1,17 @@
 package io.github.noctis.ui.screens
 
+import android.view.WindowInsets as AndroidWindowInsets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,44 +20,76 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AcUnit
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.BatteryFull
 import androidx.compose.material.icons.outlined.CellTower
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Remove
+import androidx.compose.material.icons.outlined.SignalCellular4Bar
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.noctis.model.AppTrafficItem
+import io.github.noctis.model.TrafficFontStyle
+import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
 import io.github.noctis.model.TrafficSnapshot
@@ -60,11 +98,8 @@ import io.github.noctis.model.TrafficStatusBarSlot
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
-import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
-import io.github.noctis.ui.NoctisFirstTimeGuide
-import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.AuroraGlassCard
 import io.github.noctis.ui.theme.BreathingStatusDot
 import io.github.noctis.ui.theme.LiveTelemetrySparkline
@@ -81,24 +116,58 @@ import kotlinx.coroutines.delay
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
+private data class RealStatusBarGeometry(
+    val screenWidthDp: Int,
+    val screenHeightDp: Int,
+    val statusBarHeightDp: Int,
+    val cutoutLeftDp: Int,
+    val cutoutRightDp: Int,
+    val cutoutHeightDp: Int
+) {
+    val hasCutout: Boolean
+        get() = cutoutRightDp > cutoutLeftDp && cutoutRightDp <= screenWidthDp
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TrafficMonitorScreen(
     state: MainUiState,
     vm: MainViewModel
 ) {
     val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
     val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config.trafficOverlay
     val snap = state.trafficSnapshot ?: TrafficSnapshot()
-    val screenConf = LocalConfiguration.current
-    val maxScreenW = screenConf.screenWidthDp.coerceAtLeast(320)
-    val maxScreenH = screenConf.screenHeightDp.coerceAtLeast(640)
-    val statusBarHeightDp = snap.statusBarHeightDp.takeIf { it > 0 }
-        ?: WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value.roundToInt().coerceIn(24, 64)
-    val isNativeStatusBar = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && snap.systemUiNativeActive
-    val guide = remember { RouteHelpRegistry.guideFor(FeatureRoute.TRAFFIC_MONITOR) }
 
-    // Rolling log-scaled speed waveform for visual feedback on this page
+    // Read REAL hardware status bar height & camera cutout directly from Activity WindowInsets (zero permission required!)
+    val view = LocalView.current
+    val density = LocalDensity.current.density.coerceAtLeast(1f)
+    val screenConf = LocalConfiguration.current
+    val fallbackSbDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().value.roundToInt()
+    val realGeo = remember(view, screenConf.screenWidthDp, screenConf.screenHeightDp, fallbackSbDp, snap.statusBarHeightDp, snap.cutoutLeftDp, snap.cutoutRightDp) {
+        val sw = screenConf.screenWidthDp.coerceAtLeast(320)
+        val sh = screenConf.screenHeightDp.coerceAtLeast(640)
+        val rootInsets = view.rootWindowInsets
+        val insetSbPx = rootInsets?.getInsetsIgnoringVisibility(AndroidWindowInsets.Type.statusBars())?.top ?: 0
+        val cutTop = rootInsets?.displayCutout?.boundingRectTop
+        val sbDp = when {
+            insetSbPx > 0 -> (insetSbPx / density).roundToInt()
+            fallbackSbDp > 0 -> fallbackSbDp
+            snap.statusBarHeightDp > 0 -> snap.statusBarHeightDp
+            else -> 32
+        }.coerceIn(22, 68)
+        val cutL = if (cutTop != null && cutTop.width() > 0) (cutTop.left / density).roundToInt() else snap.cutoutLeftDp
+        val cutR = if (cutTop != null && cutTop.width() > 0) (cutTop.right / density).roundToInt() else snap.cutoutRightDp
+        val cutH = if (cutTop != null && cutTop.height() > 0) (cutTop.height() / density).roundToInt() else (sbDp - 6).coerceAtLeast(18)
+        RealStatusBarGeometry(sw, sh, sbDp, cutL, cutR, cutH)
+    }
+
+    val isNativeStatusBar = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && snap.systemUiNativeActive
+    var fineStepDp by remember { mutableIntStateOf(1) } // 1dp or 5dp fine nudge
+    var simLightBg by remember { mutableStateOf(false) }
+    var showCustomThresholdDialog by remember { mutableStateOf(false) }
+
     val speedHistory = remember { mutableStateListOf(0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f) }
 
     LaunchedEffect(Unit) {
@@ -110,7 +179,6 @@ fun TrafficMonitorScreen(
 
     LaunchedEffect(snap.rxBytesPerSec, snap.txBytesPerSec) {
         val total = (snap.rxBytesPerSec + snap.txBytesPerSec).coerceAtLeast(0L)
-        // Logarithmic normalization: 0 B/s -> 0.05, 100 KB/s -> ~0.48, 10 MB/s -> ~0.95
         val normalized = if (total <= 64L) {
             0.05f
         } else {
@@ -125,7 +193,16 @@ fun TrafficMonitorScreen(
         "WIFI" -> Triple("Wi-Fi", Icons.Outlined.Wifi, ext.frost)
         "CELLULAR" -> Triple("移动数据", Icons.Outlined.CellTower, ext.emerald)
         "ETHERNET" -> Triple("以太网", Icons.Outlined.Speed, ext.violet)
-        else -> Triple("未联网", Icons.Outlined.WifiOff, MaterialTheme.colorScheme.onSurfaceVariant)
+        else -> Triple("未联网", Icons.Outlined.WifiOff, cs.onSurfaceVariant)
+    }
+
+    val currentX = cfg.posXDp.coerceIn(0, (realGeo.screenWidthDp - 20).coerceAtLeast(0))
+    val currentY = cfg.posYDp.coerceIn(0, (realGeo.screenHeightDp - 20).coerceAtLeast(0))
+
+    fun nudgePosition(dx: Int, dy: Int) {
+        val nextX = (currentX + dx).coerceIn(0, (realGeo.screenWidthDp - 20).coerceAtLeast(0))
+        val nextY = (currentY + dy).coerceIn(0, (realGeo.screenHeightDp - 20).coerceAtLeast(0))
+        vm.updateTrafficOverlay { it.copy(posXDp = nextX, posYDp = nextY) }
     }
 
     LazyColumn(
@@ -138,16 +215,10 @@ fun TrafficMonitorScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (guide != null) {
-            item(key = "traffic_guide") {
-                NoctisFirstTimeGuide(guide = guide)
-            }
-        }
-
         // 1. Hero Live Speed Telemetry Card
         item(key = "traffic_hero") {
             AuroraGlassCard(
-                primaryGlow = if (cfg.enabled && snap.overlayAttached) ext.frost else ext.violet,
+                primaryGlow = if (cfg.enabled && (snap.overlayAttached || isNativeStatusBar)) ext.frost else ext.violet,
                 secondaryGlow = ext.emerald,
                 cornerRadius = 24.dp,
                 modifier = Modifier.fillMaxWidth()
@@ -170,20 +241,20 @@ fun TrafficMonitorScreen(
                             BreathingStatusDot(
                                 active = cfg.enabled && (snap.overlayAttached || isNativeStatusBar),
                                 activeColor = ext.emerald,
-                                inactiveColor = if (cfg.enabled) ext.amber else MaterialTheme.colorScheme.outline
+                                inactiveColor = if (cfg.enabled) ext.amber else cs.outline
                             )
                             val serviceOnline = state.lspEngineActive || state.trafficSnapshot != null
                             Text(
                                 text = when {
                                     !serviceOnline -> "系统服务未连接"
-                                    isNativeStatusBar -> "状态栏原生排版（自动挤让 · 0 重叠）"
-                                    cfg.enabled && snap.overlayAttached -> "系统浮窗运行中（层 ${snap.overlayWindowType}）"
+                                    isNativeStatusBar -> "状态栏原生排版（自动挤让）"
+                                    cfg.enabled && snap.overlayAttached -> "系统浮窗运行中 · ${if (cfg.touchThrough) "已锁定" else "可拖动"}"
                                     cfg.enabled && snap.overlayError.isNotBlank() -> "浮窗挂载异常"
                                     cfg.enabled -> "正在同步浮窗..."
-                                    else -> "悬浮窗已关闭"
+                                    else -> "流量计已关闭"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = cs.onSurface
                             )
                         }
 
@@ -232,7 +303,7 @@ fun TrafficMonitorScreen(
                         accentColor = ext.frost,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(38.dp)
+                            .height(36.dp)
                     )
 
                     Row(
@@ -246,24 +317,24 @@ fun TrafficMonitorScreen(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
                             ),
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = cs.onSurface
                         )
                         Text(
-                            text = "↓ ${TrafficStatsFormatter.formatBytes(snap.todayRxBytes)}  ·  ↑ ${TrafficStatsFormatter.formatBytes(snap.todayTxBytes)}",
+                            text = "↓ ${TrafficStatsFormatter.formatBytes(snap.todayRxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(snap.todayTxBytes)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = cs.onSurfaceVariant
                         )
                     }
 
                     if (snap.overlayError.isNotBlank()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.errorContainer
+                            color = cs.errorContainer
                         ) {
                             Text(
                                 text = "浮窗提示：${snap.overlayError}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                color = cs.onErrorContainer,
                                 modifier = Modifier.padding(10.dp)
                             )
                         }
@@ -272,133 +343,43 @@ fun TrafficMonitorScreen(
             }
         }
 
-        // 2. Master Switch & One-Tap Position Presets
+        // 2. Master Switch + Style + Layout
         item(key = "traffic_master") {
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                 NoctisSwitchRow(
-                    title = "开启流量悬浮窗",
-                    subtitle = "系统级原生渲染，无需悬浮窗权限与常驻通知",
+                    title = "开启流量计",
                     icon = Icons.Outlined.Speed,
                     iconTint = ext.frost,
                     checked = cfg.enabled,
-                    onCheckedChange = { v ->
-                        vm.updateTrafficOverlay { it.copy(enabled = v) }
-                    }
+                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(enabled = v) } }
                 )
                 NoctisDivider(insetStart = 16.dp)
                 Column(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "一键位置预设",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PresetPositionChip("状态栏左", Modifier.weight(1f)) {
-                            val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
-                                screenWidthDp = maxScreenW,
-                                statusBarHeightDp = statusBarHeightDp,
-                                cutoutLeftDp = snap.cutoutLeftDp,
-                                cutoutRightDp = snap.cutoutRightDp,
-                                alignRightSide = false
-                            )
-                            vm.updateTrafficOverlay {
-                                it.copy(
-                                    enabled = true,
-                                    style = TrafficOverlayStyle.STATUS_BAR,
-                                    layout = TrafficOverlayLayout.DUAL_LINE,
-                                    statusBarSlot = TrafficStatusBarSlot.RIGHT_OF_CLOCK,
-                                    touchThrough = true,
-                                    fontSizeSp = 9,
-                                    posXDp = smartX,
-                                    posYDp = smartY
-                                )
-                            }
-                        }
-                        PresetPositionChip("状态栏右", Modifier.weight(1f)) {
-                            val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
-                                screenWidthDp = maxScreenW,
-                                statusBarHeightDp = statusBarHeightDp,
-                                cutoutLeftDp = snap.cutoutLeftDp,
-                                cutoutRightDp = snap.cutoutRightDp,
-                                alignRightSide = true
-                            )
-                            vm.updateTrafficOverlay {
-                                it.copy(
-                                    enabled = true,
-                                    style = TrafficOverlayStyle.STATUS_BAR,
-                                    layout = TrafficOverlayLayout.DUAL_LINE,
-                                    statusBarSlot = TrafficStatusBarSlot.LEFT_OF_ICONS,
-                                    touchThrough = true,
-                                    fontSizeSp = 9,
-                                    posXDp = smartX,
-                                    posYDp = smartY
-                                )
-                            }
-                        }
-                        PresetPositionChip("左上胶囊", Modifier.weight(1f)) {
-                            vm.updateTrafficOverlay {
-                                it.copy(
-                                    enabled = true,
-                                    style = TrafficOverlayStyle.CAPSULE,
-                                    layout = TrafficOverlayLayout.DUAL_LINE,
-                                    touchThrough = false,
-                                    fontSizeSp = 11,
-                                    posXDp = 14,
-                                    posYDp = statusBarHeightDp + 10
-                                )
-                            }
-                        }
-                        PresetPositionChip("右上胶囊", Modifier.weight(1f)) {
-                            vm.updateTrafficOverlay {
-                                it.copy(
-                                    enabled = true,
-                                    style = TrafficOverlayStyle.CAPSULE,
-                                    layout = TrafficOverlayLayout.DUAL_LINE,
-                                    touchThrough = false,
-                                    fontSizeSp = 11,
-                                    posXDp = (maxScreenW - 118).coerceAtLeast(180),
-                                    posYDp = statusBarHeightDp + 10
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Appearance & Interaction Settings
-        item(key = "traffic_style_header") {
-            NoctisSectionHeader("外观与交互")
-        }
-
-        item(key = "traffic_style_card") {
-            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("悬浮窗样式", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("显示形态", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     NoctisInlineOptionRow(
-                        options = listOf("胶囊悬浮", "状态栏极简"),
-                        selectedIndex = if (cfg.style == TrafficOverlayStyle.CAPSULE) 0 else 1,
+                        options = listOf("状态栏极简", "胶囊悬浮"),
+                        selectedIndex = if (cfg.style == TrafficOverlayStyle.STATUS_BAR) 0 else 1,
                         onSelect = { idx ->
-                            val nextStyle = if (idx == 0) TrafficOverlayStyle.CAPSULE else TrafficOverlayStyle.STATUS_BAR
+                            val nextStyle = if (idx == 0) TrafficOverlayStyle.STATUS_BAR else TrafficOverlayStyle.CAPSULE
                             vm.updateTrafficOverlay {
+                                val nextY = if (nextStyle == TrafficOverlayStyle.STATUS_BAR && it.posYDp > realGeo.statusBarHeightDp) {
+                                    ((realGeo.statusBarHeightDp - 20) / 2).coerceAtLeast(2)
+                                } else if (nextStyle == TrafficOverlayStyle.CAPSULE && it.posYDp < realGeo.statusBarHeightDp) {
+                                    realGeo.statusBarHeightDp + 10
+                                } else it.posYDp
                                 it.copy(
                                     style = nextStyle,
-                                    fontSizeSp = if (nextStyle == TrafficOverlayStyle.STATUS_BAR) it.fontSizeSp.coerceAtMost(10) else it.fontSizeSp.coerceAtLeast(10)
+                                    posYDp = nextY,
+                                    fontSizeSp = if (nextStyle == TrafficOverlayStyle.STATUS_BAR) it.fontSizeSp.coerceAtMost(11) else it.fontSizeSp.coerceAtLeast(10)
                                 )
                             }
                         }
                     )
 
-                    Text("数据排布", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("数据排布", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                     NoctisInlineOptionRow(
                         options = listOf("双行上下", "单行双向", "仅下行"),
                         selectedIndex = when (cfg.layout) {
@@ -416,12 +397,8 @@ fun TrafficMonitorScreen(
                         }
                     )
 
-                    if (cfg.style == TrafficOverlayStyle.STATUS_BAR) {
-                        Text(
-                            text = if (snap.systemUiNativeActive) "状态栏原生插槽（已激活自动挤让）" else "状态栏插槽（勾选系统界面作用域后生效）",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (isNativeStatusBar) {
+                        Text("状态栏原生插槽（已激活自动挤让）", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
                         NoctisInlineOptionRow(
                             options = listOf("图标左侧", "时钟右侧", "时钟左侧"),
                             selectedIndex = when (cfg.statusBarSlot) {
@@ -435,144 +412,359 @@ fun TrafficMonitorScreen(
                                     1 -> TrafficStatusBarSlot.RIGHT_OF_CLOCK
                                     else -> TrafficStatusBarSlot.LEFT_OF_CLOCK
                                 }
-                                val (smartX, smartY) = TrafficStatsFormatter.computeSmartCutoutPosition(
-                                    screenWidthDp = maxScreenW,
-                                    statusBarHeightDp = statusBarHeightDp,
-                                    cutoutLeftDp = snap.cutoutLeftDp,
-                                    cutoutRightDp = snap.cutoutRightDp,
-                                    alignRightSide = nextSlot == TrafficStatusBarSlot.LEFT_OF_ICONS
-                                )
-                                vm.updateTrafficOverlay {
-                                    it.copy(
-                                        statusBarSlot = nextSlot,
-                                        posXDp = smartX,
-                                        posYDp = smartY
-                                    )
-                                }
+                                vm.updateTrafficOverlay { it.copy(statusBarSlot = nextSlot) }
                             }
-                        )
-                        if (!snap.systemUiNativeActive) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = ext.frost.copy(alpha = 0.10f),
-                                border = BorderStroke(0.6.dp, ext.frost.copy(alpha = 0.28f))
-                            ) {
-                                Text(
-                                    text = "提示：在 LSPosed 中为 Noctis 额外勾选「系统界面 (com.android.systemui)」并重启一次，状态栏网速将直接融入系统原生排版，图标增减自动挤让、明暗背景自动变色且永不重叠；未勾选时自动使用避孔悬浮窗模式。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!isNativeStatusBar) {
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow(
-                        title = "触摸穿透（锁定位置）",
-                        subtitle = "开启后点击穿透不挡操作，适合停靠状态栏；关闭后可自由拖动并单击打开流量榜",
-                        checked = cfg.touchThrough,
-                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(touchThrough = v) } }
-                    )
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow(
-                        title = "显示当前高耗流应用名",
-                        subtitle = "高网速时在悬浮窗附带当前消耗最高的应用名称",
-                        checked = cfg.showTopApp,
-                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(showTopApp = v) } }
-                    )
-                }
-                NoctisDivider(insetStart = 16.dp)
-                NoctisSwitchRow(
-                    title = "零流量自动淡隐",
-                    subtitle = "总网速低于 1 KB/s 持续 3 秒自动隐藏，有流量瞬间恢复",
-                    checked = cfg.hideWhenIdle,
-                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideWhenIdle = v) } }
-                )
-                if (!isNativeStatusBar) {
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow(
-                        title = "横屏全屏自动隐藏",
-                        subtitle = "横屏看视频或玩游戏时自动隐藏不挡画面",
-                        checked = cfg.hideInLandscape,
-                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
-                    )
-                    if (!cfg.touchThrough) {
-                        NoctisDivider(insetStart = 16.dp)
-                        NoctisSwitchRow(
-                            title = "拖动靠边自动吸附",
-                            subtitle = "拖到屏幕左右边缘附近松手时自动贴边对齐",
-                            checked = cfg.snapToEdge,
-                            onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(snapToEdge = v) } }
                         )
                     }
                 }
             }
         }
 
-        // 4. Fine-Grained Sliders (Live Preview)
-        item(key = "traffic_sliders") {
+        // 3. Real Status Bar Simulator + Precision Fine-Tuning + Lock Current Position (NO edge sliders!)
+        if (!isNativeStatusBar) {
+            item(key = "traffic_pos_header") {
+                NoctisSectionHeader(
+                    title = "状态栏模拟定位与精调",
+                    trailingText = "X:${currentX} · Y:${currentY} dp"
+                )
+            }
+
+            item(key = "traffic_simulator_card") {
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        // Detected real hardware metrics header + Light/Dark preview switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (realGeo.hasCutout) {
+                                    "状态栏 高 ${realGeo.statusBarHeightDp}dp · 挖孔 ${realGeo.cutoutLeftDp}~${realGeo.cutoutRightDp}dp"
+                                } else {
+                                    "状态栏 高 ${realGeo.statusBarHeightDp}dp · 无挖孔"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ext.frost,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalIconButton(
+                                onClick = { simLightBg = !simLightBg },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (simLightBg) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                    contentDescription = "切换模拟浅/深背景",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        // Interactive 1:1 Proportional Status Bar Simulator (safely padded away from screen edges!)
+                        StatusBarPositionSimulator(
+                            geo = realGeo,
+                            cfg = cfg,
+                            posXDp = currentX,
+                            posYDp = currentY,
+                            lightPreview = simLightBg,
+                            onDragPosition = { newX, newY ->
+                                vm.updateTrafficOverlay { it.copy(posXDp = newX, posYDp = newY) }
+                            }
+                        )
+
+                        // Cutout-aware 1-tap smart snap chips using REAL hardware geometry
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val sbCenterY = ((realGeo.statusBarHeightDp - 19) / 2).coerceAtLeast(2)
+                            SmartSnapChip("时钟旁") {
+                                vm.updateTrafficOverlay {
+                                    it.copy(enabled = true, posXDp = 62, posYDp = sbCenterY)
+                                }
+                            }
+                            if (realGeo.hasCutout) {
+                                SmartSnapChip("挖孔左侧") {
+                                    val x = (realGeo.cutoutLeftDp - 42).coerceAtLeast(52)
+                                    vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
+                                }
+                                SmartSnapChip("挖孔右侧") {
+                                    val x = (realGeo.cutoutRightDp + 6).coerceAtMost(realGeo.screenWidthDp - 46)
+                                    vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
+                                }
+                            }
+                            SmartSnapChip("图标左侧") {
+                                val x = (realGeo.screenWidthDp - 146).coerceAtLeast(120)
+                                vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
+                            }
+                            SmartSnapChip("状态栏下方") {
+                                vm.updateTrafficOverlay {
+                                    it.copy(enabled = true, posXDp = 14, posYDp = realGeo.statusBarHeightDp + 8)
+                                }
+                            }
+                        }
+
+                        NoctisDivider()
+
+                        // Precision Nudge Controls (1dp / 5dp D-Pad — zero back-gesture conflict!)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("像素级精调", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    FilterChip(
+                                        selected = fineStepDp == 1,
+                                        onClick = { fineStepDp = 1 },
+                                        label = { Text("1 dp") }
+                                    )
+                                    FilterChip(
+                                        selected = fineStepDp == 5,
+                                        onClick = { fineStepDp = 5 },
+                                        label = { Text("5 dp") }
+                                    )
+                                }
+                            }
+
+                            // Compact ergonomic D-Pad
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = { nudgePosition(0, -fineStepDp) },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(Icons.Outlined.KeyboardArrowUp, "上移", Modifier.size(22.dp))
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilledTonalIconButton(
+                                        onClick = { nudgePosition(-fineStepDp, 0) },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, "左移", Modifier.size(22.dp))
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = { nudgePosition(0, fineStepDp) },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.KeyboardArrowDown, "下移", Modifier.size(22.dp))
+                                    }
+                                    FilledTonalIconButton(
+                                        onClick = { nudgePosition(fineStepDp, 0) },
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, "右移", Modifier.size(22.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        NoctisDivider()
+
+                        // Lock CURRENT position button/switch
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (cfg.touchThrough) Icons.Outlined.Lock else Icons.Outlined.LockOpen,
+                                    contentDescription = null,
+                                    tint = if (cfg.touchThrough) ext.emerald else ext.amber,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column {
+                                    Text(
+                                        if (cfg.touchThrough) "已锁定位置（点击穿透）" else "位置未锁定（可拖动）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        "当前位置 X:${currentX} · Y:${currentY} dp",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = cs.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            FilledTonalButton(
+                                onClick = { vm.setTrafficOverlayLocked(!cfg.touchThrough) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(if (cfg.touchThrough) "解锁" else "锁定当前")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Quick Font, Color & Threshold Card (Zero sliders, zero redundant switches!)
+        item(key = "traffic_appearance_header") {
+            NoctisSectionHeader("字体、配色与显示阈值")
+        }
+
+        item(key = "traffic_appearance_card") {
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    TrafficSliderRow(
-                        label = "字体大小",
-                        valueText = "${cfg.fontSizeSp} sp",
-                        value = cfg.fontSizeSp.toFloat(),
-                        valueRange = 8f..16f,
-                        steps = 7
-                    ) { v ->
-                        val next = v.roundToInt().coerceIn(8, 16)
-                        if (next != cfg.fontSizeSp) vm.updateTrafficOverlay { it.copy(fontSizeSp = next) }
-                    }
-
-                    TrafficSliderRow(
-                        label = "透明度",
-                        valueText = "${cfg.opacityPercent}%",
-                        value = cfg.opacityPercent.toFloat(),
-                        valueRange = 25f..100f,
-                        steps = 14
-                    ) { v ->
-                        val next = v.roundToInt().coerceIn(25, 100)
-                        if (next != cfg.opacityPercent) vm.updateTrafficOverlay { it.copy(opacityPercent = next) }
-                    }
-
-                    TrafficSliderRow(
-                        label = "刷新频率",
-                        valueText = String.format("%.1fs", cfg.refreshIntervalMs / 1000f),
-                        value = cfg.refreshIntervalMs.toFloat(),
-                        valueRange = 500f..2500f,
-                        steps = 3
-                    ) { v ->
-                        val next = ((v / 500f).roundToInt() * 500).coerceIn(500, 2500)
-                        if (next != cfg.refreshIntervalMs) vm.updateTrafficOverlay { it.copy(refreshIntervalMs = next) }
-                    }
-
-                    if (!isNativeStatusBar) {
-                        TrafficSliderRow(
-                            label = "水平坐标 X",
-                            valueText = "${cfg.posXDp} dp",
-                            value = cfg.posXDp.coerceIn(0, maxScreenW).toFloat(),
-                            valueRange = 0f..maxScreenW.toFloat()
-                        ) { v ->
-                            val next = v.roundToInt().coerceIn(0, maxScreenW)
-                            if (next != cfg.posXDp) vm.updateTrafficOverlay { it.copy(posXDp = next) }
-                        }
-
-                        TrafficSliderRow(
-                            label = "垂直坐标 Y",
-                            valueText = "${cfg.posYDp} dp",
-                            value = cfg.posYDp.coerceIn(0, maxScreenH).toFloat(),
-                            valueRange = 0f..maxScreenH.toFloat()
-                        ) { v ->
-                            val next = v.roundToInt().coerceIn(0, maxScreenH)
-                            if (next != cfg.posYDp) vm.updateTrafficOverlay { it.copy(posYDp = next) }
+                    // Quick Font Size: - / + stepper + 1-tap presets
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("字体大小", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = {
+                                    val next = (cfg.fontSizeSp - 1).coerceAtLeast(7)
+                                    vm.updateTrafficOverlay { it.copy(fontSizeSp = next) }
+                                },
+                                enabled = cfg.fontSizeSp > 7,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Outlined.Remove, "减小字号", Modifier.size(16.dp))
+                            }
+                            Text(
+                                "${cfg.fontSizeSp} sp",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = ext.frost
+                            )
+                            FilledTonalIconButton(
+                                onClick = {
+                                    val next = (cfg.fontSizeSp + 1).coerceAtMost(18)
+                                    vm.updateTrafficOverlay { it.copy(fontSizeSp = next) }
+                                },
+                                enabled = cfg.fontSizeSp < 18,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Outlined.Add, "增大字号", Modifier.size(16.dp))
+                            }
                         }
                     }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(8, 9, 10, 11, 12, 14).forEach { sp ->
+                            FilterChip(
+                                selected = cfg.fontSizeSp == sp,
+                                onClick = { vm.updateTrafficOverlay { it.copy(fontSizeSp = sp) } },
+                                label = { Text("${sp}sp") }
+                            )
+                        }
+                    }
+
+                    // Font Style selector
+                    Text("字体风格", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    NoctisInlineOptionRow(
+                        options = TrafficFontStyle.entries.map { it.label },
+                        selectedIndex = TrafficFontStyle.entries.indexOf(cfg.fontStyle).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            vm.updateTrafficOverlay { it.copy(fontStyle = TrafficFontStyle.entries[idx]) }
+                        }
+                    )
+
+                    NoctisDivider()
+
+                    // Show / Hide Speed Threshold
+                    val curThreshold = cfg.hideThresholdKBps
+                    val presetThresholds = listOf(0 to "始终显示", 1 to ">1K", 5 to ">5K", 10 to ">10K", 50 to ">50K", 100 to ">100K")
+                    val isCustomThreshold = curThreshold > 0 && presetThresholds.none { it.first == curThreshold }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("隐藏阈值", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (curThreshold == 0) "始终显示" else "低于 ${curThreshold} KB/s 自动隐藏",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ext.frost
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            presetThresholds.forEach { (kb, label) ->
+                                FilterChip(
+                                    selected = curThreshold == kb,
+                                    onClick = {
+                                        vm.updateTrafficOverlay {
+                                            it.copy(hideThresholdKBps = kb, hideWhenIdle = kb > 0)
+                                        }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                            FilterChip(
+                                selected = isCustomThreshold,
+                                onClick = { showCustomThresholdDialog = true },
+                                label = { Text(if (isCustomThreshold) "自定义 (${curThreshold}K)" else "自定义") }
+                            )
+                        }
+                    }
+
+                    NoctisDivider()
+
+                    // Compact 4-step Opacity selector (replaces slider!)
+                    Text("不透明度", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                    val opacitySteps = listOf(60, 80, 90, 100)
+                    val opIdx = opacitySteps.indices.minByOrNull { kotlin.math.abs(opacitySteps[it] - cfg.opacityPercent) } ?: 2
+                    NoctisInlineOptionRow(
+                        options = opacitySteps.map { "$it%" },
+                        selectedIndex = opIdx,
+                        onSelect = { idx ->
+                            vm.updateTrafficOverlay { it.copy(opacityPercent = opacitySteps[idx]) }
+                        }
+                    )
+                }
+
+                NoctisDivider(insetStart = 16.dp)
+                NoctisSwitchRow(
+                    title = "自动适配状态栏颜色",
+                    subtitle = if (cfg.autoStatusBarColor) {
+                        if (snap.isLightStatusBar) "当前：浅色状态栏 → 黑字" else "当前：深色状态栏 → 白字"
+                    } else null,
+                    checked = cfg.autoStatusBarColor,
+                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(autoStatusBarColor = v) } }
+                )
+
+                if (!isNativeStatusBar) {
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisSwitchRow(
+                        title = "横屏全屏自动隐藏",
+                        checked = cfg.hideInLandscape,
+                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
+                    )
                 }
             }
         }
@@ -623,6 +815,239 @@ fun TrafficMonitorScreen(
             }
         }
     }
+
+    if (showCustomThresholdDialog) {
+        var input by remember { mutableStateOf(if (cfg.hideThresholdKBps > 0) cfg.hideThresholdKBps.toString() else "20") }
+        AlertDialog(
+            onDismissRequest = { showCustomThresholdDialog = false },
+            title = { Text("自定义隐藏阈值 (KB/s)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "总网速低于该阈值持续约 2.5 秒时自动隐藏，设为 0 表示始终显示。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) input = it },
+                        label = { Text("阈值（单位 KB/s）") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val kb = (input.toIntOrNull() ?: 0).coerceIn(0, 100_000)
+                        vm.updateTrafficOverlay { it.copy(hideThresholdKBps = kb, hideWhenIdle = kb > 0) }
+                        showCustomThresholdDialog = false
+                    }
+                ) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomThresholdDialog = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+/**
+ * Interactive 1:1 proportional Status Bar + Top-Area Simulator.
+ * Renders the REAL hardware status bar height and camera cutout rect safely inside the card
+ * (away from Android's screen-edge back gesture zone) and lets the user drag the speed badge directly.
+ */
+@Composable
+private fun StatusBarPositionSimulator(
+    geo: RealStatusBarGeometry,
+    cfg: TrafficOverlayConfig,
+    posXDp: Int,
+    posYDp: Int,
+    lightPreview: Boolean,
+    onDragPosition: (Int, Int) -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    // Simulate top band covering the real status bar + 56dp below (for capsule/header placement)
+    val simulatedAreaHeightDp = (geo.statusBarHeightDp + 56).coerceAtLeast(92)
+    val bgTop = if (lightPreview) Color(0xFFF3F5F9) else Color(0xFF0E1624)
+    val bgBody = if (lightPreview) Color(0xFFFFFFFF) else Color(0xFF152033)
+    val iconInk = if (lightPreview) Color(0xFF1E293B) else Color(0xFFE2E8F0)
+    val speedInk = if (lightPreview && cfg.autoStatusBarColor && cfg.style == TrafficOverlayStyle.STATUS_BAR) {
+        Color(0xFF111827)
+    } else Color.White
+
+    var dragAccumX by remember { mutableFloatStateOf(0f) }
+    var dragAccumY by remember { mutableFloatStateOf(0f) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgBody)
+            .border(1.dp, ext.cardBorder, RoundedCornerShape(16.dp))
+    ) {
+        val simWidthDp = maxWidth.value
+        val boxWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val scale = boxWidthPx / geo.screenWidthDp.toFloat() // px in simulator per real dp on phone!
+        val dpRatio = simWidthDp / geo.screenWidthDp.toFloat()
+        val totalHeightDp = (simulatedAreaHeightDp * dpRatio).dp
+        val sbHeightUiDp = (geo.statusBarHeightDp * dpRatio).dp
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(totalHeightDp.coerceIn(88.dp, 132.dp))
+        ) {
+            // Top Status Bar Strip
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(sbHeightUiDp)
+                    .background(bgTop)
+            ) {
+                // Simulated left clock
+                Text(
+                    text = "16:22",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = iconInk,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 12.dp)
+                )
+
+                // Real hardware camera cutout pill (if present on device)
+                if (geo.hasCutout) {
+                    val cutStartUiDp = (geo.cutoutLeftDp * dpRatio).dp
+                    val cutWidthUiDp = ((geo.cutoutRightDp - geo.cutoutLeftDp) * dpRatio).dp.coerceAtLeast(12.dp)
+                    val cutHeightUiDp = (geo.cutoutHeightDp * dpRatio).dp.coerceIn(10.dp, sbHeightUiDp - 2.dp)
+                    Box(
+                        modifier = Modifier
+                            .offset(x = cutStartUiDp)
+                            .align(Alignment.TopStart)
+                            .padding(top = 3.dp)
+                            .width(cutWidthUiDp)
+                            .height(cutHeightUiDp)
+                            .clip(CircleShape)
+                            .background(Color.Black)
+                    )
+                }
+
+                // Simulated right status icons (Signal / Wi-Fi / Battery)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Outlined.Wifi, null, tint = iconInk, modifier = Modifier.size(11.dp))
+                    Icon(Icons.Outlined.SignalCellular4Bar, null, tint = iconInk, modifier = Modifier.size(11.dp))
+                    Icon(Icons.Outlined.BatteryFull, null, tint = iconInk, modifier = Modifier.size(12.dp))
+                }
+            }
+
+            // Divider line marking the exact bottom of the real status bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset(y = sbHeightUiDp)
+                    .height(0.8.dp)
+                    .background(ext.frost.copy(alpha = 0.28f))
+            )
+
+            // Live Draggable NetSpeed Preview positioned at proportional (posXDp, posYDp)
+            val clampedYForSim = posYDp.coerceIn(0, simulatedAreaHeightDp - 18)
+            val badgeOffsetX = (posXDp * scale).roundToInt().coerceIn(0, (boxWidthPx - 56f).roundToInt().coerceAtLeast(0))
+            val badgeOffsetY = (clampedYForSim * scale).roundToInt().coerceAtLeast(0)
+            val previewFontFamily = when (cfg.fontStyle) {
+                TrafficFontStyle.MONOSPACE -> FontFamily.Monospace
+                else -> FontFamily.SansSerif
+            }
+            val previewWeight = when (cfg.fontStyle) {
+                TrafficFontStyle.NORMAL -> FontWeight.Normal
+                else -> FontWeight.Bold
+            }
+            val previewText = when (cfg.layout) {
+                TrafficOverlayLayout.DUAL_LINE -> "↑18K\n↓1.2M"
+                TrafficOverlayLayout.SINGLE_BOTH -> "↑18K ↓1.2M"
+                TrafficOverlayLayout.SINGLE_DOWN -> "↓1.2M"
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(badgeOffsetX, badgeOffsetY) }
+                    .clip(RoundedCornerShape(if (cfg.style == TrafficOverlayStyle.CAPSULE) 999.dp else 5.dp))
+                    .background(
+                        if (cfg.style == TrafficOverlayStyle.CAPSULE) {
+                            Color(0xD90A111E)
+                        } else {
+                            ext.frost.copy(alpha = 0.22f)
+                        }
+                    )
+                    .border(
+                        width = 0.8.dp,
+                        color = ext.frost.copy(alpha = 0.75f),
+                        shape = RoundedCornerShape(if (cfg.style == TrafficOverlayStyle.CAPSULE) 999.dp else 5.dp)
+                    )
+                    .pointerInput(geo.screenWidthDp, simulatedAreaHeightDp, scale, posXDp, posYDp) {
+                        detectDragGestures(
+                            onDragStart = {
+                                dragAccumX = posXDp.toFloat()
+                                dragAccumY = posYDp.toFloat()
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAccumX = (dragAccumX + dragAmount.x / scale)
+                                    .coerceIn(0f, (geo.screenWidthDp - 24).toFloat().coerceAtLeast(0f))
+                                dragAccumY = (dragAccumY + dragAmount.y / scale)
+                                    .coerceIn(0f, (simulatedAreaHeightDp - 14).toFloat().coerceAtLeast(0f))
+                                onDragPosition(dragAccumX.roundToInt(), dragAccumY.roundToInt())
+                            }
+                        )
+                    }
+                    .padding(horizontal = if (cfg.style == TrafficOverlayStyle.CAPSULE) 7.dp else 4.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = previewText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = (cfg.fontSizeSp.coerceIn(7, 15) * 0.82f).sp,
+                        lineHeight = (cfg.fontSizeSp.coerceIn(7, 15) * 0.92f).sp,
+                        fontFamily = previewFontFamily,
+                        fontWeight = previewWeight,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = speedInk
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartSnapChip(label: String, onClick: () -> Unit) {
+    val ext = LocalNoctisColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(0.6.dp, ext.cardBorder),
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+        )
+    }
 }
 
 @Composable
@@ -665,73 +1090,6 @@ private fun SpeedMetricTile(
                 maxLines = 1
             )
         }
-    }
-}
-
-@Composable
-private fun PresetPositionChip(
-    label: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val ext = LocalNoctisColors.current
-    Surface(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.6.dp, ext.cardBorder)
-    ) {
-        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun TrafficSliderRow(
-    label: String,
-    valueText: String,
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    steps: Int = 0,
-    onValueChange: (Float) -> Unit
-) {
-    Column {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = valueText,
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Slider(
-            value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-            onValueChange = onValueChange,
-            valueRange = valueRange,
-            steps = steps
-        )
     }
 }
 

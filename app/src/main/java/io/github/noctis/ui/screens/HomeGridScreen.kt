@@ -216,11 +216,7 @@ fun HomeGridScreen(
         ov.memUsedPercent >= 70 -> ext.amber
         else -> ext.frost
     }
-    val heroSecondary = when {
-        ov.memUsedPercent >= 85 -> ext.amber
-        state.lspEngineActive -> ext.violet
-        else -> ext.teal
-    }
+    val heroSecondary = heroAccent
 
     // Subtle scroll-linked hero depth (smooth GPU-only translation & micro-scale)
     val scrollFactor = (scrollState.value / 420f).coerceIn(0f, 1f)
@@ -426,7 +422,7 @@ fun HomeGridScreen(
                                         }
                                         AnimatedBentoMetricBar(
                                             primaryFraction = (ov.swapUsedPercent / 100f).coerceIn(0f, 1f),
-                                            primaryColor = ext.violet,
+                                            primaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                                             height = 4.5.dp
                                         )
                                     }
@@ -467,7 +463,7 @@ fun HomeGridScreen(
                             title = "冻结抽屉",
                             badge = "${cfg.smartFreezePkgs.size} 应用",
                             icon = Icons.Outlined.Apps,
-                            accent = ext.frost,
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                             onClick = { context.startActivity(Intent(context, FreezeDrawerActivity::class.java)) }
                         )
@@ -475,7 +471,7 @@ fun HomeGridScreen(
                             title = "优化预设",
                             badge = "${6 + cfg.customTemplates.size} 套模板",
                             icon = Icons.Outlined.AutoAwesome,
-                            accent = ext.violet,
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) }
                         )
@@ -524,13 +520,13 @@ fun HomeGridScreen(
                             primaryText = "$animatedRunning",
                             subtitle = "活跃 $activeProcs · 缓存 $cachedProcs",
                             icon = Icons.Outlined.Memory,
-                            accent = ext.emerald,
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) }
                         ) {
                             AnimatedBentoMetricBar(
                                 primaryFraction = activeProcs.toFloat() / totalProcs,
-                                primaryColor = ext.emerald,
+                                primaryColor = ext.frost,
                                 secondaryFraction = cachedProcs.toFloat() / totalProcs,
                                 secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                                 height = 5.dp
@@ -547,16 +543,16 @@ fun HomeGridScreen(
                             primaryText = "$animatedBgRestrict",
                             subtitle = "自启 ${cfg.startBlockPkgs.size} · 常驻 ${cfg.residentPkgs.size}",
                             icon = Icons.Outlined.PauseCircleOutline,
-                            accent = ext.amber,
+                            accent = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) }
                         ) {
                             val totalRules = (cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size).coerceAtLeast(1)
                             AnimatedBentoMetricBar(
                                 primaryFraction = cfg.bgRestrictPkgs.size.toFloat() / totalRules,
-                                primaryColor = ext.amber,
+                                primaryColor = ext.frost,
                                 secondaryFraction = cfg.startBlockPkgs.size.toFloat() / totalRules,
-                                secondaryColor = ext.rose.copy(alpha = 0.72f),
+                                secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
                                 height = 5.dp
                             )
                         }
@@ -567,30 +563,18 @@ fun HomeGridScreen(
                         BentoMetricCard(
                             title = "虚拟相册",
                             primaryText = if (cfg.virtualGalleryEnabled) "守护中" else "未开启",
+                            primaryTextColor = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                             subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · $activeTempCount 临时放行",
                             icon = Icons.Outlined.Shield,
-                            accent = ext.violet,
+                            accent = if (cfg.virtualGalleryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
                             onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) }
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.outline)
-                                )
-                                Text(
-                                    text = if (cfg.virtualGalleryEnabled) "MediaProvider 实时沙盒隔离" else "点击配置相册访问边界",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (cfg.virtualGalleryEnabled) ext.violet else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            AnimatedBentoMetricBar(
+                                primaryFraction = if (cfg.virtualGalleryEnabled) 1f else 0f,
+                                primaryColor = ext.emerald,
+                                height = 5.dp
+                            )
                         }
                     }
                 }
@@ -907,8 +891,7 @@ fun HomeGridScreen(
 }
 
 /**
- * Primary kinetic action tile: luminous frost-to-indigo gradient with gentle diagonal sheen
- * and micro rocket-lift motion while executing.
+ * Primary action tile: restrained solid tonal card (no garish multi-color gradient or glare).
  */
 @Composable
 private fun KineticBoostCard(
@@ -918,107 +901,74 @@ private fun KineticBoostCard(
     onClick: () -> Unit
 ) {
     val ext = LocalNoctisColors.current
-    val infinite = rememberInfiniteTransition(label = "boost_sheen")
-    val sheenShift by infinite.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.45f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "boost_sheen_pos"
-    )
     val rocketLift by animateFloatAsState(
         targetValue = if (busy) -4f else 0f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 360f),
         label = "rocket_lift"
     )
 
-    val bgBrush = if (ext.isDark) {
-        Brush.linearGradient(
-            colors = listOf(Color(0xFF0E6E9E), Color(0xFF22428C))
-        )
-    } else {
-        Brush.linearGradient(
-            colors = listOf(Color(0xFF0284C7), Color(0xFF3B82F6))
-        )
-    }
+    val containerColor = if (ext.isDark) Color(0xFF1A2538) else MaterialTheme.colorScheme.primary
+    val borderColor = if (ext.isDark) ext.frost.copy(alpha = 0.35f) else Color.Transparent
+    val titleColor = Color.White
+    val subColor = if (ext.isDark) MaterialTheme.colorScheme.onSurfaceVariant else Color.White.copy(alpha = 0.85f)
+    val icoBg = if (ext.isDark) ext.frost.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.18f)
+    val icoTint = if (ext.isDark) ext.frost else Color.White
 
     Surface(
         modifier = modifier
-            .height(72.dp)
+            .height(70.dp)
             .bounceClick(enabled = !busy, scaleDown = 0.96f, haptic = true, onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        color = Color.Transparent,
-        border = BorderStroke(0.8.dp, Color.White.copy(alpha = if (ext.isDark) 0.22f else 0.30f))
+        shape = RoundedCornerShape(18.dp),
+        color = containerColor,
+        border = BorderStroke(0.85.dp, borderColor)
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .background(bgBrush)
-                .drawBehind {
-                    val x = size.width * sheenShift
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                Color.White.copy(alpha = if (busy) 0.22f else 0.11f),
-                                Color.Transparent
-                            ),
-                            start = Offset(x - size.width * 0.28f, 0f),
-                            end = Offset(x + size.width * 0.12f, size.height)
-                        )
-                    )
-                }
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(icoBg),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
+                Icon(
+                    imageVector = Icons.Outlined.RocketLaunch,
+                    contentDescription = null,
+                    tint = icoTint,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.18f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.RocketLaunch,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                translationY = rocketLift
-                                translationX = -rocketLift * 0.5f
-                            }
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (busy) "正在加速..." else "一键加速",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = Color.White.copy(alpha = 0.82f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                        .size(19.dp)
+                        .graphicsLayer {
+                            translationY = rocketLift
+                            translationX = -rocketLift * 0.5f
+                        }
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (busy) "正在加速..." else "一键加速",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = titleColor,
+                    maxLines = 1
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = subColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
 }
 
 /**
- * Secondary kinetic action tile: frosted ice surface with gentle crystal rotation
- * when unfrozen targets are waiting to hibernate.
+ * Secondary action tile: clean solid obsidian surface with subtle frost spin when targets wait.
  */
 @Composable
 private fun KineticFreezeCard(
@@ -1043,91 +993,70 @@ private fun KineticFreezeCard(
         ).value
     } else 0f
     val tintColor by animateColorAsState(
-        targetValue = if (hasTargets) ext.frost else ext.emerald,
+        targetValue = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
         animationSpec = tween(320),
         label = "freeze_tint"
     )
 
     Surface(
         modifier = modifier
-            .height(72.dp)
+            .height(70.dp)
             .bounceClick(enabled = !busy, scaleDown = 0.96f, haptic = true, onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(
-            0.85.dp,
-            if (hasTargets) tintColor.copy(alpha = if (ext.isDark) 0.36f else 0.40f) else ext.cardBorder
-        )
+        border = BorderStroke(0.8.dp, ext.cardBorder)
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                tintColor.copy(alpha = if (ext.isDark) 0.16f else 0.12f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.22f, size.height * 0.5f),
-                            radius = size.width * 0.65f
-                        ),
-                        center = Offset(size.width * 0.22f, size.height * 0.5f),
-                        radius = size.width * 0.65f
-                    )
-                }
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
+                Icon(
+                    imageVector = Icons.Outlined.AcUnit,
+                    contentDescription = null,
+                    tint = tintColor,
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tintColor.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AcUnit,
-                        contentDescription = null,
-                        tint = tintColor,
-                        modifier = Modifier
-                            .size(20.dp)
-                            .graphicsLayer {
-                                rotationZ = if (hasTargets || busy) crystalAngle else 0f
-                            }
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    AnimatedContent(
-                        targetState = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + slideInVertically { it / 2 })
-                                .togetherWith(fadeOut(tween(140)) + slideOutVertically { -it / 2 })
-                        },
-                        label = "freeze_btn_label"
-                    ) { labelText ->
-                        Text(
-                            text = labelText,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1
-                        )
-                    }
+                        .size(19.dp)
+                        .graphicsLayer {
+                            rotationZ = if (hasTargets || busy) crystalAngle else 0f
+                        }
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                AnimatedContent(
+                    targetState = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + slideInVertically { it / 2 })
+                            .togetherWith(fadeOut(tween(140)) + slideOutVertically { -it / 2 })
+                    },
+                    label = "freeze_btn_label"
+                ) { labelText ->
                     Text(
-                        text = if (totalFreezeCount > 0) "名单共 $totalFreezeCount 个" else "暂未添加冻结",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = labelText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
                     )
                 }
+                Text(
+                    text = if (totalFreezeCount > 0) "名单共 $totalFreezeCount 个" else "暂未添加冻结",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1145,14 +1074,14 @@ private fun QuickAccessPillCard(
     val ext = LocalNoctisColors.current
     Surface(
         modifier = modifier.bounceClick(scaleDown = 0.965f, haptic = true, onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.75.dp, ext.cardBorder)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 12.dp),
+                .padding(horizontal = 13.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -1160,7 +1089,7 @@ private fun QuickAccessPillCard(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.14f)),
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(icon, null, tint = accent, modifier = Modifier.size(18.dp))
@@ -1191,8 +1120,7 @@ private fun QuickAccessPillCard(
 }
 
 /**
- * Dimensional Bento Strategy Card with subtle top-left corner ambient glow,
- * tabular hero metric, bottom live visualizer slot, and spring bounce click.
+ * Uniform equal-height Bento Strategy Card (no multi-color glow blobs; guaranteed aligned grid).
  */
 @Composable
 private fun BentoMetricCard(
@@ -1202,83 +1130,74 @@ private fun BentoMetricCard(
     icon: ImageVector,
     accent: Color,
     modifier: Modifier = Modifier,
+    primaryTextColor: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit,
     visualizer: @Composable () -> Unit
 ) {
     val ext = LocalNoctisColors.current
     Surface(
-        modifier = modifier.bounceClick(scaleDown = 0.965f, haptic = true, onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+            .height(124.dp)
+            .bounceClick(scaleDown = 0.965f, haptic = true, onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(0.75.dp, ext.cardBorder)
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accent.copy(alpha = if (ext.isDark) 0.13f else 0.09f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.16f, size.height * 0.18f),
-                            radius = size.width * 0.72f
-                        ),
-                        center = Offset(size.width * 0.16f, size.height * 0.18f),
-                        radius = size.width * 0.72f
-                    )
-                }
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(icon, null, tint = accent, modifier = Modifier.size(17.dp))
+                }
+                Text(
+                    text = primaryText,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = primaryTextColor,
+                    maxLines = 1
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .height(6.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(icon, null, tint = accent, modifier = Modifier.size(18.dp))
-                    }
-                    Text(
-                        text = primaryText,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
                 visualizer()
             }
         }

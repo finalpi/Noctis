@@ -32,6 +32,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.TrafficFontStyle
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -129,6 +130,15 @@ class TrafficOverlayController(
     @Volatile
     private var lastCutoutRightDp: Int = 0
 
+    @Volatile
+    private var livePosXDp: Int = -1
+
+    @Volatile
+    private var livePosYDp: Int = -1
+
+    @Volatile
+    private var isLightStatusBar: Boolean = false
+
     // Sampling state (strictly owned by samplerLock)
     private val samplerLock = Any()
     private var lastSampleElapsedMs: Long = 0L
@@ -179,6 +189,23 @@ class TrafficOverlayController(
         }
     }
 
+    fun onStatusBarAppearanceChanged(isLight: Boolean) {
+        if (isLightStatusBar == isLight) return
+        isLightStatusBar = isLight
+        if (destroyed || !overlayAttached) return
+        val cfg = configProvider()
+        if (!cfg.enabled || !cfg.autoStatusBarColor || cfg.style != TrafficOverlayStyle.STATUS_BAR) return
+        uiHandler.post {
+            if (!destroyed && overlayAttached) {
+                val container = rootView ?: return@post
+                val tv = textView ?: return@post
+                val wCtx = windowContext ?: return@post
+                applyStyleToViews(container, tv, cfg, wCtx.resources.displayMetrics.density)
+                renderSampleOnUi(cfg, lastRxBps, lastTxBps, lastTopAppName, false)
+            }
+        }
+    }
+
     fun buildTrafficStateForSystemUiJson(): String {
         val cfg = configProvider()
         val cfgObj = JSONObject()
@@ -188,9 +215,12 @@ class TrafficOverlayController(
             .put("statusBarSlot", cfg.statusBarSlot.name)
             .put("touchThrough", cfg.touchThrough)
             .put("showTopApp", cfg.showTopApp)
-            .put("hideWhenIdle", cfg.hideWhenIdle)
+            .put("hideWhenIdle", cfg.hideThresholdKBps > 0 || cfg.hideWhenIdle)
+            .put("hideThresholdKBps", cfg.hideThresholdKBps)
             .put("hideInLandscape", cfg.hideInLandscape)
             .put("snapToEdge", cfg.snapToEdge)
+            .put("autoStatusBarColor", cfg.autoStatusBarColor)
+            .put("fontStyle", cfg.fontStyle.name)
             .put("fontSizeSp", cfg.fontSizeSp)
             .put("opacityPercent", cfg.opacityPercent)
             .put("refreshIntervalMs", cfg.refreshIntervalMs)
@@ -358,6 +388,9 @@ class TrafficOverlayController(
             .put("sbH", lastStatusBarHeightDp)
             .put("cutL", lastCutoutLeftDp)
             .put("cutR", lastCutoutRightDp)
+            .put("posX", if (livePosXDp >= 0) livePosXDp else configProvider().posXDp)
+            .put("posY", if (livePosYDp >= 0) livePosYDp else configProvider().posYDp)
+            .put("lightSb", isLightStatusBar)
             .put("topApps", appsArr)
             .toString()
     }
@@ -404,12 +437,13 @@ class TrafficOverlayController(
             rxBps = lastRxBps
             txBps = lastTxBps
             val totalBps = rxBps + txBps
-            if (totalBps < 1024L) {
+            val thresholdBps = cfg.effectiveHideThresholdBytes
+            if (thresholdBps > 0L && totalBps < thresholdBps) {
                 if (idleSinceMs == 0L) idleSinceMs = now
             } else {
                 idleSinceMs = 0L
             }
-            shouldHideIdle = cfg.hideWhenIdle && idleSinceMs > 0L && (now - idleSinceMs >= 3000L)
+            shouldHideIdle = thresholdBps > 0L && idleSinceMs > 0L && (now - idleSinceMs >= 2500L)
         }
 
         val topAppName = if (cfg.showTopApp && (rxBps + txBps) >= 12 * 1024L) {
@@ -638,6 +672,8 @@ class TrafficOverlayController(
                     layoutParams = lp
                     attachedWindowType = winType
                     attachedTouchThrough = cfg.touchThrough
+                    livePosXDp = cfg.posXDp
+                    livePosYDp = cfg.posYDp
                     overlayAttached = true
                     overlayError = ""
                     attachedOk = true
@@ -689,6 +725,8 @@ class TrafficOverlayController(
         if (!isDragging) {
             lp.x = dpToPx(cfg.posXDp, density)
             lp.y = dpToPx(cfg.posYDp, density)
+            livePosXDp = cfg.posXDp
+            livePosYDp = cfg.posYDp
         }
         withClearedIdentity {
             runCatching { wm.updateViewLayout(container, lp) }
@@ -758,9 +796,14 @@ class TrafficOverlayController(
         cfg: TrafficOverlayConfig,
         density: Float
     ) {
-        val sp = cfg.fontSizeSp.coerceIn(8, 16).toFloat()
+        val sp = cfg.fontSizeSp.coerceIn(7, 18).toFloat()
         val opacity = cfg.opacityPercent.coerceIn(25, 100) / 100f
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        tv.typeface = when (cfg.fontStyle) {
+            TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
+            TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
 
         when (cfg.style) {
             TrafficOverlayStyle.CAPSULE -> {
@@ -784,7 +827,12 @@ class TrafficOverlayController(
                 val hPad = dpToPx(2, density)
                 val vPad = dpToPx(0, density)
                 container.setPadding(hPad, vPad, hPad, vPad)
-                tv.setShadowLayer(2.2f, 0f, 1f, 0xCC000000.toInt())
+                val useDarkInk = cfg.autoStatusBarColor && isLightStatusBar
+                if (useDarkInk) {
+                    tv.setShadowLayer(1.2f, 0f, 0.5f, 0x33FFFFFF)
+                } else {
+                    tv.setShadowLayer(2.0f, 0f, 1f, 0xAA000000.toInt())
+                }
                 tv.setLineSpacing(0f, 0.86f)
                 container.alpha = opacity
             }
@@ -855,6 +903,8 @@ class TrafficOverlayController(
                         }
                         val xDp = (lp.x / density).roundToInt().coerceIn(0, 600)
                         val yDp = (lp.y / density).roundToInt().coerceIn(0, 1200)
+                        livePosXDp = xDp
+                        livePosYDp = yDp
                         workerHandlerProvider()?.post { onPositionPersisted(xDp, yDp) }
                     }
                     true
@@ -909,14 +959,21 @@ class TrafficOverlayController(
         val upStr = TrafficStatsFormatter.formatSpeed(txBps, compact = compact)
         val trimmedApp = if (topAppName.length > 6) topAppName.take(5) + "…" else topAppName
 
+        val isStatusBar = cfg.style == TrafficOverlayStyle.STATUS_BAR
+        val useDarkInk = isStatusBar && cfg.autoStatusBarColor && isLightStatusBar
         val downColor = when {
-            rxBps >= 5L * 1024L * 1024L -> 0xFFFBBF24.toInt() // high speed amber highlight
-            cfg.style == TrafficOverlayStyle.STATUS_BAR -> Color.WHITE
-            else -> 0xFF38BDF8.toInt() // frost cyan
+            rxBps >= 5L * 1024L * 1024L -> if (useDarkInk) 0xFFD97706.toInt() else 0xFFFBBF24.toInt()
+            useDarkInk -> 0xE6111827.toInt()
+            isStatusBar -> Color.WHITE
+            else -> 0xFF38BDF8.toInt()
         }
-        val upColor = if (cfg.style == TrafficOverlayStyle.STATUS_BAR) 0xFFE2E8F0.toInt() else 0xFF34D399.toInt()
-        val textColor = Color.WHITE
-        val appColor = 0xFFCBD5E1.toInt()
+        val upColor = when {
+            useDarkInk -> 0xB8334155.toInt()
+            isStatusBar -> 0xFFE2E8F0.toInt()
+            else -> 0xFF34D399.toInt()
+        }
+        val textColor = if (useDarkInk) 0xE6111827.toInt() else Color.WHITE
+        val appColor = if (useDarkInk) 0xCC334155.toInt() else 0xFFCBD5E1.toInt()
 
         val sb = SpannableStringBuilder()
         fun appendColored(text: String, color: Int) {
@@ -925,7 +982,6 @@ class TrafficOverlayController(
             sb.setSpan(ForegroundColorSpan(color), start, sb.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
 
-        val isStatusBar = cfg.style == TrafficOverlayStyle.STATUS_BAR
         val arrowGap = if (isStatusBar) "" else " "
         when (cfg.layout) {
             TrafficOverlayLayout.DUAL_LINE -> {

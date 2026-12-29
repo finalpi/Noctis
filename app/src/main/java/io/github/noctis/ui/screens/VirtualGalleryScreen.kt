@@ -240,12 +240,6 @@ fun VirtualGalleryScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomInset + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    item(key = "vg_first_guide") {
-                        RouteHelpRegistry.guideFor(FeatureRoute.VIRTUAL_GALLERY)?.let { g ->
-                            NoctisFirstTimeGuide(guide = g)
-                        }
-                    }
-
                     item(key = "vg_quick_actions") {
                         NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

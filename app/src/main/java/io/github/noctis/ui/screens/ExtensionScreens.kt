@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WorkOutline
 import androidx.compose.material3.AlertDialog
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +89,7 @@ import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
@@ -444,14 +447,23 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
 /** 乖巧模式 (7 项实装内核子策略收进 BottomSheet + 防抖切后台延迟 + KEEP 服务保留规则) */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
+fun SmartStandbyScreen(
+    state: MainUiState,
+    vm: MainViewModel,
+    openToolsTrigger: Int = 0
+) {
     val context = LocalContext.current
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config
     var subTab by remember { mutableIntStateOf(0) }
+    var showToolsSheet by remember { mutableStateOf(false) }
     var showStrategySheet by remember { mutableStateOf(false) }
     var showAddRuleSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openToolsTrigger) {
+        if (openToolsTrigger > 0) showToolsSheet = true
+    }
 
     val enabledCount = listOf(
         cfg.standbyStopService,
@@ -465,28 +477,34 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
     val delayText = if (cfg.standbyDelaySeconds == 0) "立即" else "${cfg.standbyDelaySeconds}秒"
 
     Column(modifier = Modifier.fillMaxSize()) {
-        NoctisSegmentedControl(
-            items = listOf("乖巧应用 (${cfg.smartStandbyPkgs.size})", "保留规则 KEEP (${cfg.standbyRules.size})"),
-            selectedIndex = subTab,
-            onSelect = { subTab = it },
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
+        if (subTab == 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("保留规则 KEEP (${cfg.standbyRules.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { subTab = 0 }) { Text("返回应用列表") }
+            }
+        }
 
         if (subTab == 0) {
             AppTogglePolicyScreen(
                 state = state,
                 vm = vm,
                 kind = PkgSetRuleKind.SMART_STANDBY,
-                description = "不隐藏桌面图标，应用切后台或熄屏后按子策略解绑/停止服务、置为 Inactive 并拦截含同包自启的后台服务（兼容 KEEP 保留规则）。",
-                masterSwitchLabel = "启用乖巧模式",
+                description = "",
+                masterSwitchLabel = null,
                 masterChecked = cfg.smartStandbyEnabled,
-                onMasterToggle = { v -> vm.updateConfig { it.copy(smartStandbyEnabled = v) } },
-                strategyRowTitle = "乖巧策略子开关",
-                strategyRowSummary = "已开启 $enabledCount / 7 项 · 切后台延迟 $delayText",
-                onOpenStrategySheet = { showStrategySheet = true },
-                primaryActionLabel = "立即对勾选应用执行乖巧休眠",
+                onMasterToggle = null,
+                strategyRowTitle = null,
+                strategyRowSummary = null,
+                onOpenStrategySheet = null,
+                primaryActionLabel = null,
                 primaryActionEnabled = !state.busy,
-                onPrimaryAction = { vm.applySmartStandbyNow() }
+                onPrimaryAction = null
             )
         } else {
             LazyColumn(
@@ -577,6 +595,56 @@ fun SmartStandbyScreen(state: MainUiState, vm: MainViewModel) {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showToolsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showToolsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("乖巧休眠工具与策略", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    NoctisSwitchRow(
+                        title = "启用乖巧模式",
+                        checked = cfg.smartStandbyEnabled,
+                        onCheckedChange = { v -> vm.updateConfig { it.copy(smartStandbyEnabled = v) } }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisActionRow(
+                        title = "乖巧策略子开关",
+                        subtitle = "已开启 $enabledCount / 7 项 · 切后台延迟 $delayText",
+                        icon = Icons.Outlined.Tune,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            showToolsSheet = false
+                            showStrategySheet = true
+                        }
+                    )
+                    NoctisDivider(insetStart = 16.dp)
+                    NoctisActionRow(
+                        title = "服务保留规则 (KEEP)",
+                        subtitle = "豁免指定服务不被停服或解绑",
+                        trailingText = "${cfg.standbyRules.size} 条",
+                        icon = Icons.Outlined.AutoAwesome,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            showToolsSheet = false
+                            subTab = if (subTab == 0) 1 else 0
+                        }
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
             }
         }
     }
@@ -1059,12 +1127,6 @@ fun DualAppsScreen(state: MainUiState, vm: MainViewModel) {
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "dual_risk_banner") {
-            RouteHelpRegistry.guideFor(FeatureRoute.DUAL_APPS)?.let { g ->
-                NoctisFirstTimeGuide(guide = g)
-            }
-        }
-
         item(key = "dual_header") {
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

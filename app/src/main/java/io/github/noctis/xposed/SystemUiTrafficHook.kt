@@ -29,6 +29,7 @@ import android.widget.TextView
 import io.github.libxposed.api.XposedInterface
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.TrafficFontStyle
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -137,12 +138,13 @@ class SystemUiTrafficHook(
             lastSampleElapsedMs = now
 
             val totalBps = rxBps + txBps
-            if (totalBps < 1024L) {
+            val thresholdBps = cfg.effectiveHideThresholdBytes
+            if (thresholdBps > 0L && totalBps < thresholdBps) {
                 if (idleSinceMs == 0L) idleSinceMs = now
             } else {
                 idleSinceMs = 0L
             }
-            val hideIdle = cfg.hideWhenIdle && idleSinceMs > 0L && (now - idleSinceMs >= 3000L)
+            val hideIdle = thresholdBps > 0L && idleSinceMs > 0L && (now - idleSinceMs >= 2500L)
 
             val finalRx = rxBps
             val finalTx = txBps
@@ -313,7 +315,7 @@ class SystemUiTrafficHook(
                     val clock = chain.thisObject as? TextView
                     val tracked = clockViewRef?.get()
                     if (clock != null && (tracked == null || clock === tracked)) {
-                        val color = clock.currentTextColor
+                        val color = if (config.autoStatusBarColor) clock.currentTextColor else Color.WHITE
                         speedViewRef?.get()?.let { tv ->
                             applyTextTint(tv, color)
                         }
@@ -418,10 +420,19 @@ class SystemUiTrafficHook(
             }
         }
 
-        val sp = cfg.fontSizeSp.coerceIn(8, 13).toFloat()
+        val sp = cfg.fontSizeSp.coerceIn(7, 16).toFloat()
         speedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        speedView.typeface = when (cfg.fontStyle) {
+            TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
+            TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
         speedView.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
-        clockView?.currentTextColor?.let { applyTextTint(speedView, it) }
+        if (cfg.autoStatusBarColor) {
+            clockView?.currentTextColor?.let { applyTextTint(speedView, it) }
+        } else {
+            applyTextTint(speedView, Color.WHITE)
+        }
 
         if (!cfg.enabled || cfg.style != TrafficOverlayStyle.STATUS_BAR) {
             speedView.visibility = View.GONE
@@ -552,11 +563,20 @@ class SystemUiTrafficHook(
             return
         }
 
-        val sp = cfg.fontSizeSp.coerceIn(8, 13).toFloat()
+        val sp = cfg.fontSizeSp.coerceIn(7, 16).toFloat()
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        tv.typeface = when (cfg.fontStyle) {
+            TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+            TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
+            TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        }
         tv.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
 
-        val baseColor = clockViewRef?.get()?.currentTextColor ?: Color.WHITE
+        val baseColor = if (cfg.autoStatusBarColor) {
+            clockViewRef?.get()?.currentTextColor ?: Color.WHITE
+        } else {
+            Color.WHITE
+        }
         val mutedColor = Color.argb(
             ((Color.alpha(baseColor) * 0.78f).roundToInt()).coerceIn(90, 255),
             Color.red(baseColor),

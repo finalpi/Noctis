@@ -89,6 +89,7 @@ import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
 import io.github.noctis.proxy.ProxyApkBuilder
 import io.github.noctis.proxy.ProxyAppManager
+import io.github.noctis.proxy.ProxyBadgePosition
 import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
@@ -626,7 +627,7 @@ class FreezeDrawerActivity : ComponentActivity() {
                                         context = applicationContext,
                                         target = app.userPkg,
                                         displayLabel = defaultLabel,
-                                        addSnowflakeBadge = false,
+                                        badgePosition = ProxyBadgePosition.BOTTOM_RIGHT,
                                         rootFallback = !SystemRpcClient.isAvailable && RootShell.isRootAvailable()
                                     )
                                 }

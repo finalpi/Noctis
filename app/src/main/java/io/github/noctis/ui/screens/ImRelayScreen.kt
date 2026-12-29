@@ -260,12 +260,6 @@ fun ImRelayScreen(
                     }
                 }
 
-                item(key = "im_first_guide") {
-                    RouteHelpRegistry.guideFor(FeatureRoute.IM_RELAY)?.let { g ->
-                        NoctisFirstTimeGuide(guide = g)
-                    }
-                }
-
                 val hookStatus = state.runtimeStatus?.hooks?.get("AMS.pushDelegate").orEmpty()
                 val hookOk = hookStatus.startsWith("OK")
                 val delegatedCount = state.runtimeStatus?.events?.count { it.type == "IM_RELAY" } ?: 0

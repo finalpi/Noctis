@@ -2,6 +2,7 @@ package io.github.noctis
 
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.TrafficFontStyle
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -80,11 +81,14 @@ class TrafficMonitorTest {
                 touchThrough = true,
                 showTopApp = false,
                 hideWhenIdle = true,
+                hideThresholdKBps = 25,
                 hideInLandscape = false,
                 snapToEdge = false,
-                fontSizeSp = 10,
+                autoStatusBarColor = false,
+                fontStyle = TrafficFontStyle.MONOSPACE,
+                fontSizeSp = 11,
                 opacityPercent = 75,
-                refreshIntervalMs = 1500,
+                refreshIntervalMs = 1000,
                 posXDp = 120,
                 posYDp = 12
             )
@@ -92,10 +96,21 @@ class TrafficMonitorTest {
         val encoded = ConfigCodec.encodeConfig(custom)
         val decoded = ConfigCodec.decodeConfig(encoded)
         assertEquals(custom.trafficOverlay, decoded.trafficOverlay)
+        assertEquals(25L * 1024L, decoded.trafficOverlay.effectiveHideThresholdBytes)
+
+        // Legacy JSON with hideWhenIdle=true and no hideThresholdKBps migrates to 1 KB/s
+        val legacyIdleDecoded = ConfigCodec.decodeConfig(
+            """{"schemaVersion":3,"trafficOverlay":{"enabled":true,"hideWhenIdle":true}}"""
+        )
+        assertEquals(1, legacyIdleDecoded.trafficOverlay.hideThresholdKBps)
+        assertEquals(1024L, legacyIdleDecoded.trafficOverlay.effectiveHideThresholdBytes)
+        assertTrue(legacyIdleDecoded.trafficOverlay.autoStatusBarColor)
+        assertEquals(TrafficFontStyle.CONDENSED_BOLD, legacyIdleDecoded.trafficOverlay.fontStyle)
 
         // Legacy JSON without trafficOverlay field falls back cleanly to defaults
         val legacyDecoded = ConfigCodec.decodeConfig("""{"schemaVersion":3}""")
         assertEquals(TrafficOverlayConfig(), legacyDecoded.trafficOverlay)
+        assertEquals(0L, legacyDecoded.trafficOverlay.effectiveHideThresholdBytes)
     }
 
     @Test

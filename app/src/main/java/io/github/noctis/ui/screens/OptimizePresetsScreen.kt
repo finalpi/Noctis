@@ -196,12 +196,6 @@ fun OptimizePresetsScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item(key = "presets_first_guide") {
-                    RouteHelpRegistry.guideFor(FeatureRoute.OPTIMIZE_PRESETS)?.let { g ->
-                        NoctisFirstTimeGuide(guide = g)
-                    }
-                }
-
                 // --- Section 1: User Custom Templates ---
                 item(key = "custom_header") {
                     Row(

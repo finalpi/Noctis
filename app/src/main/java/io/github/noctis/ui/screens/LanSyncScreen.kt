@@ -99,12 +99,6 @@ fun LanSyncScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            RouteHelpRegistry.guideFor(FeatureRoute.LAN_SYNC)?.let { guide ->
-                NoctisFirstTimeGuide(guide = guide)
-            }
-        }
-
         // 1. Server Status & Start/Stop Card
         item {
             NoctisCard(modifier = Modifier.fillMaxWidth()) {
