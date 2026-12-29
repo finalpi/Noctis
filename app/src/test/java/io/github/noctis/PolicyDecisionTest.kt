@@ -293,7 +293,38 @@ class PolicyDecisionTest {
                 explicitPkg = "com.tencent.mm"
             )
         )
-        // Deep links (payment/login schemes), share sheets, and explicit non-launcher probes MUST see frozen apps
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = "android.intent.action.MAIN",
+                categories = setOf("android.intent.category.INFO"),
+                scheme = null,
+                explicitPkg = "com.tencent.mm"
+            )
+        )
+        // LauncherAppsService.getHiddenAppActivityInfo synthetic placeholder MUST NEVER be exposed
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = null,
+                categories = null,
+                scheme = null,
+                explicitPkg = "com.tencent.mm",
+                componentClass = "android.app.AppDetailsActivity"
+            )
+        )
+        // Bare package-only probe without action/component/scheme MUST NOT leak disabled activities
+        assertFalse(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = null,
+                categories = null,
+                scheme = null,
+                explicitPkg = "com.tencent.mm",
+                componentClass = null
+            )
+        )
+        // Deep links (payment/login schemes), share sheets, and explicit business probes MUST see frozen apps
         assertTrue(
             PolicyEngine.shouldExposeDisabledForIntentQuery(
                 config = cfg,
@@ -319,6 +350,16 @@ class PolicyDecisionTest {
                 categories = null,
                 scheme = null,
                 explicitPkg = "com.tencent.mm"
+            )
+        )
+        assertTrue(
+            PolicyEngine.shouldExposeDisabledForIntentQuery(
+                config = cfg,
+                action = null,
+                categories = null,
+                scheme = null,
+                explicitPkg = "com.tencent.mm",
+                componentClass = "com.tencent.mm.plugin.base.stub.WXPayEntryActivity"
             )
         )
         // Disabled master switch returns false for everything

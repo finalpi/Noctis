@@ -133,15 +133,12 @@ jobs:
           开源轻量级 Android 12–17 后台管控、进程监控、智能冻结、独立代理应用、隐私防护与情景自动化框架（包名 \`io.github.noctis\`，支持 LSPosed API 101/102）。
 
           ### 本版亮点
-          - **状态栏原生自动排版网速（\`SystemUI\` 可选作用域，真·自动挤让 0 重叠）**：
-            - 新增 \`SystemUiTrafficHook\`：在 LSPosed 额外勾选「系统界面 (\`com.android.systemui\`)」后，将轻量窄体等宽网速 \`TextView\` 直接嵌入系统状态栏原生 \`LinearLayout\`，支持 **图标左侧 / 时钟右侧 / 时钟左侧** 三处插槽自由切换；Wi-Fi / 蓝牙 / VPN / 闹钟 / 通知图标增减时跟随系统原生布局实时挤让，彻底杜绝重叠；
-            - Hook \`Clock.onDarkChanged\` 同帧同步系统明暗图标颜色，在深色/浅色应用间切换自动变色；
-            - 支持双模式自动互斥：原生状态栏模式在线时，\`system_server\` 浮窗自动退让防止重影；切换「胶囊悬浮」或未勾选 \`SystemUI\` 时无缝回退至系统浮窗。
-          - **系统浮窗避孔智能对齐与 Bug 修复**：
-            - 自动读取系统原生 \`DisplayCutout.boundingRectTop\` 与真实状态栏高度，一键预设自动避开前置挖孔并垂直居中对齐；
-            - 修复 \`v0.1.22\` 浮窗挂载成功后因内联返回穿透误报「无法挂载系统悬浮窗」及网速卡在 \`0B\` 不刷新的问题；
-            - 切换窄体粗体 \`sans-serif-condensed\` + 等宽数字 \`tnum\` 排版，优化自更新热重载后服务连接状态自愈与延时。
-          - 包含 \`v0.1.22\` 的实时逐应用流量榜与一键强停/冻结。
+          - **修复禁用冻结应用仍在桌面抽屉残留占位图标的问题**：
+            - 根因修复：\`ComputerEngine.smartWake\` 智能唤醒查询 Hook 此前对无 \`action\` 的显式组件探测放行了 \`MATCH_DISABLED_COMPONENTS\`，导致系统 \`LauncherAppsService.getHiddenAppActivityInfo\` 查询 \`android.app.AppDetailsActivity\` 时误返回禁用应用的合成占位入口，使知乎、微信、支付宝等已冻结应用仍出现在应用抽屉中；
+            - 现在在策略判定（\`PolicyEngine.shouldExposeDisabledForIntentQuery\`）与结果合并层双重拦截 \`android.app.AppDetailsActivity\`、\`CATEGORY_INFO\` 桌面探测及无 \`action\`/\`component\`/\`scheme\` 的纯包名空查询；
+            - 完整保留深链（如 \`weixin://\`、\`alipays://\`）、系统分享菜单与第三方 SDK 显式业务组件的智能唤醒能力；
+            - 若旧版本已在桌面抽屉缓存了占位图标，更新并热重载/重启后对对应应用解冻再冻结一次（或重启桌面/重启系统）即可自动清除。
+          - 包含 \`v0.1.23\` 的状态栏原生自动排版网速（\`SystemUI\` 可选作用域）与避孔浮窗对齐优化。
 
           ### 构建与签名校验
           - **安装包**：\`${APK_NAME}\`（\`${APK_SIZE}\` bytes）

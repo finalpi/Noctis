@@ -471,25 +471,44 @@ object PolicyEngine {
 
     /**
      * Pure decision helper for ComputerEngine.queryIntentActivitiesInternal Smart Wake:
-     * Exposes disabled enableOnLaunch targets ONLY for business intents (deep links, share, pay, explicit pkg),
-     * NEVER for desktop Launcher icon enumeration (ACTION_MAIN + CATEGORY_LAUNCHER) so frozen icons stay hidden.
+     * Exposes disabled enableOnLaunch targets ONLY for business intents (deep links, share, pay, explicit business target),
+     * NEVER for desktop Launcher icon enumeration (ACTION_MAIN + CATEGORY_LAUNCHER / CATEGORY_INFO),
+     * Android's synthetic hidden-app placeholder (android.app.AppDetailsActivity),
+     * or bare package-only probes without action/component/scheme.
      */
     fun shouldExposeDisabledForIntentQuery(
         config: NoctisConfig,
         action: String?,
         categories: Set<String>?,
         scheme: String?,
-        explicitPkg: String?
+        explicitPkg: String?,
+        componentClass: String? = null
     ): Boolean {
         if (!config.enableOnLaunchEnabled) return false
         if (config.smartFreezePkgs.isEmpty() && config.enableOnLaunchPkgs.isEmpty()) return false
+        // NEVER expose Android's synthetic hidden-app placeholder (LauncherAppsService.getHiddenAppActivityInfo)
+        if (componentClass == "android.app.AppDetailsActivity") return false
         // Strictly NEVER expose frozen apps to Launcher home/drawer queries!
         val isLauncherQuery = action == "android.intent.action.MAIN" &&
-            (categories == null || "android.intent.category.LAUNCHER" in categories || "android.intent.category.LEANBACK_LAUNCHER" in categories)
+            (
+                categories == null ||
+                    "android.intent.category.LAUNCHER" in categories ||
+                    "android.intent.category.LEANBACK_LAUNCHER" in categories ||
+                    "android.intent.category.INFO" in categories
+                )
         if (isLauncherQuery && explicitPkg.isNullOrBlank()) return false
         if (!explicitPkg.isNullOrBlank()) {
-            // Explicit query for a specific package (e.g. WeChat/Alipay SDK probe, shortcut check)
-            return !isLauncherQuery || (categories != null && "android.intent.category.LAUNCHER" !in categories)
+            // Reject bare package-only probes (action == null, component == null, scheme == null)
+            if (action.isNullOrBlank() && componentClass.isNullOrBlank() && scheme.isNullOrBlank()) {
+                return false
+            }
+            // Explicit query for a specific package (e.g. WeChat/Alipay SDK probe, explicit business component)
+            return !isLauncherQuery || (
+                categories != null &&
+                    "android.intent.category.LAUNCHER" !in categories &&
+                    "android.intent.category.LEANBACK_LAUNCHER" !in categories &&
+                    "android.intent.category.INFO" !in categories
+                )
         }
         // Implicit business intents: share sheets, deep links (weixin://, alipays://, https://), pay/open intents
         if (!scheme.isNullOrBlank()) return true

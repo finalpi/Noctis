@@ -955,12 +955,14 @@ class SystemServerEngine(
                     if ((rawFlags and matchDisabledFlag) != 0L) return@registerHook chain.proceed()
 
                     val explicitPkg = intent.component?.packageName ?: intent.`package`
+                    val componentClass = intent.component?.className
                     if (!PolicyEngine.shouldExposeDisabledForIntentQuery(
                             config = cfg,
                             action = intent.action,
                             categories = intent.categories,
                             scheme = intent.scheme,
-                            explicitPkg = explicitPkg
+                            explicitPkg = explicitPkg,
+                            componentClass = componentClass
                         )
                     ) {
                         return@registerHook chain.proceed()
@@ -1010,6 +1012,7 @@ class SystemServerEngine(
                     for (item in extraList) {
                         val ri = item as? android.content.pm.ResolveInfo ?: continue
                         val ai = ri.activityInfo ?: continue
+                        if (ai.name == "android.app.AppDetailsActivity") continue
                         if (ai.packageName !in wakeCandidates) continue
                         val compKey = "${ai.packageName}/${ai.name}"
                         if (compKey in seenComps) continue
