@@ -66,16 +66,6 @@ object RouteHelpRegistry {
     }
 
     fun guideFor(route: FeatureRoute): RouteGuide? = when (route) {
-        FeatureRoute.HOME -> RouteGuide(
-            key = "home",
-            title = "Noctis 概览说明",
-            brief = "系统级后台与冻结管控，一键加速只强停「后台治理」名单中的活跃进程。",
-            bullets = listOf(
-                "点击顶部内核状态条可进入「内核日志与诊断」查看全部 Hook 状态。",
-                "「一键加速」只强停「后台综合治理 → 息屏强停」名单内正在运行的应用，并自动保护输入法、无障碍、前台、播音与常驻白名单。",
-                "「冻结」按钮会按你设置的模式（默认挂起暗色图标）冻结名单中已唤醒的应用。"
-            )
-        )
         FeatureRoute.PROCESS_MANAGE -> RouteGuide(
             key = "process",
             title = "进程管理说明",

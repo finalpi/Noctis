@@ -79,6 +79,8 @@ import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
@@ -815,15 +817,18 @@ fun OpsReminderScreen(state: MainUiState, vm: MainViewModel) {
                     NoctisDivider(insetStart = 16.dp)
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("监测项目", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SensitiveOps.ALL_REMINDER_OPS.forEach { (code, label) ->
-                                FilterChip(
+                        NoctisUniformChipGrid(
+                            items = SensitiveOps.ALL_REMINDER_OPS.map { (code, label) ->
+                                UniformChipItem(
+                                    label = label,
                                     selected = code in cfg.opsReminderCodes,
-                                    onClick = { vm.toggleReminderOpCode(code) },
-                                    label = { Text(label) }
+                                    onClick = { vm.toggleReminderOpCode(code) }
                                 )
-                            }
-                        }
+                            },
+                            columns = 3,
+                            itemHeight = 34.dp,
+                            spacing = 6.dp
+                        )
                     }
                 }
             }

@@ -20,6 +20,7 @@ import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.model.MemoryGentleTrimResult
 import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
@@ -140,6 +141,7 @@ data class MainUiState(
     val selectedRunningAppKey: UserPkg? = null,
     val exactDetailMem: Map<Int, ExactProcessMem> = emptyMap(),
     val boostResult: BoostResult? = null,
+    val lastBoostResult: BoostResult? = null,
     val recentUsage: List<RecentUsageItem> = emptyList(),
     val loadingRecentUsage: Boolean = false,
     val selectedApp: ManagedAppInfo? = null,
@@ -1013,17 +1015,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshProcessSnapshot(showLoading = false)
             _uiState.update { cur ->
                 if (res != null) {
+                    val summary = buildString {
+                        append("加速完成：释放 +${res.freedMb} MB")
+                        if (res.stoppedCount > 0) append("，强停 ${res.stoppedCount} 个应用")
+                        if (res.frozenCount > 0) append("，冻结 ${res.frozenCount} 个")
+                    }
                     cur.copy(
                         busy = false,
-                        boostResult = res,
+                        boostResult = null,
+                        lastBoostResult = res,
                         memAvailMb = res.availAfterMb,
-                        memTotalMb = res.totalMb
+                        memTotalMb = res.totalMb,
+                        message = summary
                     )
                 } else {
                     cur.copy(busy = false, message = "一键加速调用失败")
                 }
             }
         }
+    }
+
+    fun updateHomeWidgets(widgets: List<HomeWidgetId>) {
+        val sanitized = HomeWidgetId.sanitize(widgets)
+        updateConfig { it.copy(homeWidgets = sanitized) }
     }
 
     // --- Recent Usage ---

@@ -91,6 +91,9 @@ import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
@@ -292,14 +295,10 @@ fun OptimizePresetsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    custom.actions.forEach { act ->
-                                        NoctisPillBadge(act.shortLabel, MaterialTheme.colorScheme.primary)
-                                    }
-                                }
+                                NoctisUniformTagGrid(
+                                    tags = custom.actions.map { it.shortLabel to MaterialTheme.colorScheme.primary },
+                                    columns = 3
+                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -395,11 +394,10 @@ fun OptimizePresetsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                preset.tags.forEach { tag ->
-                                    NoctisPillBadge(tag, MaterialTheme.colorScheme.primary)
-                                }
-                            }
+                            NoctisUniformTagGrid(
+                                tags = preset.tags.map { it to MaterialTheme.colorScheme.primary },
+                                columns = 3
+                            )
                         }
                     }
                 }
@@ -767,21 +765,21 @@ private fun TemplateApplySheet(
                 } else {
                     (initialActions + selectedActions).distinct().ifEmpty { TemplateRuleAction.entries }
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    visibleActions.forEach { act ->
+                NoctisUniformChipGrid(
+                    items = visibleActions.map { act ->
                         val checked = act in selectedActions
-                        FilterChip(
+                        UniformChipItem(
+                            label = act.shortLabel,
                             selected = checked,
                             onClick = {
                                 selectedActions = if (checked) selectedActions - act else selectedActions + act
-                            },
-                            label = { Text(act.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                            }
                         )
-                    }
-                }
+                    },
+                    columns = 3,
+                    itemHeight = 34.dp,
+                    spacing = 6.dp
+                )
             }
 
             // Selected apps card with picker button
@@ -988,21 +986,21 @@ private fun CustomTemplateEditorSheet(
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    TemplateRuleAction.entries.forEach { act ->
+                NoctisUniformChipGrid(
+                    items = TemplateRuleAction.entries.map { act ->
                         val checked = act in selectedActions
-                        FilterChip(
+                        UniformChipItem(
+                            label = act.shortLabel,
                             selected = checked,
                             onClick = {
                                 selectedActions = if (checked) selectedActions - act else selectedActions + act
-                            },
-                            label = { Text(act.shortLabel, style = MaterialTheme.typography.labelSmall) }
+                            }
                         )
-                    }
-                }
+                    },
+                    columns = 3,
+                    itemHeight = 34.dp,
+                    spacing = 6.dp
+                )
                 if (selectedActions.isNotEmpty()) {
                     val descSummary = selectedActions.joinToString("；") { "${it.label}：${it.desc}" }
                     Text(

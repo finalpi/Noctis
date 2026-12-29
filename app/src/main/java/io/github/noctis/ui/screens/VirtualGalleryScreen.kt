@@ -101,6 +101,8 @@ import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 
 /**
  * Global Virtual Gallery Screen (MediaProvider Hook):
@@ -557,28 +559,22 @@ fun VirtualGalleryScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    VirtualGalleryPolicy.COMMON_FOLDER_PRESETS.forEach { (folderPath, label) ->
-                                        val selected = folderPath in cfg.virtualGalleryAllowedFolders
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { vm.toggleVirtualGalleryFolder(folderPath) },
-                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
-                                        )
-                                    }
-                                    val presetPaths = VirtualGalleryPolicy.COMMON_FOLDER_PRESETS.map { it.first }.toSet()
-                                    cfg.virtualGalleryAllowedFolders.filterNot { it in presetPaths }.sorted().forEach { customPath ->
-                                        FilterChip(
-                                            selected = true,
-                                            onClick = { vm.toggleVirtualGalleryFolder(customPath) },
-                                            label = { Text(customPath, style = MaterialTheme.typography.labelSmall) },
-                                            trailingIcon = { Icon(Icons.Outlined.Close, null, Modifier.size(14.dp)) }
-                                        )
-                                    }
+                                val presetPaths = VirtualGalleryPolicy.COMMON_FOLDER_PRESETS.map { it.first }.toSet()
+                                val folderItems = VirtualGalleryPolicy.COMMON_FOLDER_PRESETS.map { (folderPath, label) ->
+                                    UniformChipItem(
+                                        label = label,
+                                        selected = folderPath in cfg.virtualGalleryAllowedFolders,
+                                        onClick = { vm.toggleVirtualGalleryFolder(folderPath) }
+                                    )
+                                } + cfg.virtualGalleryAllowedFolders.filterNot { it in presetPaths }.sorted().map { customPath ->
+                                    UniformChipItem(
+                                        label = customPath.substringAfterLast('/'),
+                                        selected = true,
+                                        trailingClose = true,
+                                        onClick = { vm.toggleVirtualGalleryFolder(customPath) }
+                                    )
                                 }
+                                NoctisUniformChipGrid(items = folderItems, columns = 2, itemHeight = 36.dp, spacing = 8.dp)
                             }
                         }
                     }

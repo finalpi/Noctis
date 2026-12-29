@@ -95,6 +95,8 @@ import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import kotlinx.coroutines.delay
 
 private enum class FreezeFilterTab {
@@ -115,7 +117,8 @@ private enum class FreezeFilterTab {
 fun FreezeScreen(
     state: MainUiState,
     vm: MainViewModel,
-    openToolsTrigger: Int = 0
+    showToolsSheet: Boolean = false,
+    onDismissToolsSheet: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalNoctisColors.current
@@ -126,7 +129,6 @@ fun FreezeScreen(
     var showFilterMenu by remember { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
 
-    var showToolsSheet by remember { mutableStateOf(false) }
     var showStrategySheet by remember { mutableStateOf(false) }
     var pendingModeSwitch by remember { mutableStateOf<FreezeMethod?>(null) }
     var showProxyManagerSheet by remember { mutableStateOf(false) }
@@ -135,10 +137,6 @@ fun FreezeScreen(
     var actionSheetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var proxyTargetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var proxyBadgePos by remember { mutableStateOf(ProxyBadgePosition.BOTTOM_RIGHT) }
-
-    LaunchedEffect(openToolsTrigger) {
-        if (openToolsTrigger > 0) showToolsSheet = true
-    }
 
     LaunchedEffect(state.loading, state.busy) {
         if (!state.loading && !state.busy && isPullRefreshing) {
@@ -271,24 +269,23 @@ fun FreezeScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        val filterItems = listOf(
+                                    NoctisUniformChipGrid(
+                                        items = listOf(
                                             FreezeFilterTab.ALL to "全部",
                                             FreezeFilterTab.SELECTED to "名单 ${freezeSet.size}",
                                             FreezeFilterTab.WITH_PROXY to "代理 ${state.installedProxyApps.size}",
                                             FreezeFilterTab.DUAL_USER to "双开"
-                                        )
-                                        filterItems.forEach { (tab, label) ->
-                                            FilterChip(
+                                        ).map { (tab, label) ->
+                                            UniformChipItem(
+                                                label = label,
                                                 selected = filterTab == tab,
-                                                onClick = { filterTab = tab },
-                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                                onClick = { filterTab = tab }
                                             )
-                                        }
-                                    }
+                                        },
+                                        columns = 2,
+                                        itemHeight = 34.dp,
+                                        spacing = 6.dp
+                                    )
                                     NoctisDivider()
                                     Row(
                                         modifier = Modifier
@@ -430,12 +427,12 @@ fun FreezeScreen(
         }
     }
 
-    // Top-Bar Tools & Strategy Hub Sheet (keeps Drawer, Proxy, Groups/Deps & Strategy cleanly tucked away)
+    // Top-Bar Tools & Strategy Hub Sheet (controlled by MainActivity so switching tabs never re-opens it)
     if (showToolsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val depGrpCount = cfg.freezeDependencies.size + cfg.freezeGroups.size
         ModalBottomSheet(
-            onDismissRequest = { showToolsSheet = false },
+            onDismissRequest = onDismissToolsSheet,
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -454,7 +451,7 @@ fun FreezeScreen(
                         icon = Icons.Outlined.Apps,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             context.startActivity(Intent(context, FreezeDrawerActivity::class.java))
                         }
                     )
@@ -466,7 +463,7 @@ fun FreezeScreen(
                         icon = Icons.AutoMirrored.Outlined.AddToHomeScreen,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             showProxyManagerSheet = true
                         }
                     )
@@ -478,7 +475,7 @@ fun FreezeScreen(
                         icon = Icons.Outlined.Link,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             depInitApp = null
                             showGroupsDepsSheet = true
                         }
@@ -490,7 +487,7 @@ fun FreezeScreen(
                         icon = Icons.Outlined.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             showStrategySheet = true
                         }
                     )

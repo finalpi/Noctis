@@ -74,6 +74,7 @@ import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
@@ -429,14 +430,12 @@ fun AppDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     if (appProfile.tags.isNotEmpty()) {
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            appProfile.tags.forEach { tag ->
-                                                NoctisPillBadge(tag, if (tag.contains("摩擦")) ext.amber else ext.frost)
-                                            }
-                                        }
+                                        NoctisUniformTagGrid(
+                                            tags = appProfile.tags.map { tag ->
+                                                tag to (if (tag.contains("摩擦")) ext.amber else ext.frost)
+                                            },
+                                            columns = 3
+                                        )
                                     }
                                 } else {
                                     Text(

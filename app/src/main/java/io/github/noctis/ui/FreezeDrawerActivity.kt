@@ -101,6 +101,7 @@ import io.github.noctis.ui.screens.MiniTag
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
+import io.github.noctis.ui.theme.NoctisSpringOverscrollBox
 import io.github.noctis.ui.theme.NoctisTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -402,11 +403,12 @@ class FreezeDrawerActivity : ComponentActivity() {
                 }
             }
         ) { padding ->
-            Column(
+            NoctisSpringOverscrollBox(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
             ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                 if (searchVisible) {
                     NoctisSearchBar(
                         query = query,
@@ -505,6 +507,7 @@ class FreezeDrawerActivity : ComponentActivity() {
                         }
                     }
                 }
+            }
             }
         }
 

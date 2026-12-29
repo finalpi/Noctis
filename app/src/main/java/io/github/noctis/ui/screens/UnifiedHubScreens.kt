@@ -27,12 +27,23 @@ fun FreezeAndStandbyHubScreen(
     state: MainUiState,
     vm: MainViewModel,
     activeTab: Int = 0,
-    openToolsTrigger: Int = 0
+    showToolsSheet: Boolean = false,
+    onDismissToolsSheet: () -> Unit = {}
 ) {
     Box(Modifier.fillMaxSize()) {
         when (activeTab) {
-            0 -> FreezeScreen(state, vm, openToolsTrigger = openToolsTrigger)
-            else -> SmartStandbyScreen(state, vm, openToolsTrigger = openToolsTrigger)
+            0 -> FreezeScreen(
+                state = state,
+                vm = vm,
+                showToolsSheet = showToolsSheet,
+                onDismissToolsSheet = onDismissToolsSheet
+            )
+            else -> SmartStandbyScreen(
+                state = state,
+                vm = vm,
+                showToolsSheet = showToolsSheet,
+                onDismissToolsSheet = onDismissToolsSheet
+            )
         }
     }
 }

@@ -42,6 +42,7 @@ import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -128,21 +129,24 @@ fun LogsScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         NoctisDivider()
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            NoctisPillBadge("解冻 ${status.unfreezeCount}", ext.frost)
-                            NoctisPillBadge("冻结 ${status.freezeCount}", ext.frost)
-                            NoctisPillBadge("强停 ${status.forceStopCount}", ext.rose)
-                            NoctisPillBadge("自启拦截 ${status.startBlockedCount}", ext.amber)
-                            NoctisPillBadge("唤醒锁 ${status.wakelockBlockedCount}", ext.amber)
-                            NoctisPillBadge("跳应用 ${status.launchOtherBlockedCount}", ext.violet)
-                            NoctisPillBadge("应用锁 ${status.appLockInterceptCount}", ext.emerald)
-                            NoctisPillBadge("移花接木 ${status.trampolineCount}", ext.violet)
-                            NoctisPillBadge("防删改 ${status.preventProtectCount}", ext.emerald)
-                            NoctisPillBadge("隐私提醒 ${status.privacyRemindCount}", ext.amber)
-                            NoctisPillBadge("快捷净化 ${status.shortcutFilterCount}", ext.frost)
-                            NoctisPillBadge("情景触发 ${status.profileTriggerCount}", ext.violet)
-                            NoctisPillBadge("乖巧 ${status.standbyCount}", ext.teal)
-                        }
+                        NoctisUniformTagGrid(
+                            tags = listOf(
+                                "解冻 ${status.unfreezeCount}" to ext.frost,
+                                "冻结 ${status.freezeCount}" to ext.frost,
+                                "强停 ${status.forceStopCount}" to ext.rose,
+                                "自启拦截 ${status.startBlockedCount}" to ext.amber,
+                                "唤醒锁 ${status.wakelockBlockedCount}" to ext.amber,
+                                "跳应用 ${status.launchOtherBlockedCount}" to ext.violet,
+                                "应用锁 ${status.appLockInterceptCount}" to ext.emerald,
+                                "移花接木 ${status.trampolineCount}" to ext.violet,
+                                "防删改 ${status.preventProtectCount}" to ext.emerald,
+                                "隐私提醒 ${status.privacyRemindCount}" to ext.amber,
+                                "快捷净化 ${status.shortcutFilterCount}" to ext.frost,
+                                "情景触发 ${status.profileTriggerCount}" to ext.violet,
+                                "乖巧 ${status.standbyCount}" to ext.teal
+                            ),
+                            columns = 3
+                        )
                         NoctisDivider()
                         Text("已挂载切点", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         status.hooks.forEach { (hookName, hookState) ->

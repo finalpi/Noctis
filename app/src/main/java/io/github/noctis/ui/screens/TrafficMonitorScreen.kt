@@ -112,6 +112,8 @@ import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
 import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import kotlinx.coroutines.delay
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -476,37 +478,31 @@ fun TrafficMonitorScreen(
                             }
                         )
 
-                        // Cutout-aware 1-tap smart snap chips using REAL hardware geometry
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            val sbCenterY = ((realGeo.statusBarHeightDp - 19) / 2).coerceAtLeast(2)
-                            SmartSnapChip("时钟旁") {
-                                vm.updateTrafficOverlay {
-                                    it.copy(enabled = true, posXDp = 62, posYDp = sbCenterY)
-                                }
-                            }
+                        // Cutout-aware 1-tap smart snap grid (strictly equal-width cells!)
+                        val sbCenterY = ((realGeo.statusBarHeightDp - 19) / 2).coerceAtLeast(2)
+                        val snapItems = buildList {
+                            add(UniformChipItem("时钟旁") {
+                                vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = 62, posYDp = sbCenterY) }
+                            })
                             if (realGeo.hasCutout) {
-                                SmartSnapChip("挖孔左侧") {
+                                add(UniformChipItem("挖孔左侧") {
                                     val x = (realGeo.cutoutLeftDp - 42).coerceAtLeast(52)
                                     vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
-                                }
-                                SmartSnapChip("挖孔右侧") {
+                                })
+                                add(UniformChipItem("挖孔右侧") {
                                     val x = (realGeo.cutoutRightDp + 6).coerceAtMost(realGeo.screenWidthDp - 46)
                                     vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
-                                }
+                                })
                             }
-                            SmartSnapChip("图标左侧") {
+                            add(UniformChipItem("图标左侧") {
                                 val x = (realGeo.screenWidthDp - 146).coerceAtLeast(120)
                                 vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = x, posYDp = sbCenterY) }
-                            }
-                            SmartSnapChip("状态栏下方") {
-                                vm.updateTrafficOverlay {
-                                    it.copy(enabled = true, posXDp = 14, posYDp = realGeo.statusBarHeightDp + 8)
-                                }
-                            }
+                            })
+                            add(UniformChipItem("状态栏下方") {
+                                vm.updateTrafficOverlay { it.copy(enabled = true, posXDp = 14, posYDp = realGeo.statusBarHeightDp + 8) }
+                            })
                         }
+                        NoctisUniformChipGrid(items = snapItems, columns = 3, itemHeight = 34.dp, spacing = 6.dp)
 
                         NoctisDivider()
 
@@ -668,18 +664,18 @@ fun TrafficMonitorScreen(
                         }
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(8, 9, 10, 11, 12, 14).forEach { sp ->
-                            FilterChip(
+                    NoctisUniformChipGrid(
+                        items = listOf(8, 9, 10, 11, 12, 14).map { sp ->
+                            UniformChipItem(
+                                label = "${sp}sp",
                                 selected = cfg.fontSizeSp == sp,
-                                onClick = { vm.updateTrafficOverlay { it.copy(fontSizeSp = sp) } },
-                                label = { Text("${sp}sp") }
+                                onClick = { vm.updateTrafficOverlay { it.copy(fontSizeSp = sp) } }
                             )
-                        }
-                    }
+                        },
+                        columns = 6,
+                        itemHeight = 34.dp,
+                        spacing = 6.dp
+                    )
 
                     // Font Style selector
                     Text("字体风格", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
@@ -710,27 +706,22 @@ fun TrafficMonitorScreen(
                                 color = ext.frost
                             )
                         }
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            presetThresholds.forEach { (kb, label) ->
-                                FilterChip(
-                                    selected = curThreshold == kb,
-                                    onClick = {
-                                        vm.updateTrafficOverlay {
-                                            it.copy(hideThresholdKBps = kb, hideWhenIdle = kb > 0)
-                                        }
-                                    },
-                                    label = { Text(label) }
-                                )
-                            }
-                            FilterChip(
-                                selected = isCustomThreshold,
-                                onClick = { showCustomThresholdDialog = true },
-                                label = { Text(if (isCustomThreshold) "自定义 (${curThreshold}K)" else "自定义") }
+                        val thresholdItems = presetThresholds.map { (kb, label) ->
+                            UniformChipItem(
+                                label = label,
+                                selected = curThreshold == kb,
+                                onClick = {
+                                    vm.updateTrafficOverlay {
+                                        it.copy(hideThresholdKBps = kb, hideWhenIdle = kb > 0)
+                                    }
+                                }
                             )
-                        }
+                        } + UniformChipItem(
+                            label = if (isCustomThreshold) "${curThreshold}K" else "自定义",
+                            selected = isCustomThreshold,
+                            onClick = { showCustomThresholdDialog = true }
+                        )
+                        NoctisUniformChipGrid(items = thresholdItems, columns = 4, itemHeight = 34.dp, spacing = 6.dp)
                     }
 
                     NoctisDivider()

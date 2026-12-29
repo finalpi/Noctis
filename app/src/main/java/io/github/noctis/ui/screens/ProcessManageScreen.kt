@@ -79,6 +79,7 @@ import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisPillBadge
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisTogglePill
@@ -594,11 +595,14 @@ fun RunningAppDetailScreen(
                             }
                         }
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NoctisPillBadge("总占用 ${RootProcessController.formatMemKb(totalExactPss)}", ext.frost)
-                        NoctisPillBadge(String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent), if (group.totalCpuPercent >= 5f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant)
-                        NoctisPillBadge("${group.processCount} 进程 / ${group.serviceCount} 服务", MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    NoctisUniformTagGrid(
+                        tags = listOf(
+                            "总占用 ${RootProcessController.formatMemKb(totalExactPss)}" to ext.frost,
+                            String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent) to (if (group.totalCpuPercent >= 5f) ext.rose else MaterialTheme.colorScheme.onSurfaceVariant),
+                            "${group.processCount}进程 / ${group.serviceCount}服务" to MaterialTheme.colorScheme.onSurfaceVariant
+                        ),
+                        columns = 3
+                    )
                 }
             }
         }
@@ -634,19 +638,20 @@ fun RunningAppDetailScreen(
 
                     Text(proc.processName, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
 
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val procTags = buildList {
                         if (exact != null) {
-                            NoctisPillBadge("PSS ${RootProcessController.formatMemKb(exact.pssKb)}", ext.frost)
-                            if (exact.swapPssKb > 0L) NoctisPillBadge("Swap ${RootProcessController.formatMemKb(exact.swapPssKb)}", ext.violet)
-                            NoctisPillBadge("RSS ${RootProcessController.formatMemKb(exact.rssKb)}", MaterialTheme.colorScheme.onSurfaceVariant)
+                            add("PSS ${RootProcessController.formatMemKb(exact.pssKb)}" to ext.frost)
+                            if (exact.swapPssKb > 0L) add("Swap ${RootProcessController.formatMemKb(exact.swapPssKb)}" to ext.violet)
+                            add("RSS ${RootProcessController.formatMemKb(exact.rssKb)}" to MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            NoctisPillBadge("内存 ${RootProcessController.formatMemKb(proc.memKb)}", ext.frost)
+                            add("内存 ${RootProcessController.formatMemKb(proc.memKb)}" to ext.frost)
                         }
-                        NoctisPillBadge(String.format(Locale.US, "CPU %.1f%%", proc.cpuPercent), MaterialTheme.colorScheme.onSurfaceVariant)
+                        add(String.format(Locale.US, "CPU %.1f%%", proc.cpuPercent) to MaterialTheme.colorScheme.onSurfaceVariant)
                         if (proc.runningSeconds > 0L) {
-                            NoctisPillBadge("已运行 ${RootProcessController.formatDurationSeconds(proc.runningSeconds)}", MaterialTheme.colorScheme.onSurfaceVariant)
+                            add("运行 ${RootProcessController.formatDurationSeconds(proc.runningSeconds)}" to MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
+                    NoctisUniformTagGrid(tags = procTags, columns = 3)
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(

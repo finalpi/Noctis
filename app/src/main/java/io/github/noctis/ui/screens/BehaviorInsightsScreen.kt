@@ -70,6 +70,9 @@ import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -216,18 +219,18 @@ fun BehaviorInsightsScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            BehaviorInsightsEngine.RETENTION_PRESETS.forEach { days ->
-                                FilterChip(
+                        NoctisUniformChipGrid(
+                            items = BehaviorInsightsEngine.RETENTION_PRESETS.map { days ->
+                                UniformChipItem(
+                                    label = "${days} 天",
                                     selected = cfg.telemetryRetentionDays == days,
-                                    onClick = { vm.setTelemetryRetentionDays(days) },
-                                    label = { Text("${days} 天") }
+                                    onClick = { vm.setTelemetryRetentionDays(days) }
                                 )
-                            }
-                        }
+                            },
+                            columns = 4,
+                            itemHeight = 34.dp,
+                            spacing = 6.dp
+                        )
                     }
 
                     Row(
@@ -295,19 +298,19 @@ fun BehaviorInsightsScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = cs.onSurfaceVariant
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                cfg.insightLockedPkgs.sorted().forEach { pkg ->
-                                    FilterChip(
+                            NoctisUniformChipGrid(
+                                items = cfg.insightLockedPkgs.sorted().map { pkg ->
+                                    UniformChipItem(
+                                        label = appLabelByPkg[pkg] ?: pkg.substringAfterLast('.'),
                                         selected = true,
-                                        onClick = { vm.toggleInsightLockPackage(pkg) },
-                                        label = { Text(appLabelByPkg[pkg] ?: pkg.substringAfterLast('.')) },
-                                        trailingIcon = { Icon(Icons.Outlined.LockOpen, "解锁", Modifier.size(14.dp)) }
+                                        trailingClose = true,
+                                        onClick = { vm.toggleInsightLockPackage(pkg) }
                                     )
-                                }
-                            }
+                                },
+                                columns = 2,
+                                itemHeight = 34.dp,
+                                spacing = 6.dp
+                            )
                         }
                     }
                 }
@@ -623,20 +626,16 @@ private fun BehaviorProfileCard(p: AppBehaviorProfile) {
             )
 
             if (p.tags.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    p.tags.forEach { tag ->
-                        val tint = when (tag) {
-                            "疑似误冻摩擦" -> ext.amber
-                            "后台活跃", "高内存" -> ext.rose
-                            "高频主力" -> ext.emerald
-                            else -> ext.frost
-                        }
-                        NoctisPillBadge(tag, tint)
+                val mappedTags = p.tags.map { tag ->
+                    val tint = when (tag) {
+                        "疑似误冻摩擦" -> ext.amber
+                        "后台活跃", "高内存" -> ext.rose
+                        "高频主力" -> ext.emerald
+                        else -> ext.frost
                     }
+                    tag to tint
                 }
+                NoctisUniformTagGrid(tags = mappedTags, columns = 3)
             }
         }
     }

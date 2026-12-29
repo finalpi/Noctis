@@ -98,6 +98,8 @@ import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -361,11 +363,14 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
                 ) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("规则名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("触发事件", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ProfileTrigger.entries.forEach { t ->
-                            FilterChip(selected = trigger == t, onClick = { trigger = t }, label = { Text(t.label, style = MaterialTheme.typography.labelSmall) })
-                        }
-                    }
+                    NoctisUniformChipGrid(
+                        items = ProfileTrigger.entries.map { t ->
+                            UniformChipItem(label = t.label, selected = trigger == t, onClick = { trigger = t })
+                        },
+                        columns = 2,
+                        itemHeight = 34.dp,
+                        spacing = 6.dp
+                    )
                     NoctisSelectedAppField(
                         label = "触发匹配应用",
                         selectedApp = matchApp,
@@ -374,11 +379,14 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
                     )
                     OutlinedTextField(value = delayStr, onValueChange = { if (it.all(Char::isDigit)) delayStr = it }, label = { Text("延迟秒数") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("执行动作", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        ProfileAction.entries.forEach { a ->
-                            FilterChip(selected = action == a, onClick = { action = a }, label = { Text(a.label, style = MaterialTheme.typography.labelSmall) })
-                        }
-                    }
+                    NoctisUniformChipGrid(
+                        items = ProfileAction.entries.map { a ->
+                            UniformChipItem(label = a.label, selected = action == a, onClick = { action = a })
+                        },
+                        columns = 2,
+                        itemHeight = 34.dp,
+                        spacing = 6.dp
+                    )
                     if (needsAppTarget) {
                         NoctisSelectedAppField(
                             label = "动作目标应用",
@@ -450,20 +458,16 @@ fun ProfileScreen(state: MainUiState, vm: MainViewModel) {
 fun SmartStandbyScreen(
     state: MainUiState,
     vm: MainViewModel,
-    openToolsTrigger: Int = 0
+    showToolsSheet: Boolean = false,
+    onDismissToolsSheet: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
     val cfg = state.config
     var subTab by remember { mutableIntStateOf(0) }
-    var showToolsSheet by remember { mutableStateOf(false) }
     var showStrategySheet by remember { mutableStateOf(false) }
     var showAddRuleSheet by remember { mutableStateOf(false) }
-
-    LaunchedEffect(openToolsTrigger) {
-        if (openToolsTrigger > 0) showToolsSheet = true
-    }
 
     val enabledCount = listOf(
         cfg.standbyStopService,
@@ -602,7 +606,7 @@ fun SmartStandbyScreen(
     if (showToolsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
-            onDismissRequest = { showToolsSheet = false },
+            onDismissRequest = onDismissToolsSheet,
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
@@ -627,7 +631,7 @@ fun SmartStandbyScreen(
                         icon = Icons.Outlined.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             showStrategySheet = true
                         }
                     )
@@ -639,7 +643,7 @@ fun SmartStandbyScreen(
                         icon = Icons.Outlined.AutoAwesome,
                         iconTint = MaterialTheme.colorScheme.primary,
                         onClick = {
-                            showToolsSheet = false
+                            onDismissToolsSheet()
                             subTab = if (subTab == 0) 1 else 0
                         }
                     )
@@ -683,15 +687,18 @@ fun SmartStandbyScreen(
                 }
 
                 Text("切后台触发延迟（支持回前台自动取消防抖）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    delayOptions.forEach { (sec, label) ->
-                        FilterChip(
+                NoctisUniformChipGrid(
+                    items = delayOptions.map { (sec, label) ->
+                        UniformChipItem(
+                            label = label,
                             selected = cfg.standbyDelaySeconds == sec,
-                            onClick = { vm.updateConfig { it.copy(standbyDelaySeconds = sec) } },
-                            label = { Text(label) }
+                            onClick = { vm.updateConfig { it.copy(standbyDelaySeconds = sec) } }
                         )
-                    }
-                }
+                    },
+                    columns = 5,
+                    itemHeight = 34.dp,
+                    spacing = 6.dp
+                )
                 Spacer(Modifier.height(12.dp))
             }
         }

@@ -74,6 +74,7 @@ import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisUniformTagGrid
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -228,21 +229,16 @@ fun MemoryOptimizerScreen(
                         )
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        MemBadgePill(
-                            text = if (snap.cachedCompactorAvailable) "内核 ZRAM 压缩就绪" else "trimMemory 通道",
-                            color = if (snap.cachedCompactorAvailable) ext.emerald else ext.frost
+                    val memTags = buildList {
+                        add(
+                            (if (snap.cachedCompactorAvailable) "内核 ZRAM 压缩就绪" else "trimMemory 通道") to
+                                (if (snap.cachedCompactorAvailable) ext.emerald else ext.frost)
                         )
                         if (snap.parasiticChildren.isNotEmpty()) {
-                            MemBadgePill(
-                                text = "闲置子进程 ${snap.parasiticChildren.size} 个 · ${snap.parasiticTotalMb} MB",
-                                color = ext.amber
-                            )
+                            add("闲置子进程 ${snap.parasiticChildren.size} 个 · ${snap.parasiticTotalMb} MB" to ext.amber)
                         }
                     }
+                    NoctisUniformTagGrid(tags = memTags, columns = if (memTags.size == 1) 1 else 2)
                 }
             }
         }
@@ -426,63 +422,79 @@ fun MemoryOptimizerScreen(
             }
         }
 
-        // 4. ART Tiered Compilation (DexOpt)
+        // 4. Simplified Human-Friendly ART Optimization (no raw dex2oat jargon!)
         item {
-            NoctisSectionHeader("ART 分级预编译（DexOpt）")
+            NoctisSectionHeader("应用编译瘦身（ART）")
         }
         item {
+            val simpleModes = listOf(
+                Triple(ArtCompileMode.SPEED_PROFILE, "常用加速", "主力应用打开更快，不额外涨内存"),
+                Triple(ArtCompileMode.SPACE_PROFILE, "低频瘦身", "压缩不常用或冻结应用体积，省内存省空间"),
+                Triple(ArtCompileMode.VERIFY, "极致省空间", "只保留基础校验，最大限度释放占用")
+            )
+            val activeSimple = simpleModes.firstOrNull { it.first == selectedArtMode } ?: simpleModes.first()
             NoctisCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        ArtCompileMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = selectedArtMode == mode,
-                                onClick = { selectedArtMode = mode },
-                                label = { Text("${mode.shortTag} · ${mode.filter}") }
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (selectedArtMode.memoryFriendly) {
-                                    ext.frost.copy(alpha = 0.09f)
-                                } else {
-                                    ext.amber.copy(alpha = 0.12f)
-                                }
-                            )
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            "${selectedArtMode.label}：${selectedArtMode.description}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurface
-                        )
-                    }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("强制重新编译 (-f)", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "切换更省内存的编译档位（如 space-profile / verify）时建议开启",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
-                            )
+                        simpleModes.forEach { (mode, title, _) ->
+                            val selected = activeSimple.first == mode
+                            androidx.compose.material3.Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedArtMode = mode },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = if (selected) 1.dp else 0.6.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f) else ext.cardBorder
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else cs.onSurface,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = when (mode) {
+                                            ArtCompileMode.SPEED_PROFILE -> "推荐主力"
+                                            ArtCompileMode.SPACE_PROFILE -> "推荐冻结"
+                                            else -> "最省空间"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
-                        Switch(checked = forceRecompile, onCheckedChange = { forceRecompile = it })
                     }
+
+                    Text(
+                        text = activeSimple.third,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
 
                     if (dex.running) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -524,40 +536,38 @@ fun MemoryOptimizerScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilledTonalButton(
+                        Button(
                             onClick = { showAppPicker = true },
                             enabled = !dex.running && state.hasBackend,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("选应用执行")
+                            Text("选应用优化", maxLines = 1)
                         }
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 val freezePkgs = cfg.smartFreezePkgs.map { it.packageName }.distinct()
                                 if (freezePkgs.isEmpty()) {
-                                    vm.postMessage("智能冻结名单为空，请先用「选应用执行」")
+                                    vm.postMessage("智能冻结名单为空，请先用「选应用优化」")
                                 } else {
                                     vm.runArtCompileBatch(freezePkgs, ArtCompileMode.SPACE_PROFILE, force = true)
                                 }
                             },
                             enabled = !dex.running && state.hasBackend,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("冻结名单省内存")
+                            Text("优化冻结名单", maxLines = 1)
                         }
                     }
 
-                    OutlinedButton(
+                    TextButton(
                         onClick = { vm.runBackgroundDexOpt() },
                         enabled = !dex.running && state.hasBackend,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.outlinedButtonColors()
+                        modifier = Modifier.align(Alignment.End),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
-                        Text("触发系统后台 ART 整理（bg-dexopt）")
+                        Text("触发系统空闲整理", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -565,8 +575,15 @@ fun MemoryOptimizerScreen(
     }
 
     if (showAppPicker) {
+        val modeName = when (selectedArtMode) {
+            ArtCompileMode.SPEED_PROFILE -> "常用加速"
+            ArtCompileMode.SPACE_PROFILE -> "低频瘦身"
+            ArtCompileMode.VERIFY -> "极致省空间"
+            else -> selectedArtMode.label
+        }
+        val autoForce = selectedArtMode != ArtCompileMode.SPEED_PROFILE
         NoctisMultiAppPickerSheet(
-            title = "选择应用（${selectedArtMode.filter}）",
+            title = "选择要「$modeName」的应用",
             apps = state.apps,
             initialSelected = emptySet(),
             onlyUserZero = true,
@@ -577,7 +594,7 @@ fun MemoryOptimizerScreen(
                 showAppPicker = false
                 val pkgs = picked.map { it.packageName }.distinct()
                 if (pkgs.isNotEmpty()) {
-                    vm.runArtCompileBatch(pkgs, selectedArtMode, force = forceRecompile)
+                    vm.runArtCompileBatch(pkgs, selectedArtMode, force = autoForce)
                 }
             }
         )

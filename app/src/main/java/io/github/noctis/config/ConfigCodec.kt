@@ -6,6 +6,7 @@ import io.github.noctis.model.BlurMode
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.LaunchOtherAppRule
@@ -318,6 +319,7 @@ object ConfigCodec {
                 .put("posYDp", to.posYDp.coerceIn(0, 1200))
         )
 
+        obj.put("homeWidgets", JSONArray(HomeWidgetId.sanitize(config.homeWidgets).map { it.name }))
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -646,6 +648,19 @@ object ConfigCodec {
                 insightLockedPkgs = decodeStringSet(obj.optJSONArray("insightLockedPkgs")),
                 insightDismissedKeys = decodeStringSet(obj.optJSONArray("insightDismissedKeys")),
                 trafficOverlay = trafficOverlayCfg,
+                homeWidgets = run {
+                    val arr = obj.optJSONArray("homeWidgets")
+                    if (arr == null || arr.length() == 0) {
+                        HomeWidgetId.DEFAULT_ORDER
+                    } else {
+                        val parsed = buildList {
+                            for (i in 0 until arr.length()) {
+                                HomeWidgetId.fromNameOrNull(arr.optString(i))?.let(::add)
+                            }
+                        }
+                        HomeWidgetId.sanitize(parsed)
+                    }
+                },
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

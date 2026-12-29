@@ -2,6 +2,8 @@ package io.github.noctis.ui.theme
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -20,12 +22,16 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -56,11 +62,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,16 +89,24 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.sign
 import kotlin.math.sin
 
 /**
@@ -355,6 +371,242 @@ fun NoctisTogglePill(
 }
 
 /**
+ * Global elastic spring overscroll container:
+ * Replaces blurry Android stretch with crisp, zero-distortion rubber-band spring overscroll
+ * automatically for ALL child LazyColumn, LazyVerticalGrid, and verticalScroll views via NestedScroll.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun NoctisSpringOverscrollBox(
+    modifier: Modifier = Modifier,
+    maxOverscrollDp: Dp = 74.dp,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val maxPx = with(LocalDensity.current) { maxOverscrollDp.toPx() }
+    val overscrollY = remember { Animatable(0f) }
+
+    val connection = remember(maxPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val cur = overscrollY.value
+                if (cur == 0f || source != NestedScrollSource.UserInput) return Offset.Zero
+                // If user reverses direction while overscrolled, pull smoothly back toward 0 first
+                if ((cur > 0f && available.y < 0f) || (cur < 0f && available.y > 0f)) {
+                    val next = if (cur > 0f) (cur + available.y).coerceAtLeast(0f) else (cur + available.y).coerceAtMost(0f)
+                    val consumedY = next - cur
+                    scope.launch { overscrollY.snapTo(next) }
+                    return Offset(0f, consumedY)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
+                val cur = overscrollY.value
+                val resistance = 1f / (1f + (abs(cur) / (maxPx * 0.55f)))
+                val dampedDelta = available.y * 0.48f * resistance
+                val next = (cur + dampedDelta).coerceIn(-maxPx, maxPx)
+                scope.launch { overscrollY.snapTo(next) }
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (overscrollY.value != 0f) {
+                    overscrollY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f)
+                    )
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val vy = available.y
+                if (abs(vy) > 350f && overscrollY.value == 0f) {
+                    val kick = (sign(vy) * (abs(vy) / 55f).coerceAtMost(maxPx * 0.45f))
+                    overscrollY.animateTo(
+                        targetValue = kick,
+                        animationSpec = tween(durationMillis = 110, easing = NoctisMotion.NonlinearEasing)
+                    )
+                }
+                if (overscrollY.value != 0f) {
+                    overscrollY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f)
+                    )
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+        Box(
+            modifier = modifier
+                .nestedScroll(connection)
+                .graphicsLayer { translationY = overscrollY.value },
+            content = content
+        )
+    }
+}
+
+data class UniformChipItem(
+    val label: String,
+    val selected: Boolean = false,
+    val accent: Color? = null,
+    val trailingClose: Boolean = false,
+    val onClick: () -> Unit
+)
+
+/**
+ * Strictly equal-width, uniform-height chip grid replacing jagged FlowRow chip groups app-wide.
+ */
+@Composable
+fun NoctisUniformChipGrid(
+    items: List<UniformChipItem>,
+    columns: Int = 3,
+    modifier: Modifier = Modifier,
+    itemHeight: Dp = 36.dp,
+    spacing: Dp = 8.dp
+) {
+    if (items.isEmpty()) return
+    val ext = LocalNoctisColors.current
+    val haptic = LocalHapticFeedback.current
+    val cols = columns.coerceIn(1, 6)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(spacing)
+    ) {
+        items.chunked(cols).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing)
+            ) {
+                rowItems.forEach { item ->
+                    val activeTint = item.accent ?: MaterialTheme.colorScheme.primary
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(itemHeight)
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                item.onClick()
+                            },
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (item.selected) {
+                            activeTint.copy(alpha = if (ext.isDark) 0.20f else 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        border = BorderStroke(
+                            width = if (item.selected) 0.9.dp else 0.6.dp,
+                            color = if (item.selected) activeTint.copy(alpha = 0.50f) else ext.cardBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = item.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (item.selected) activeTint else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                            if (item.trailingClose) {
+                                Spacer(Modifier.width(3.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = activeTint,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                repeat(cols - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Strictly equal-width, uniform-height read-only tag/metric grid (zero jagged FlowRow wrapping).
+ */
+@Composable
+fun NoctisUniformTagGrid(
+    tags: List<Pair<String, Color>>,
+    columns: Int = 3,
+    modifier: Modifier = Modifier,
+    itemHeight: Dp = 28.dp,
+    spacing: Dp = 6.dp
+) {
+    if (tags.isEmpty()) return
+    val cols = columns.coerceIn(1, 5)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(spacing)
+    ) {
+        tags.chunked(cols).forEach { rowTags ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(spacing)
+            ) {
+                rowTags.forEach { (text, tint) ->
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(itemHeight),
+                        shape = RoundedCornerShape(9.dp),
+                        color = tint.copy(alpha = 0.13f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = tint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                repeat(cols - rowTags.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
  * Equal-width single-row compact mode selector for per-app mode selection (2 to 4 options).
  * Prevents messy uneven FlowRow wrapping on app cards.
  */
@@ -454,7 +706,120 @@ fun NoctisEmptyState(
 }
 
 /**
- * Subtle staggered fade + rise reveal for primary dashboard cards.
+ * Unified Noctis nonlinear motion system (FlClash-inspired fluid deceleration & 3D perspective flip).
+ */
+object NoctisMotion {
+    /** Fast launch with silky nonlinear deceleration */
+    val NonlinearEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    /** Pronounced nonlinear curve for 3D card flip reveals */
+    val FlipEasing = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
+    const val TAB_SLIDE_MS = 240
+    const val CARD_FLIP_MS = 380
+
+    fun <T> pressSpring() = spring<T>(
+        dampingRatio = 0.78f,
+        stiffness = 420f
+    )
+}
+
+/**
+ * Unified tactile card gesture: supports both single tap (primary action) and long press (secondary settings),
+ * with consistent spring micro-compression and haptic feedback.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.noctisCardGesture(
+    enabled: Boolean = true,
+    scaleDown: Float = 0.965f,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hapticFeedback = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) scaleDown else 1f,
+        animationSpec = NoctisMotion.pressSpring(),
+        label = "card_press_scale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            },
+            onLongClick = onLongClick?.let { longCb ->
+                {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                    longCb()
+                }
+            }
+        )
+}
+
+/**
+ * Nonlinear 3D flip card reveal & trigger impulse:
+ * - On card open/appearance: flips smoothly from -18° rotationX to 0° with realistic camera perspective.
+ * - Whenever [flipPulse] increments (e.g. clicking an action card): plays a crisp nonlinear 3D flip impulse.
+ */
+@Composable
+fun NoctisFlipCardEntrance(
+    index: Int,
+    modifier: Modifier = Modifier,
+    flipPulse: Int = 0,
+    content: @Composable () -> Unit
+) {
+    var revealed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (index > 0) delay((index.coerceAtMost(8)) * 34L)
+        revealed = true
+    }
+
+    val openProgress by animateFloatAsState(
+        targetValue = if (revealed) 1f else 0f,
+        animationSpec = tween(durationMillis = NoctisMotion.CARD_FLIP_MS, easing = NoctisMotion.FlipEasing),
+        label = "card_flip_open"
+    )
+
+    val impulseRotY = remember { Animatable(0f) }
+    LaunchedEffect(flipPulse) {
+        if (flipPulse > 0) {
+            impulseRotY.snapTo(0f)
+            impulseRotY.animateTo(
+                targetValue = 16f,
+                animationSpec = tween(durationMillis = 120, easing = NoctisMotion.NonlinearEasing)
+            )
+            impulseRotY.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f)
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier.graphicsLayer {
+            cameraDistance = 14f * density
+            rotationX = (1f - openProgress) * -20f
+            rotationY = impulseRotY.value
+            val s = 0.93f + 0.07f * openProgress
+            scaleX = s
+            scaleY = s
+            translationY = (1f - openProgress) * 18f
+            alpha = openProgress.coerceIn(0f, 1f)
+        }
+    ) {
+        content()
+    }
+}
+
+/**
+ * Subtle staggered fade + rise reveal for primary dashboard cards (delegates to unified nonlinear flip reveal).
  */
 @Composable
 fun StaggeredEntrance(
@@ -462,29 +827,7 @@ fun StaggeredEntrance(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (index > 0) delay(index * 28L)
-        shown = true
-    }
-    val alpha by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(200, easing = FastOutSlowInEasing),
-        label = "stagger_alpha"
-    )
-    val offsetY by animateFloatAsState(
-        targetValue = if (shown) 0f else 14f,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = 440f),
-        label = "stagger_y"
-    )
-    Box(
-        modifier = modifier.graphicsLayer {
-            this.alpha = alpha
-            translationY = offsetY
-        }
-    ) {
-        content()
-    }
+    NoctisFlipCardEntrance(index = index, modifier = modifier, content = content)
 }
 
 /**

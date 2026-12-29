@@ -75,6 +75,8 @@ import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
@@ -299,22 +301,22 @@ fun AppTogglePolicyScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                listOf(
+                            NoctisUniformChipGrid(
+                                items = listOf(
                                     PolicyListFilter.ALL to "全部",
                                     PolicyListFilter.CHECKED to "已启用 ${activeSet.size}",
                                     PolicyListFilter.RUNNING to "运行中"
-                                ).forEach { (tab, label) ->
-                                    FilterChip(
+                                ).map { (tab, label) ->
+                                    UniformChipItem(
+                                        label = label,
                                         selected = filterTab == tab,
-                                        onClick = { filterTab = tab },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                        onClick = { filterTab = tab }
                                     )
-                                }
-                            }
+                                },
+                                columns = 3,
+                                itemHeight = 34.dp,
+                                spacing = 6.dp
+                            )
                             NoctisDivider()
                             Row(
                                 modifier = Modifier
