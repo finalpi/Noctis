@@ -207,6 +207,8 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_INSTALL_PROXY_APK -> handleInstallProxyApk(args)
             NoctisRpcProtocol.CMD_UNINSTALL_PROXY_APK -> handleUninstallProxyApk(args)
             NoctisRpcProtocol.CMD_INSTALL_SELF_UPDATE -> handleInstallSelfUpdate(args)
+            NoctisRpcProtocol.CMD_INSTALL_TRACKED_UPDATE -> handleInstallTrackedUpdate(args)
+            NoctisRpcProtocol.CMD_GET_FOREGROUND_PKG -> handleGetForegroundPkg()
             NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW -> okBundle().apply {
                 putInt(NoctisRpcProtocol.KEY_COUNT, onTriggerImRelayPulse())
             }
@@ -1075,6 +1077,73 @@ class SystemServerIpc(
             relaunch = relaunch
         )
         statusWriter.recordEvent("SELF_UPDATE", PolicyEngine.SELF_PACKAGE, if (ok) "silent_ok" else detail)
+        return if (ok) okBundle() else errBundle(detail)
+    }
+
+    private fun handleGetForegroundPkg(): Bundle {
+        val fg = bridge.getForegroundPackage(amsProvider(), atmsProvider())
+        return okBundle().apply {
+            putString(NoctisRpcProtocol.KEY_PKG, fg?.packageName.orEmpty())
+            putInt(NoctisRpcProtocol.KEY_USER_ID, fg?.userId ?: 0)
+        }
+    }
+
+    private fun handleInstallTrackedUpdate(args: Bundle): Bundle {
+        val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            args.getParcelable(NoctisRpcProtocol.KEY_APK_FD, ParcelFileDescriptor::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            args.getParcelable(NoctisRpcProtocol.KEY_APK_FD)
+        } ?: return errBundle("missing apk_fd")
+
+        val targetPkg = args.getString(NoctisRpcProtocol.KEY_PKG).orEmpty().trim()
+        val expectedSize = args.getLong(NoctisRpcProtocol.KEY_APK_SIZE, -1L)
+        val relaunch = args.getBoolean(NoctisRpcProtocol.KEY_RELAUNCH, false)
+        val skipIfForeground = args.getBoolean(NoctisRpcProtocol.KEY_SKIP_IF_FOREGROUND, true)
+        val preserveFreeze = args.getBoolean(NoctisRpcProtocol.KEY_PRESERVE_FREEZE, true)
+        val callingUserId = (Binder.getCallingUid() / 100_000).coerceAtLeast(0)
+        val cfg = configProvider()
+
+        if (!cfg.githubAutoUpdate.isPackageAuthorizedForSilentUpdate(targetPkg)) {
+            runCatching { pfd.close() }
+            return errBundle("UNAUTHORIZED_PACKAGE:$targetPkg")
+        }
+        val target = UserPkg(callingUserId, targetPkg)
+        if (target in cfg.preventUpdatePkgs) {
+            runCatching { pfd.close() }
+            return errBundle("BLOCKED_PREVENT_UPDATE")
+        }
+        if (skipIfForeground && targetPkg != PolicyEngine.SELF_PACKAGE) {
+            val fg = bridge.getForegroundPackage(amsProvider(), atmsProvider())
+            if (fg != null && fg.packageName == targetPkg) {
+                runCatching { pfd.close() }
+                return errBundle("DEFERRED_FOREGROUND")
+            }
+        }
+
+        val wasDisabled = targetPkg != PolicyEngine.SELF_PACKAGE && bridge.isPackageDisabled(targetPkg, callingUserId)
+        val wasSuspended = targetPkg != PolicyEngine.SELF_PACKAGE && bridge.isPackageSuspended(targetPkg, callingUserId)
+
+        val (ok, detail) = bridge.installApkFromFd(
+            context = contextProvider(),
+            pfd = pfd,
+            expectedSizeBytes = expectedSize,
+            expectedPkg = targetPkg,
+            callingUserId = callingUserId,
+            relaunch = relaunch && targetPkg == PolicyEngine.SELF_PACKAGE,
+            maxBytes = 512L * 1024L * 1024L,
+            completionToast = null
+        )
+
+        if (ok && preserveFreeze && targetPkg != PolicyEngine.SELF_PACKAGE) {
+            if (wasDisabled) {
+                freezePackageDirect(target, FreezeMethod.DISABLE, "post_update_restore")
+            } else if (wasSuspended) {
+                freezePackageDirect(target, FreezeMethod.SUSPEND, "post_update_restore")
+            }
+        }
+
+        statusWriter.recordEvent("GITHUB_UPDATE", target.toKey(), if (ok) "silent_ok" else detail)
         return if (ok) okBundle() else errBundle(detail)
     }
 

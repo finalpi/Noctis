@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission
@@ -116,6 +118,11 @@
             android:foregroundServiceType="dataSync" />
 
         <service
+            android:name=".service.GithubAutoUpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
             android:name=".service.FreezeAllTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile_freeze"
@@ -167,6 +174,15 @@
             <intent-filter>
                 <action android:name="io.github.noctis.ACTION_DELEGATE_PUSH" />
                 <action android:name="io.github.noctis.ACTION_CLEAR_DELEGATE_PUSH" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".service.GithubAutoUpdateReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
 

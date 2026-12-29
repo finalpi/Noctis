@@ -178,6 +178,9 @@ data class NoctisConfig(
     val homeWidgets: List<HomeWidgetId> = HomeWidgetId.DEFAULT_ORDER,
     val homeWideWidgets: Set<HomeWidgetId> = emptySet(),
 
+    // 27. GitHub App Auto-Updater (GitHub 应用自动静默更新，Token 仅存本机隐私存储不入配置)
+    val githubAutoUpdate: GithubAutoUpdateConfig = GithubAutoUpdateConfig(),
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

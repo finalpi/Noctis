@@ -126,6 +126,7 @@ import io.github.noctis.ui.screens.BgRestrictScreen
 import io.github.noctis.ui.screens.DualAppsScreen
 import io.github.noctis.ui.screens.FreezeAndStandbyHubScreen
 import io.github.noctis.ui.screens.FreezeScreen
+import io.github.noctis.ui.screens.GithubAutoUpdateScreen
 import io.github.noctis.ui.screens.HomeGridScreen
 import io.github.noctis.ui.screens.ImRelayScreen
 import io.github.noctis.ui.screens.JumpAndShortcutHubScreen
@@ -741,6 +742,7 @@ private fun NoctisRoot(
                             FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
 
                             // 系统与诊断
+                            FeatureRoute.GITHUB_AUTO_UPDATE -> GithubAutoUpdateScreen(state, vm)
                             FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
                             FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
                             FeatureRoute.BEHAVIOR_INSIGHTS -> BehaviorInsightsScreen(

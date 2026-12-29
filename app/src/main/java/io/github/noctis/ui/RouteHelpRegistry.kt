@@ -264,6 +264,17 @@ object RouteHelpRegistry {
                 "音频焦点：排查是谁偷偷打断了音乐或播客播放。"
             )
         )
+        FeatureRoute.GITHUB_AUTO_UPDATE -> RouteGuide(
+            key = "github_auto_update",
+            title = "GitHub 自动更新说明",
+            brief = "直接解析 GitHub Release 网页与 Atom 订阅源（免 API 限流），按策略静默下载更新并发送通知。",
+            bullets = listOf(
+                "默认每 12 小时仅在 Wi-Fi 下扫描，跳过正在前台使用的应用；仅 Wi-Fi 开关可自由关闭。",
+                "支持将 Noctis 自身纳入统一更新队列（批次末尾自动静默升级并在完成后推送通知）。",
+                "APK 匹配默认适配主流架构与命名（arm64-v8a / universal / release，排除 TV/Wear/unsigned），也支持自定义文件名正则并实时试探预览。",
+                "静默安装前自动校验包名、版本单调性与签名证书一致性，已冻结应用更新后自动维持原冻结状态。"
+            )
+        )
         else -> null
     }
 }

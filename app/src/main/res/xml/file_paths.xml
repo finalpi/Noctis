@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="proxy_apks" path="proxy_apks/" />
     <cache-path name="updates" path="updates/" />
+    <cache-path name="github_updates" path="github_updates/" />
 </paths>

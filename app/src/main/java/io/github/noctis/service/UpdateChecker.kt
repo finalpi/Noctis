@@ -60,29 +60,39 @@ object UpdateChecker {
     const val RELEASES_PAGE_URL = "https://github.com/finalpi/Noctis/releases"
 
     suspend fun checkLatestRelease(currentVersion: String): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
-        // 1. Try API first (gives rich changelog, exact file size & sha256 asset URL)
-        val apiResult = runCatching {
-            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 7000
-                readTimeout = 7000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "Noctis/$currentVersion")
-            }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    error("GitHub API HTTP $code")
-                }
-                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                parseReleaseJson(raw, currentVersion)
-            } finally {
-                conn.disconnect()
-            }
+        // 1. Web-first (ZERO GitHub API quota!): HEAD /releases/latest + expanded_assets + releases.atom
+        val webPrimary = GithubAutoUpdateEngine.fetchLatestReleaseWebFirst(
+            repo = io.github.noctis.model.GithubUpdateSource.SELF_REPO,
+            includePrerelease = false,
+            knownTagForFastSkip = null
+        ).mapCatching { release ->
+            val match = io.github.noctis.model.GithubAssetMatcher.selectBestApk(
+                assets = release.assets,
+                deviceAbis = Build.SUPPORTED_ABIS.toList()
+            )
+            val latestVer = normalizeVersion(release.tagName)
+            val curNorm = normalizeVersion(currentVersion)
+            val hasUpdate = latestVer.isNotBlank() && compareVersions(latestVer, curNorm) > 0
+            val apkUrl = match.matchedApk?.downloadUrl
+                ?: "https://github.com/finalpi/Noctis/releases/download/${release.tagName}/Noctis-$latestVer.apk"
+            val shaUrl = match.companionSha256?.downloadUrl ?: "$apkUrl.sha256"
+            AppUpdateInfo(
+                currentVersion = curNorm,
+                latestVersion = latestVer.ifBlank { curNorm },
+                tagName = release.tagName,
+                releaseNotes = release.releaseNotes.ifBlank {
+                    "通过 GitHub 网页直连检测到版本 ${release.tagName}（免 API 限流），点击下方按钮可直接静默更新。"
+                },
+                releaseUrl = release.releaseUrl,
+                apkDownloadUrl = apkUrl,
+                apkSizeBytes = match.matchedApk?.sizeBytes ?: 0L,
+                hasUpdate = hasUpdate,
+                sha256DownloadUrl = shaUrl
+            )
         }
-        if (apiResult.isSuccess) return@withContext apiResult
+        if (webPrimary.isSuccess) return@withContext webPrimary
 
-        // 2. Fallback: HTTP 302 redirect on github.com/releases/latest (zero API rate limit!)
+        // 2. Fallback: lightweight HTTP 302 redirect on github.com/releases/latest
         val webResult = runCatching {
             val conn = (URL(LATEST_RELEASE_WEB).openConnection() as HttpURLConnection).apply {
                 requestMethod = "HEAD"
@@ -105,8 +115,29 @@ object UpdateChecker {
         }
         if (webResult.isSuccess) return@withContext webResult
 
-        // Return combined failure so UI still offers direct Releases page jump
-        Result.failure(apiResult.exceptionOrNull() ?: webResult.exceptionOrNull() ?: IllegalStateException("网络请求失败"))
+        // 3. Last-resort fallback: GitHub REST API
+        val apiResult = runCatching {
+            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 7000
+                readTimeout = 7000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Noctis/$currentVersion")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error("GitHub API HTTP $code")
+                }
+                val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                parseReleaseJson(raw, currentVersion)
+            } finally {
+                conn.disconnect()
+            }
+        }
+        if (apiResult.isSuccess) return@withContext apiResult
+
+        Result.failure(webPrimary.exceptionOrNull() ?: webResult.exceptionOrNull() ?: apiResult.exceptionOrNull() ?: IllegalStateException("网络请求失败"))
     }
 
     fun parseRedirectLocation(locationUrl: String, currentVersion: String): AppUpdateInfo {
@@ -203,6 +234,7 @@ object UpdateChecker {
         targetFile: File,
         expectedSizeBytes: Long,
         userAgentVersion: String,
+        maxValidBytes: Long = MAX_VALID_APK_BYTES,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<DownloadedApkResult> = withContext(Dispatchers.IO) {
         val tmpFile = File(targetFile.parentFile ?: error("无效缓存目录"), "${targetFile.name}.tmp")
@@ -241,8 +273,8 @@ object UpdateChecker {
                             }
 
                             downloaded += n
-                            if (downloaded > MAX_VALID_APK_BYTES) {
-                                error("安装包体积超过安全上限（64 MB），已中止下载")
+                            if (downloaded > maxValidBytes) {
+                                error("安装包体积超过安全上限（${maxValidBytes / (1024L * 1024L)} MB），已中止下载")
                             }
                             out.write(buf, 0, n)
                             digest.update(buf, 0, n)
