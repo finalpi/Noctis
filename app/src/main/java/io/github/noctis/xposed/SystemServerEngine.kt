@@ -137,6 +137,19 @@ class SystemServerEngine(
 
     private val telemetry = BehaviorTelemetryCollector { config.telemetryEnabled }
 
+    private val trafficOverlay = TrafficOverlayController(
+        classLoader = classLoader,
+        bridge = bridge,
+        configProvider = { config.trafficOverlay },
+        contextProvider = { systemContext },
+        amsProvider = { amsInstance },
+        workerHandlerProvider = { workerHandler },
+        onPositionPersisted = { xDp, yDp -> persistDraggedTrafficOverlayPosition(xDp, yDp) },
+        logWarn = { msg, err ->
+            if (err != null) xposed.log(Log.WARN, TAG, msg, err) else xposed.log(Log.WARN, TAG, msg)
+        }
+    )
+
     private val systemIpc = SystemServerIpc(
         xposed = xposed,
         classLoader = classLoader,
@@ -154,6 +167,7 @@ class SystemServerEngine(
             )
             syncSensorUidStates(prevCfg, newCfg)
             rescheduleImRelayPulse()
+            trafficOverlay.applyConfig(newCfg.trafficOverlay)
         },
         amsProvider = { amsInstance },
         atmsProvider = { atmsInstance },
@@ -164,6 +178,7 @@ class SystemServerEngine(
         onLaunchAllowToken = ::applyLaunchAllowToken,
         onTriggerImRelayPulse = ::triggerImRelayPulseNow,
         telemetry = telemetry,
+        onTrafficSnapshot = { trafficOverlay.buildSnapshotJson() },
         registerHook = ::registerHook
     )
 
@@ -251,6 +266,7 @@ class SystemServerEngine(
             if (ctx != null && rcv != null) ctx.unregisterReceiver(rcv)
         }
         pendingStandbyRunnables.clear()
+        trafficOverlay.destroy()
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
         systemReadyInitialized.set(false)
@@ -314,9 +330,36 @@ class SystemServerEngine(
                 )
                 syncSensorUidStates(prevCfg, config)
                 rescheduleImRelayPulse()
+                trafficOverlay.applyConfig(config.trafficOverlay)
             }
         }.onFailure {
             xposed.log(Log.WARN, TAG, "Failed to reload RemotePreferences", it)
+        }
+    }
+
+    private fun persistDraggedTrafficOverlayPosition(xDp: Int, yDp: Int) {
+        val cur = config
+        val nextOverlay = cur.trafficOverlay.copy(posXDp = xDp, posYDp = yDp)
+        if (nextOverlay == cur.trafficOverlay) return
+        val nextCfg = cur.copy(
+            trafficOverlay = nextOverlay,
+            updatedAtMs = maxOf(System.currentTimeMillis(), cur.updatedAtMs + 1L)
+        )
+        config = nextCfg
+        systemIpc.invalidateSavedRawConfig()
+        val json = ConfigCodec.encodeConfig(nextCfg)
+        runCatching {
+            val dir = File(ConfigCodec.SYSTEM_DIR)
+            if (!dir.exists()) dir.mkdirs()
+            val tmp = File(ConfigCodec.SYSTEM_DIR, "config.json.tmp")
+            val dst = File(ConfigCodec.SYSTEM_CONFIG_PATH)
+            tmp.writeText(json, Charsets.UTF_8)
+            tmp.setReadable(true, false)
+            if (!tmp.renameTo(dst)) {
+                dst.writeText(json, Charsets.UTF_8)
+                dst.setReadable(true, false)
+                tmp.delete()
+            }
         }
     }
 
@@ -445,6 +488,7 @@ class SystemServerEngine(
         }
         handler.post { statusWriter.flushNow() }
         rescheduleImRelayPulse()
+        trafficOverlay.onSystemReady()
     }
 
     /**
@@ -1792,6 +1836,7 @@ class SystemServerEngine(
     }
 
     private fun onScreenOff() {
+        trafficOverlay.onScreenOff()
         val handler = workerHandler ?: return
         refreshConfigIfSystemFileNewer()
         val cfg = config
@@ -1837,6 +1882,7 @@ class SystemServerEngine(
         readBatterySnapshot()?.let { (pct, plugged) ->
             telemetry.onScreenOnBatterySnapshot(pct, plugged)
         }
+        trafficOverlay.onScreenOn()
         val handler = workerHandler ?: return
         handler.removeCallbacks(screenOffFreezeRunnable)
         handler.removeCallbacks(screenOffCleanRunnable)

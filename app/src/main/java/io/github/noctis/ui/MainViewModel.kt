@@ -33,6 +33,8 @@ import io.github.noctis.model.PrivacyCheatEntry
 import io.github.noctis.model.ProfileRule
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensorOffMode
+import io.github.noctis.model.TrafficOverlayConfig
+import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import io.github.noctis.model.VirtualGalleryPolicy
@@ -159,6 +161,7 @@ data class MainUiState(
     val behaviorInsights: BehaviorInsightsReport? = null,
     val behaviorStorageBytes: Long = 0L,
     val loadingInsights: Boolean = false,
+    val trafficSnapshot: TrafficSnapshot? = null,
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -1799,6 +1802,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     imRelayEnabled = false,
                     memAutoTrimOnScreenOff = false,
                     memAutoCleanChildOnScreenOff = false,
+                    trafficOverlay = cfg.trafficOverlay.copy(enabled = false),
                     updatedAtMs = System.currentTimeMillis()
                 )
                 repo.save(safeCfg, mirrorToSystemViaRoot = st.rootAvailable)
@@ -2309,6 +2313,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportConfigJson(): String = ConfigCodec.encodeConfig(_uiState.value.config)
+
+    fun updateTrafficOverlay(transform: (TrafficOverlayConfig) -> TrafficOverlayConfig) {
+        updateConfig { cur -> cur.copy(trafficOverlay = transform(cur.trafficOverlay)) }
+    }
+
+    fun refreshTrafficSnapshot() {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                SystemRpcClient.readTrafficSnapshot(ctx)
+            }
+            if (snap != null) {
+                _uiState.update { it.copy(trafficSnapshot = snap) }
+            }
+        }
+    }
 
     private fun toggleIn(set: Set<UserPkg>, target: UserPkg): Set<UserPkg> =
         if (target in set) set - target else set + target

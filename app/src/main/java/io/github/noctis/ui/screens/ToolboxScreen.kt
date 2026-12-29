@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.SensorsOff
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WorkOutline
@@ -167,7 +168,13 @@ fun ToolboxScreen(
                     subtitle = if (state.apps.isNotEmpty()) "共 ${state.apps.size} 项 · 组件与使用统计" else "组件管理与使用时间",
                     keywords = "应用 组件 禁用 缓存 最近打开 使用记录 历史 all apps usage",
                     icon = Icons.Outlined.Apps
-                ) { onNavigate(FeatureRoute.APPS_HUB) }
+                ) { onNavigate(FeatureRoute.APPS_HUB) },
+                ToolTile(
+                    title = "流量悬浮窗",
+                    subtitle = if (cfg.trafficOverlay.enabled) "已开启 · 实时网速与流量榜" else "系统级网速浮窗与偷跑监控",
+                    keywords = "流量 网速 悬浮窗 状态栏 实时 监控 带宽 上行 下行 traffic speed network overlay",
+                    icon = Icons.Outlined.Speed
+                ) { onNavigate(FeatureRoute.TRAFFIC_MONITOR) }
             )
         ),
         ToolSection(

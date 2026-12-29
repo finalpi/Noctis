@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.config.NoctisRpcProtocol
+import io.github.noctis.model.AppTrafficItem
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.FreezeMethod
@@ -16,6 +17,7 @@ import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.RuntimeStatus
+import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.AndroidUserRecord
 import io.github.noctis.root.AppComponentItem
@@ -750,6 +752,48 @@ object SystemRpcClient {
         val res = call(context, NoctisRpcProtocol.CMD_DRAIN_TELEMETRY, args) ?: return null
         if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
         return res.getString(NoctisRpcProtocol.KEY_JSON)
+    }
+
+    fun readTrafficSnapshot(context: Context): TrafficSnapshot? {
+        val res = call(context, NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        val pm = context.packageManager
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val appsArr = o.optJSONArray("topApps") ?: JSONArray()
+        val topApps = ArrayList<AppTrafficItem>(appsArr.length())
+        for (i in 0 until appsArr.length()) {
+            val a = appsArr.optJSONObject(i) ?: continue
+            val pkg = a.optString("pkg", "")
+            if (pkg.isBlank()) continue
+            val labelFromSys = a.optString("label", "")
+            val label = labelFromSys.ifBlank {
+                runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, flags)).toString()
+                }.getOrDefault(pkg.substringAfterLast('.'))
+            }
+            topApps += AppTrafficItem(
+                uid = a.optInt("uid", 0),
+                userId = a.optInt("u", 0),
+                packageName = pkg,
+                label = label,
+                rxBytesPerSec = a.optLong("rxBps", 0L),
+                txBytesPerSec = a.optLong("txBps", 0L),
+                sessionRxBytes = a.optLong("sRx", 0L),
+                sessionTxBytes = a.optLong("sTx", 0L)
+            )
+        }
+        return TrafficSnapshot(
+            rxBytesPerSec = o.optLong("rxBps", 0L),
+            txBytesPerSec = o.optLong("txBps", 0L),
+            todayRxBytes = o.optLong("todayRx", 0L),
+            todayTxBytes = o.optLong("todayTx", 0L),
+            networkType = o.optString("net", "NONE"),
+            overlayAttached = o.optBoolean("attached", false),
+            overlayWindowType = o.optInt("winType", 0),
+            overlayError = o.optString("err", ""),
+            topApps = topApps
+        )
     }
 
     private fun parseOverview(o: JSONObject): SystemOverviewStats = SystemOverviewStats(

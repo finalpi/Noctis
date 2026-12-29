@@ -52,6 +52,7 @@ class SystemServerIpc(
     private val onLaunchAllowToken: (String) -> Unit,
     private val onTriggerImRelayPulse: () -> Int = { 0 },
     private val telemetry: BehaviorTelemetryCollector? = null,
+    private val onTrafficSnapshot: () -> String = { "{}" },
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     private data class CpuSample(val total: Long, val idle: Long)
@@ -70,6 +71,10 @@ class SystemServerIpc(
 
     @Volatile
     private var lastSavedRawConfigJson: String? = null
+
+    fun invalidateSavedRawConfig() {
+        lastSavedRawConfigJson = null
+    }
 
     private val componentPkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)/""")
 
@@ -211,6 +216,7 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN -> handleCleanParasiticChildren(args)
             NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
             NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
+            NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT -> okJson(onTrafficSnapshot())
             else -> errBundle("unknown cmd: $cmd")
         }
     }

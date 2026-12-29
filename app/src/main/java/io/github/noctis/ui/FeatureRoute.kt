@@ -7,6 +7,7 @@ enum class FeatureRoute(val title: String) {
     // 核心控制
     PROCESS_MANAGE("进程管理"),
     RUNNING_APP_DETAIL("进程与服务详情"),
+    TRAFFIC_MONITOR("流量悬浮窗"),
     BG_CONTROL_HUB("后台综合治理"),
     START_BLOCK("后台启动"),
     BG_RESTRICT("后台运行"),

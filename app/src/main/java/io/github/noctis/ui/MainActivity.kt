@@ -141,6 +141,7 @@ import io.github.noctis.ui.screens.StartBlockScreen
 import io.github.noctis.ui.screens.TaskBlurScreen
 import io.github.noctis.ui.screens.TaskCleanScreen
 import io.github.noctis.ui.screens.ToolboxScreen
+import io.github.noctis.ui.screens.TrafficMonitorScreen
 import io.github.noctis.ui.screens.TrampolineScreen
 import io.github.noctis.ui.screens.VirtualGalleryScreen
 import io.github.noctis.ui.screens.WakeLockScreen
@@ -463,6 +464,7 @@ private fun NoctisRoot(
                                 },
                                 onBack = { popBack() }
                             )
+                            FeatureRoute.TRAFFIC_MONITOR -> TrafficMonitorScreen(state, vm)
                             FeatureRoute.BG_CONTROL_HUB -> BackgroundControlHubScreen(state, vm)
                             FeatureRoute.START_BLOCK -> StartBlockScreen(state, vm)
                             FeatureRoute.BG_RESTRICT -> BgRestrictScreen(state, vm)

@@ -22,6 +22,9 @@ import io.github.noctis.model.SensitiveOps
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.StartBlockRecord
 import io.github.noctis.model.TemplateRuleAction
+import io.github.noctis.model.TrafficOverlayConfig
+import io.github.noctis.model.TrafficOverlayLayout
+import io.github.noctis.model.TrafficOverlayStyle
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import io.github.noctis.model.VirtualGalleryPolicy
@@ -290,6 +293,25 @@ object ConfigCodec {
         obj.put("insightLockedPkgs", JSONArray(config.insightLockedPkgs.sorted()))
         obj.put("insightDismissedKeys", JSONArray(config.insightDismissedKeys.sorted()))
 
+        val to = config.trafficOverlay
+        obj.put(
+            "trafficOverlay",
+            JSONObject()
+                .put("enabled", to.enabled)
+                .put("style", to.style.name)
+                .put("layout", to.layout.name)
+                .put("touchThrough", to.touchThrough)
+                .put("showTopApp", to.showTopApp)
+                .put("hideWhenIdle", to.hideWhenIdle)
+                .put("hideInLandscape", to.hideInLandscape)
+                .put("snapToEdge", to.snapToEdge)
+                .put("fontSizeSp", to.fontSizeSp.coerceIn(8, 16))
+                .put("opacityPercent", to.opacityPercent.coerceIn(25, 100))
+                .put("refreshIntervalMs", to.refreshIntervalMs.coerceIn(500, 3000))
+                .put("posXDp", to.posXDp.coerceIn(0, 600))
+                .put("posYDp", to.posYDp.coerceIn(0, 1200))
+        )
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -473,6 +495,24 @@ object ConfigCodec {
                 }
             }
 
+            val trafficOverlayCfg = obj.optJSONObject("trafficOverlay")?.let { t ->
+                TrafficOverlayConfig(
+                    enabled = t.optBoolean("enabled", false),
+                    style = TrafficOverlayStyle.fromName(t.optString("style")),
+                    layout = TrafficOverlayLayout.fromName(t.optString("layout")),
+                    touchThrough = t.optBoolean("touchThrough", false),
+                    showTopApp = t.optBoolean("showTopApp", true),
+                    hideWhenIdle = t.optBoolean("hideWhenIdle", false),
+                    hideInLandscape = t.optBoolean("hideInLandscape", true),
+                    snapToEdge = t.optBoolean("snapToEdge", true),
+                    fontSizeSp = t.optInt("fontSizeSp", 11).coerceIn(8, 16),
+                    opacityPercent = t.optInt("opacityPercent", 88).coerceIn(25, 100),
+                    refreshIntervalMs = t.optInt("refreshIntervalMs", 1000).coerceIn(500, 3000),
+                    posXDp = t.optInt("posXDp", 18).coerceIn(0, 600),
+                    posYDp = t.optInt("posYDp", 46).coerceIn(0, 1200)
+                )
+            } ?: TrafficOverlayConfig()
+
             NoctisConfig(
                 oneKeyBoostFreezeAppEnabled = obj.optBoolean("oneKeyBoostFreezeAppEnabled", false),
                 smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
@@ -589,6 +629,7 @@ object ConfigCodec {
                 telemetryRetentionDays = obj.optInt("telemetryRetentionDays", 30).coerceIn(7, 180),
                 insightLockedPkgs = decodeStringSet(obj.optJSONArray("insightLockedPkgs")),
                 insightDismissedKeys = decodeStringSet(obj.optJSONArray("insightDismissedKeys")),
+                trafficOverlay = trafficOverlayCfg,
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {

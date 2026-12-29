@@ -1,0 +1,98 @@
+package io.github.noctis
+
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.TrafficOverlayConfig
+import io.github.noctis.model.TrafficOverlayLayout
+import io.github.noctis.model.TrafficOverlayStyle
+import io.github.noctis.model.TrafficStatsFormatter
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TrafficMonitorTest {
+
+    @Test
+    fun procNetDevParserDeduplicatesAggregateAndTunnelInterfaces() {
+        val sample = """
+            Inter-|   Receive                                                |  Transmit
+             face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+                lo: 1716884798  701277    0    0    0     0          0         0 1716884798  701277    0    0    0     0       0          0
+            dummy0:       0       0    0    0    0     0          0         0     4480      64    0    0    0     0       0          0
+            rmnet_ipa0: 182148226  321143    0    0    0     0          0         0 136814986  415117    0    0    0     0       0          0
+            rmnet_data0:   26000     308    0    0    0     0          0         0     6000      80    0    0    0     0       0          0
+            r_rmnet_data0:  6072      69    0    0    0     0          0         0    14631     102    0    0    0     0       0          0
+             wlan0:  500000    1000    0    0    0     0          0         0   200000     500    0    0    0     0       0          0
+              utun:  500000    1000    0    0    0     0          0         0   200000     500    0    0    0     0       0          0
+              tun0:  100000     200    0    0    0     0          0         0    50000     100    0    0    0     0       0          0
+        """.trimIndent()
+
+        assertFalse(TrafficStatsFormatter.isCountablePhysicalInterface("lo"))
+        assertFalse(TrafficStatsFormatter.isCountablePhysicalInterface("rmnet_ipa0"))
+        assertFalse(TrafficStatsFormatter.isCountablePhysicalInterface("r_rmnet_data0"))
+        assertFalse(TrafficStatsFormatter.isCountablePhysicalInterface("utun"))
+        assertFalse(TrafficStatsFormatter.isCountablePhysicalInterface("tun0"))
+        assertTrue(TrafficStatsFormatter.isCountablePhysicalInterface("wlan0"))
+        assertTrue(TrafficStatsFormatter.isCountablePhysicalInterface("rmnet_data0"))
+
+        val (rx, tx) = TrafficStatsFormatter.parseProcNetDev(sample)
+        assertEquals(526_000L, rx)
+        assertEquals(206_000L, tx)
+    }
+
+    @Test
+    fun safeRateCalculationGuardsResetsAndSleepGaps() {
+        assertEquals(2048L, TrafficStatsFormatter.computeSafeRate(1000L, 3048L, 1000L))
+        assertEquals(4096L, TrafficStatsFormatter.computeSafeRate(1000L, 3048L, 500L))
+        // Counter wrap / reset -> 0
+        assertEquals(0L, TrafficStatsFormatter.computeSafeRate(5000L, 1000L, 1000L))
+        // Sleep wake-up gap (>15s) -> 0 (no fake spike)
+        assertEquals(0L, TrafficStatsFormatter.computeSafeRate(1000L, 900_000L, 30_000L))
+        // Too-short interval (<200ms) -> 0
+        assertEquals(0L, TrafficStatsFormatter.computeSafeRate(1000L, 2000L, 50L))
+    }
+
+    @Test
+    fun speedAndBytesFormattingProducesCrispUnits() {
+        assertEquals("0 B/s", TrafficStatsFormatter.formatSpeed(0L))
+        assertEquals("512B", TrafficStatsFormatter.formatSpeed(512L, compact = true))
+        assertEquals("12.5 KB/s", TrafficStatsFormatter.formatSpeed(12_800L))
+        assertEquals("12.5K", TrafficStatsFormatter.formatSpeed(12_800L, compact = true))
+        assertEquals("250K", TrafficStatsFormatter.formatSpeed(250 * 1024L, compact = true))
+        assertEquals("2.5 MB/s", TrafficStatsFormatter.formatSpeed((2.5 * 1024 * 1024).toLong()))
+        assertEquals("2.5M", TrafficStatsFormatter.formatSpeed((2.5 * 1024 * 1024).toLong(), compact = true))
+
+        assertEquals("500 B", TrafficStatsFormatter.formatBytes(500L))
+        assertEquals("1.5 MB", TrafficStatsFormatter.formatBytes((1.5 * 1024 * 1024).toLong()))
+        assertEquals("2.00 GB", TrafficStatsFormatter.formatBytes(2L * 1024L * 1024L * 1024L))
+    }
+
+    @Test
+    fun configCodecRoundTripsTrafficOverlayConfigAndDefaultsLegacyJson() {
+        val custom = NoctisConfig(
+            trafficOverlay = TrafficOverlayConfig(
+                enabled = true,
+                style = TrafficOverlayStyle.STATUS_BAR,
+                layout = TrafficOverlayLayout.SINGLE_BOTH,
+                touchThrough = true,
+                showTopApp = false,
+                hideWhenIdle = true,
+                hideInLandscape = false,
+                snapToEdge = false,
+                fontSizeSp = 10,
+                opacityPercent = 75,
+                refreshIntervalMs = 1500,
+                posXDp = 120,
+                posYDp = 12
+            )
+        )
+        val encoded = ConfigCodec.encodeConfig(custom)
+        val decoded = ConfigCodec.decodeConfig(encoded)
+        assertEquals(custom.trafficOverlay, decoded.trafficOverlay)
+
+        // Legacy JSON without trafficOverlay field falls back cleanly to defaults
+        val legacyDecoded = ConfigCodec.decodeConfig("""{"schemaVersion":3}""")
+        assertEquals(TrafficOverlayConfig(), legacyDecoded.trafficOverlay)
+    }
+}

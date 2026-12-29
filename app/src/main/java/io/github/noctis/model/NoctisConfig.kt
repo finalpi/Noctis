@@ -171,6 +171,9 @@ data class NoctisConfig(
     val insightLockedPkgs: Set<String> = emptySet(),
     val insightDismissedKeys: Set<String> = emptySet(),
 
+    // 25. System Native Floating Traffic Monitor (系统原生流量悬浮窗)
+    val trafficOverlay: TrafficOverlayConfig = TrafficOverlayConfig(),
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =

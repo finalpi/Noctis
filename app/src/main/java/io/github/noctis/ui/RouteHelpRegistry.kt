@@ -82,6 +82,17 @@ object RouteHelpRegistry {
                 "点击单个应用可进入详情，针对单个后台服务或组件做精细控制。"
             )
         )
+        FeatureRoute.TRAFFIC_MONITOR -> RouteGuide(
+            key = "traffic_monitor",
+            title = "流量悬浮窗说明",
+            brief = "由系统服务原生渲染的实时网速悬浮窗，支持状态栏停靠（触摸穿透）与自由拖动胶囊双模式。",
+            bullets = listOf(
+                "无需额外申请悬浮窗权限，无常驻通知栏图标；息屏自动停止采样，亮屏自动恢复。",
+                "自由拖动模式下支持手指拖动调位、边缘吸附，单击悬浮窗可直接打开实时应用流量榜。",
+                "状态栏停靠模式默认开启触摸穿透，不遮挡状态栏下拉与顶部点击，可通过下方 X/Y 滑块微调到状态栏空位。",
+                "实时应用流量榜基于系统层逐 UID 流量计数，可直接定位正在后台跑流量的应用并一键强停或冻结。"
+            )
+        )
         FeatureRoute.SMART_FREEZE, FeatureRoute.SMART_STANDBY -> RouteGuide(
             key = "freeze_standby",
             title = "冻结与休眠说明",

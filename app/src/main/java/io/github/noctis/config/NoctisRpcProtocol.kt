@@ -89,6 +89,7 @@ object NoctisRpcProtocol {
     const val CMD_MEM_CLEAN_CHILDREN = "mem_clean_children"
     const val CMD_MEM_DEXOPT = "mem_dexopt"
     const val CMD_DRAIN_TELEMETRY = "drain_telemetry"
+    const val CMD_TRAFFIC_SNAPSHOT = "traffic_snapshot"
 
     val MEDIA_PROVIDER_PACKAGES: Set<String> = setOf(
         "com.android.providers.media.module",
