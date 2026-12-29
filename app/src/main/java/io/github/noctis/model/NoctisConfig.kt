@@ -174,8 +174,9 @@ data class NoctisConfig(
     // 25. System Native Floating Traffic Monitor (系统原生流量悬浮窗)
     val trafficOverlay: TrafficOverlayConfig = TrafficOverlayConfig(),
 
-    // 26. Editable Home Dashboard Widgets (可编辑首页卡片列表与顺序)
+    // 26. Editable Home Dashboard Widgets (可编辑首页卡片列表、顺序与全宽偏好)
     val homeWidgets: List<HomeWidgetId> = HomeWidgetId.DEFAULT_ORDER,
+    val homeWideWidgets: Set<HomeWidgetId> = emptySet(),
 
     val updatedAtMs: Long = 0L
 ) {

@@ -1268,7 +1268,7 @@ private fun ProxyIconPreviewBox(
                     .size(badgeSize)
                     .clip(CircleShape)
                     .background(Color(0xFF0B101C))
-                    .border(1.dp, Color(0xFFE2E8F0), CircleShape),
+                    .border(0.9.dp, Color(0xFF334155), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 AppIconImage(

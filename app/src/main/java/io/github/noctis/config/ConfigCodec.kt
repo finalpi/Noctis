@@ -320,6 +320,7 @@ object ConfigCodec {
         )
 
         obj.put("homeWidgets", JSONArray(HomeWidgetId.sanitize(config.homeWidgets).map { it.name }))
+        obj.put("homeWideWidgets", JSONArray(config.homeWideWidgets.map { it.name }.sorted()))
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -659,6 +660,18 @@ object ConfigCodec {
                             }
                         }
                         HomeWidgetId.sanitize(parsed)
+                    }
+                },
+                homeWideWidgets = run {
+                    val arr = obj.optJSONArray("homeWideWidgets")
+                    if (arr == null || arr.length() == 0) {
+                        emptySet()
+                    } else {
+                        buildSet {
+                            for (i in 0 until arr.length()) {
+                                HomeWidgetId.fromNameOrNull(arr.optString(i))?.let(::add)
+                            }
+                        }
                     }
                 },
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)

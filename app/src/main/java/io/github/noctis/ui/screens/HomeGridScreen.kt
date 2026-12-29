@@ -20,6 +20,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,7 +30,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,17 +44,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Article
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AcUnit
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Lan
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PauseCircleOutline
 import androidx.compose.material.icons.outlined.PushPin
@@ -80,26 +80,38 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.github.noctis.BuildConfig
 import io.github.noctis.model.HomeWidgetId
+import io.github.noctis.model.RenderedHomeWidget
 import io.github.noctis.model.TrafficStatsFormatter
 import io.github.noctis.root.RootProcessController
+import io.github.noctis.root.SystemOverviewStats
 import io.github.noctis.service.LanConfigServer
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.FreezeDrawerActivity
@@ -115,7 +127,6 @@ import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
-import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisFlipCardEntrance
 import io.github.noctis.ui.theme.NoctisMotion
 import io.github.noctis.ui.theme.NoctisSwitchRow
@@ -123,12 +134,12 @@ import io.github.noctis.ui.theme.noctisCardGesture
 import kotlinx.coroutines.delay
 
 /**
- * Editable, FlClash-inspired Noctis Home Dashboard:
- * - No cluttered kernel status banner at top (clean larger Hero Telemetry card)
- * - Uniform calm card surfaces (no misleading "selected" highlight on One-Key Boost)
- * - Consistent interaction: Single Tap = direct action/navigation, Long Press = secondary settings sheet
- * - Unified nonlinear 3D flip entrance & trigger impulse across every card
- * - Edit Mode: add/remove/reorder widgets with smooth grid item spring animations
+ * True FlClash-style Editable Home Dashboard:
+ * - Zero orphan half-width gaps: auto full-width tiling packer guarantees every row fills 100% width.
+ * - Dual redesigned layouts (Half-width square & Full-width horizontal wide) for every card.
+ * - Edit Mode: continuous out-of-phase jiggle/wobble animation, real direct finger drag-and-drop
+ *   reordering with live swap, one-tap Half/Full width toggle, and inline bottom "Add Widgets" tray.
+ * - Normal Mode: Single tap = immediate primary action/open, Long press = secondary settings sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,12 +148,11 @@ fun HomeGridScreen(
     vm: MainViewModel,
     onNavigate: (FeatureRoute) -> Unit,
     editMode: Boolean = false,
-    showAddWidgetSheet: Boolean = false,
-    onDismissAddWidgetSheet: () -> Unit = {},
     showSettingsSheet: Boolean = false,
     onSetShowSettingsSheet: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val ext = LocalNoctisColors.current
     val cfg = state.config
     val lanState by LanConfigServer.state.collectAsState()
@@ -159,23 +169,57 @@ fun HomeGridScreen(
     var freezeFlipSeed by remember { mutableIntStateOf(0) }
     var editToggleSeed by remember { mutableIntStateOf(0) }
 
+    // Local live order buffer so drag-and-drop swaps are instant 60fps without waiting on disk IO
+    var liveOrder by remember { mutableStateOf(HomeWidgetId.sanitize(cfg.homeWidgets)) }
+    var draggingId by remember { mutableStateOf<HomeWidgetId?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var pointerRootPos by remember { mutableStateOf(Offset.Zero) }
+    val itemBounds = remember { mutableStateMapOf<HomeWidgetId, Rect>() }
+
+    LaunchedEffect(cfg.homeWidgets) {
+        if (draggingId == null) {
+            liveOrder = HomeWidgetId.sanitize(cfg.homeWidgets)
+        }
+    }
+
     LaunchedEffect(editMode) {
         if (editMode) {
             longPressWidget = null
+        } else {
+            draggingId = null
+            dragOffsetX = 0f
+            dragOffsetY = 0f
         }
         editToggleSeed++
     }
 
-    val widgets = remember(cfg.homeWidgets) { HomeWidgetId.sanitize(cfg.homeWidgets) }
+    val renderedWidgets = remember(liveOrder, cfg.homeWideWidgets) {
+        HomeWidgetId.computeRenderedWidgets(liveOrder, cfg.homeWideWidgets)
+    }
+    val hiddenWidgets = remember(liveOrder) {
+        HomeWidgetId.entries.filterNot { it in liveOrder }
+    }
+
+    // Shared continuous wobble phase for all cards in edit mode
+    val wobbleTransition = rememberInfiniteTransition(label = "edit_wobble")
+    val wobbleAngle by wobbleTransition.animateFloat(
+        initialValue = -1.25f,
+        targetValue = 1.25f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 155, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "edit_wobble_deg"
+    )
 
     val cpuHistory = remember { mutableStateListOf<Float>() }
     val ov = state.systemOverview
     LaunchedEffect(ov.cpuPercent, ov.memUsedMb) {
         val sample = (ov.cpuPercent / 100f).coerceIn(0.04f, 1f)
         if (cpuHistory.isEmpty()) {
-            val base = sample
             listOf(0.86f, 0.94f, 0.90f, 1.04f, 0.96f, 1.0f).forEach { factor ->
-                cpuHistory.add((base * factor).coerceIn(0.04f, 1f))
+                cpuHistory.add((sample * factor).coerceIn(0.04f, 1f))
             }
         } else {
             cpuHistory.add(sample)
@@ -190,12 +234,12 @@ fun HomeGridScreen(
         }
     }
 
-    LaunchedEffect(state.hasBackend, widgets) {
+    LaunchedEffect(state.hasBackend, liveOrder) {
         if (!state.hasBackend) return@LaunchedEffect
         while (true) {
             delay(4000)
             vm.refreshHomeOverviewOnly()
-            if (HomeWidgetId.STAT_TRAFFIC in widgets) {
+            if (HomeWidgetId.STAT_TRAFFIC in liveOrder) {
                 vm.refreshTrafficSnapshot()
             }
         }
@@ -235,23 +279,42 @@ fun HomeGridScreen(
         else -> ext.frost
     }
 
-    fun moveWidget(index: Int, delta: Int) {
-        val target = index + delta
-        if (target !in widgets.indices) return
-        val mutable = widgets.toMutableList()
-        val item = mutable.removeAt(index)
-        mutable.add(target, item)
-        vm.updateHomeWidgets(mutable)
-    }
-
     fun removeWidget(id: HomeWidgetId) {
-        if (widgets.size <= 1) return
-        vm.updateHomeWidgets(widgets.filterNot { it == id })
+        if (liveOrder.size <= 1) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val next = liveOrder.filterNot { it == id }
+        liveOrder = next
+        vm.updateHomeWidgets(next)
     }
 
     fun addWidget(id: HomeWidgetId) {
-        if (id in widgets) return
-        vm.updateHomeWidgets(widgets + id)
+        if (id in liveOrder) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        val next = liveOrder + id
+        liveOrder = next
+        vm.updateHomeWidgets(next)
+    }
+
+    fun trySwapDraggedWithHitTarget(dragged: HomeWidgetId, fingerRoot: Offset) {
+        val fromIdx = liveOrder.indexOf(dragged)
+        if (fromIdx < 0) return
+        val hitEntry = itemBounds.entries.firstOrNull { (otherId, rect) ->
+            otherId != dragged && otherId in liveOrder && rect.contains(fingerRoot)
+        } ?: return
+        val toIdx = liveOrder.indexOf(hitEntry.key)
+        if (toIdx < 0 || toIdx == fromIdx) return
+
+        val oldRect = itemBounds[dragged]
+        val targetRect = hitEntry.value
+        val updated = liveOrder.toMutableList()
+        val item = updated.removeAt(fromIdx)
+        updated.add(toIdx, item)
+        liveOrder = updated
+        if (oldRect != null) {
+            dragOffsetX += (oldRect.center.x - targetRect.center.x)
+            dragOffsetY += (oldRect.center.y - targetRect.center.y)
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
     PullToRefreshBox(
@@ -266,437 +329,210 @@ fun HomeGridScreen(
     ) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
+            userScrollEnabled = draggingId == null,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (editMode) {
-                item(key = "home_edit_banner", span = { GridItemSpan(2) }) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "编辑首页卡片 · 点击箭头调序或右上角移除",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "${widgets.size} 项",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-
+            // Active Home Widgets (strictly tiled with zero orphan half-width gaps!)
             itemsIndexed(
-                items = widgets,
-                key = { _, widgetId -> widgetId.name },
-                span = { _, widgetId -> GridItemSpan(if (widgetId.fullWidth) 2 else 1) }
-            ) { index, widgetId ->
+                items = renderedWidgets,
+                key = { _, slot -> slot.id.name },
+                span = { _, slot -> GridItemSpan(if (slot.isFullWidth) 2 else 1) }
+            ) { index, slot ->
+                val widgetId = slot.id
+                val isDragging = draggingId == widgetId
                 val pulseSeed = when (widgetId) {
                     HomeWidgetId.QUICK_BOOST -> boostFlipSeed + editToggleSeed
                     HomeWidgetId.QUICK_FREEZE -> freezeFlipSeed + editToggleSeed
                     else -> editToggleSeed
                 }
+                val itemWobble = if (editMode && !isDragging) {
+                    if (index % 2 == 0) wobbleAngle else -wobbleAngle
+                } else 0f
+
+                val dragScale by animateFloatAsState(
+                    targetValue = when {
+                        isDragging -> 1.045f
+                        editMode -> 0.975f
+                        else -> 1f
+                    },
+                    animationSpec = NoctisMotion.pressSpring(),
+                    label = "drag_card_scale"
+                )
+
+                val itemModifier = Modifier
+                    .zIndex(if (isDragging) 20f else 0f)
+                    .onGloballyPositioned { coords ->
+                        itemBounds[widgetId] = coords.boundsInRoot()
+                    }
+                    .then(
+                        if (!isDragging) {
+                            Modifier.animateItem(
+                                fadeInSpec = tween(220, easing = NoctisMotion.NonlinearEasing),
+                                fadeOutSpec = tween(180, easing = NoctisMotion.NonlinearEasing),
+                                placementSpec = NoctisMotion.pressSpring()
+                            )
+                        } else Modifier
+                    )
+                    .graphicsLayer {
+                        translationX = if (isDragging) dragOffsetX else 0f
+                        translationY = if (isDragging) dragOffsetY else 0f
+                        rotationZ = itemWobble
+                        scaleX = dragScale
+                        scaleY = dragScale
+                    }
+                    .then(
+                        if (editMode) {
+                            Modifier.pointerInput(widgetId, editMode) {
+                                detectDragGestures(
+                                    onDragStart = { localOffset ->
+                                        val rect = itemBounds[widgetId]
+                                        draggingId = widgetId
+                                        dragOffsetX = 0f
+                                        dragOffsetY = 0f
+                                        pointerRootPos = if (rect != null) {
+                                            Offset(rect.left + localOffset.x, rect.top + localOffset.y)
+                                        } else Offset.Zero
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetX += dragAmount.x
+                                        dragOffsetY += dragAmount.y
+                                        pointerRootPos += dragAmount
+                                        trySwapDraggedWithHitTarget(widgetId, pointerRootPos)
+                                    },
+                                    onDragEnd = {
+                                        val committed = liveOrder
+                                        draggingId = null
+                                        dragOffsetX = 0f
+                                        dragOffsetY = 0f
+                                        vm.updateHomeWidgets(committed)
+                                    },
+                                    onDragCancel = {
+                                        draggingId = null
+                                        dragOffsetX = 0f
+                                        dragOffsetY = 0f
+                                        liveOrder = HomeWidgetId.sanitize(cfg.homeWidgets)
+                                    }
+                                )
+                            }
+                        } else Modifier
+                    )
 
                 NoctisFlipCardEntrance(
                     index = index,
                     flipPulse = pulseSeed,
-                    modifier = Modifier.animateItem(
-                        fadeInSpec = tween(220, easing = NoctisMotion.NonlinearEasing),
-                        fadeOutSpec = tween(180, easing = NoctisMotion.NonlinearEasing),
-                        placementSpec = NoctisMotion.pressSpring()
-                    )
+                    modifier = itemModifier
                 ) {
-                    EditableWidgetFrame(
+                    FlClashEditableCardFrame(
                         editMode = editMode,
-                        canMoveBack = index > 0,
-                        canMoveForward = index < widgets.lastIndex,
-                        canRemove = widgets.size > 1,
-                        onMoveBack = { moveWidget(index, -1) },
-                        onMoveForward = { moveWidget(index, +1) },
+                        isDragging = isDragging,
+                        canToggleWidth = !widgetId.alwaysFullWidth,
+                        isCurrentlyFullWidth = slot.isFullWidth,
+                        canRemove = liveOrder.size > 1,
+                        onToggleWidth = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            vm.toggleHomeWidgetWide(widgetId)
+                        },
                         onRemove = { removeWidget(widgetId) }
                     ) {
-                        when (widgetId) {
-                            HomeWidgetId.SYSTEM_TELEMETRY -> {
-                                HeroTelemetryCard(
-                                    ov = ov,
-                                    animatedCpu = animatedCpu,
-                                    cpuHistory = cpuHistory.toList(),
-                                    heroAccent = heroAccent,
-                                    busy = state.busy,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.SYSTEM_TELEMETRY }
-                                )
-                            }
+                        RenderHomeWidgetCard(
+                            slot = slot,
+                            state = state,
+                            ov = ov,
+                            animatedCpu = animatedCpu,
+                            animatedFrozen = animatedFrozen,
+                            animatedRunning = animatedRunning,
+                            animatedBgRestrict = animatedBgRestrict,
+                            activeFreezeCount = activeFreezeCount,
+                            frozenCount = frozenCount,
+                            cpuHistory = cpuHistory.toList(),
+                            heroAccent = heroAccent,
+                            lanState = lanState,
+                            editMode = editMode,
+                            onBoost = {
+                                boostFlipSeed++
+                                vm.runOneKeyBoost()
+                            },
+                            onFreezeAll = {
+                                freezeFlipSeed++
+                                vm.freezeAllSmartFreeze()
+                            },
+                            onOpenDrawer = {
+                                context.startActivity(Intent(context, FreezeDrawerActivity::class.java))
+                            },
+                            onNavigate = onNavigate,
+                            onLongPress = { longPressWidget = it }
+                        )
+                    }
+                }
+            }
 
-                            HomeWidgetId.QUICK_BOOST -> {
-                                UniformQuickActionCard(
-                                    title = if (state.busy) "正在加速..." else "一键加速",
-                                    subtitle = if (ov.memAvailMb > 0) {
-                                        "可用 ${RootProcessController.formatMemMb(ov.memAvailMb)}"
-                                    } else "释放后台内存",
-                                    icon = Icons.Outlined.RocketLaunch,
-                                    iconTint = ext.frost,
-                                    enabled = !editMode && !state.busy,
-                                    onClick = {
-                                        boostFlipSeed++
-                                        vm.runOneKeyBoost()
-                                    },
-                                    onLongClick = { longPressWidget = HomeWidgetId.QUICK_BOOST }
-                                )
-                            }
+            // FlClash-style INLINE bottom "Add Widgets" tray (visible ONLY in Edit Mode!)
+            if (editMode) {
+                item(key = "inline_add_divider", span = { GridItemSpan(2) }) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(0.8.dp)
+                                .background(ext.cardBorder)
+                        )
+                        Text(
+                            text = if (hiddenWidgets.isNotEmpty()) {
+                                "点击下方组件添加到首页 (${hiddenWidgets.size})"
+                            } else {
+                                "全部组件均已在首页展示"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(0.8.dp)
+                                .background(ext.cardBorder)
+                        )
+                    }
+                }
 
-                            HomeWidgetId.QUICK_FREEZE -> {
-                                val hasTargets = activeFreezeCount > 0
-                                val crystalAngle = if (hasTargets || state.busy) {
-                                    val infinite = rememberInfiniteTransition(label = "frost_crystal")
-                                    infinite.animateFloat(
-                                        initialValue = 0f,
-                                        targetValue = 360f,
-                                        animationSpec = infiniteRepeatable(
-                                            animation = tween(durationMillis = 16_000, easing = LinearEasing),
-                                            repeatMode = RepeatMode.Restart
-                                        ),
-                                        label = "frost_spin"
-                                    ).value
-                                } else 0f
-                                val tintColor by animateColorAsState(
-                                    targetValue = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    animationSpec = tween(260),
-                                    label = "freeze_tint"
-                                )
-                                UniformQuickActionCard(
-                                    title = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
-                                    subtitle = if (cfg.smartFreezePkgs.isNotEmpty()) {
-                                        "名单共 ${cfg.smartFreezePkgs.size} 个"
-                                    } else "暂未添加冻结",
-                                    icon = Icons.Outlined.AcUnit,
-                                    iconTint = tintColor,
-                                    iconRotation = crystalAngle,
-                                    enabled = !editMode && !state.busy,
-                                    onClick = {
-                                        freezeFlipSeed++
-                                        vm.freezeAllSmartFreeze()
-                                    },
-                                    onLongClick = { longPressWidget = HomeWidgetId.QUICK_FREEZE }
-                                )
-                            }
-
-                            HomeWidgetId.QUICK_DRAWER -> {
-                                UniformQuickActionCard(
-                                    title = "冻结抽屉",
-                                    subtitle = "${cfg.smartFreezePkgs.size} 个受管应用",
-                                    icon = Icons.Outlined.Apps,
-                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = {
-                                        context.startActivity(Intent(context, FreezeDrawerActivity::class.java))
-                                    },
-                                    onLongClick = { longPressWidget = HomeWidgetId.QUICK_DRAWER }
-                                )
-                            }
-
-                            HomeWidgetId.QUICK_PRESETS -> {
-                                UniformQuickActionCard(
-                                    title = "优化预设",
-                                    subtitle = "${6 + cfg.customTemplates.size} 套模板方案",
-                                    icon = Icons.Outlined.AutoAwesome,
-                                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.QUICK_PRESETS }
-                                )
-                            }
-
-                            HomeWidgetId.STAT_FREEZE -> {
-                                val freezeTotal = cfg.smartFreezePkgs.size.coerceAtLeast(1)
-                                val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / freezeTotal)
-                                BentoMetricCard(
-                                    title = "智能冻结",
-                                    primaryText = "$animatedFrozen / ${cfg.smartFreezePkgs.size}",
-                                    subtitle = if (activeFreezeCount > 0) "$activeFreezeCount 个运行待冻" else "名单已全部休眠",
-                                    icon = Icons.Outlined.AcUnit,
-                                    accent = ext.frost,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.SMART_FREEZE) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_FREEZE }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = freezeRatio,
-                                        primaryColor = ext.frost,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_PROCESS -> {
-                                val activeProcs = state.runningApps.size
-                                val cachedProcs = state.cachedApps.size
-                                val totalProcs = (activeProcs + cachedProcs).coerceAtLeast(1)
-                                BentoMetricCard(
-                                    title = "运行进程",
-                                    primaryText = "$animatedRunning",
-                                    subtitle = "活跃 $activeProcs · 缓存 $cachedProcs",
-                                    icon = Icons.Outlined.Memory,
-                                    accent = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_PROCESS }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = activeProcs.toFloat() / totalProcs,
-                                        primaryColor = ext.frost,
-                                        secondaryFraction = cachedProcs.toFloat() / totalProcs,
-                                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_BG_CONTROL -> {
-                                val totalRules = (cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size).coerceAtLeast(1)
-                                BentoMetricCard(
-                                    title = "后台治理",
-                                    primaryText = "$animatedBgRestrict",
-                                    subtitle = "自启 ${cfg.startBlockPkgs.size} · 常驻 ${cfg.residentPkgs.size}",
-                                    icon = Icons.Outlined.PauseCircleOutline,
-                                    accent = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_BG_CONTROL }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = cfg.bgRestrictPkgs.size.toFloat() / totalRules,
-                                        primaryColor = ext.frost,
-                                        secondaryFraction = cfg.startBlockPkgs.size.toFloat() / totalRules,
-                                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_VIRTUAL_GALLERY -> {
-                                val activeTempCount = remember(cfg.virtualGalleryTempItems) {
-                                    cfg.virtualGalleryTempItems.count { it.isActive() }
-                                }
-                                BentoMetricCard(
-                                    title = "虚拟相册",
-                                    primaryText = if (cfg.virtualGalleryEnabled) "守护中" else "未开启",
-                                    primaryTextColor = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · $activeTempCount 临时放行",
-                                    icon = Icons.Outlined.Shield,
-                                    accent = if (cfg.virtualGalleryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_VIRTUAL_GALLERY }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = if (cfg.virtualGalleryEnabled) 1f else 0f,
-                                        primaryColor = ext.emerald,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_TRAFFIC -> {
-                                val snap = state.trafficSnapshot
-                                val down = snap?.rxBytesPerSec ?: 0L
-                                val up = snap?.txBytesPerSec ?: 0L
-                                BentoMetricCard(
-                                    title = "流量悬浮窗",
-                                    primaryText = if (cfg.trafficOverlay.enabled) {
-                                        TrafficStatsFormatter.formatSpeed(down + up, compact = true)
-                                    } else "已关闭",
-                                    primaryTextColor = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    subtitle = if (snap != null) {
-                                        "今日 ${TrafficStatsFormatter.formatBytes(snap.todayTotalBytes)}"
-                                    } else "实时网速与流量榜",
-                                    icon = Icons.Outlined.Speed,
-                                    accent = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.TRAFFIC_MONITOR) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_TRAFFIC }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = if (cfg.trafficOverlay.enabled) 1f else 0f,
-                                        primaryColor = ext.frost,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_MEMORY_OPT -> {
-                                val autoOn = cfg.memAutoTrimOnScreenOff || cfg.memAutoCleanChildOnScreenOff
-                                BentoMetricCard(
-                                    title = "内存深度优化",
-                                    primaryText = if (autoOn) "自动" else "手动",
-                                    primaryTextColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    subtitle = "ZRAM · 子进程 · ART",
-                                    icon = Icons.Outlined.Memory,
-                                    accent = if (autoOn) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_MEMORY_OPT }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = if (autoOn) 1f else 0.25f,
-                                        primaryColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_INSIGHTS -> {
-                                BentoMetricCard(
-                                    title = "行为洞察",
-                                    primaryText = if (cfg.telemetryEnabled) "${cfg.telemetryRetentionDays}天" else "暂停",
-                                    primaryTextColor = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    subtitle = "本地习惯与掉电溯源",
-                                    icon = Icons.Outlined.Insights,
-                                    accent = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.BEHAVIOR_INSIGHTS) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_INSIGHTS }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = if (cfg.telemetryEnabled) 1f else 0f,
-                                        primaryColor = ext.frost,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-
-                            HomeWidgetId.STAT_LAN_SYNC -> {
-                                BentoMetricCard(
-                                    title = "局域网服务",
-                                    primaryText = if (lanState.running) "运行中" else "未启动",
-                                    primaryTextColor = if (lanState.running) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    subtitle = if (lanState.running) {
-                                        lanState.urls.firstOrNull()?.removePrefix("http://") ?: "端口 ${lanState.port}"
-                                    } else "供 AI 读写配置",
-                                    icon = Icons.Outlined.Lan,
-                                    accent = if (lanState.running) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    enabled = !editMode,
-                                    onClick = { onNavigate(FeatureRoute.LAN_SYNC) },
-                                    onLongClick = { longPressWidget = HomeWidgetId.STAT_LAN_SYNC }
-                                ) {
-                                    AnimatedBentoMetricBar(
-                                        primaryFraction = if (lanState.running) 1f else 0f,
-                                        primaryColor = ext.emerald,
-                                        height = 5.5.dp
-                                    )
-                                }
-                            }
-                        }
+                if (hiddenWidgets.isNotEmpty()) {
+                    val hiddenPacked = HomeWidgetId.computeRenderedWidgets(hiddenWidgets)
+                    itemsIndexed(
+                        items = hiddenPacked,
+                        key = { _, h -> "add_${h.id.name}" },
+                        span = { _, h -> GridItemSpan(if (h.isFullWidth) 2 else 1) }
+                    ) { idx, hiddenSlot ->
+                        InlineAddWidgetTile(
+                            widgetId = hiddenSlot.id,
+                            isFullWidth = hiddenSlot.isFullWidth,
+                            onAdd = { addWidget(hiddenSlot.id) },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(220, easing = NoctisMotion.NonlinearEasing),
+                                fadeOutSpec = tween(180, easing = NoctisMotion.NonlinearEasing),
+                                placementSpec = NoctisMotion.pressSpring()
+                            )
+                        )
                     }
                 }
             }
 
             item(key = "home_bottom_spacer", span = { GridItemSpan(2) }) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
             }
         }
     }
 
-    // Add Widget BottomSheet (FlClash-style catalog of hidden widgets)
-    if (showAddWidgetSheet) {
-        val available = HomeWidgetId.entries.filterNot { it in widgets }
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onDismissAddWidgetSheet,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("添加首页卡片", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (available.isEmpty()) {
-                    NoctisEmptyState(
-                        title = "全部卡片已添加到首页",
-                        subtitle = "你可以在编辑模式下移除不需要的卡片"
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        available.forEach { item ->
-                            NoctisCard(
-                                modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = 15.dp,
-                                onClick = {
-                                    addWidget(item)
-                                    if (available.size == 1) onDismissAddWidgetSheet()
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = widgetIconFor(item),
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(item.title, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            item.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Icon(
-                                        Icons.Outlined.Add,
-                                        contentDescription = "添加",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-        }
-    }
-
-    // Unified Long-Press Secondary Settings BottomSheet for EVERY Home card!
+    // Unified Long-Press Secondary Settings BottomSheet for EVERY Home card
     longPressWidget?.let { target ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -1191,7 +1027,6 @@ fun HomeGridScreen(
         )
     }
 
-    // Legacy Config Migration Confirmation BottomSheet
     state.legacyImportPreview?.let { preview ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -1239,6 +1074,294 @@ fun HomeGridScreen(
     }
 }
 
+@Composable
+private fun RenderHomeWidgetCard(
+    slot: RenderedHomeWidget,
+    state: MainUiState,
+    ov: SystemOverviewStats,
+    animatedCpu: Int,
+    animatedFrozen: Int,
+    animatedRunning: Int,
+    animatedBgRestrict: Int,
+    activeFreezeCount: Int,
+    frozenCount: Int,
+    cpuHistory: List<Float>,
+    heroAccent: Color,
+    lanState: io.github.noctis.service.LanServerState,
+    editMode: Boolean,
+    onBoost: () -> Unit,
+    onFreezeAll: () -> Unit,
+    onOpenDrawer: () -> Unit,
+    onNavigate: (FeatureRoute) -> Unit,
+    onLongPress: (HomeWidgetId) -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    val cfg = state.config
+    val full = slot.isFullWidth
+
+    when (slot.id) {
+        HomeWidgetId.SYSTEM_TELEMETRY -> {
+            HeroTelemetryCard(
+                ov = ov,
+                animatedCpu = animatedCpu,
+                cpuHistory = cpuHistory,
+                heroAccent = heroAccent,
+                busy = state.busy,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
+                onLongClick = { onLongPress(HomeWidgetId.SYSTEM_TELEMETRY) }
+            )
+        }
+
+        HomeWidgetId.QUICK_BOOST -> {
+            val memFrac = if (ov.memTotalMb > 0) (ov.memAvailMb.toFloat() / ov.memTotalMb).coerceIn(0.08f, 1f) else 0.5f
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = if (state.busy) "正在加速..." else "一键加速",
+                subtitle = if (ov.memAvailMb > 0) "可用 ${RootProcessController.formatMemMb(ov.memAvailMb)} · 长按设置" else "释放后台内存 · 长按设置",
+                metricText = if (ov.memAvailMb > 0) RootProcessController.formatMemMb(ov.memAvailMb) else "就绪",
+                metricColor = ext.frost,
+                icon = Icons.Outlined.RocketLaunch,
+                iconTint = ext.frost,
+                primaryProgress = memFrac,
+                primaryBarColor = ext.frost,
+                enabled = !editMode && !state.busy,
+                onClick = onBoost,
+                onLongClick = { onLongPress(HomeWidgetId.QUICK_BOOST) }
+            )
+        }
+
+        HomeWidgetId.QUICK_FREEZE -> {
+            val hasTargets = activeFreezeCount > 0
+            val crystalAngle = if (hasTargets || state.busy) {
+                val infinite = rememberInfiniteTransition(label = "frost_crystal")
+                infinite.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 16_000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "frost_spin"
+                ).value
+            } else 0f
+            val tintColor by animateColorAsState(
+                targetValue = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(260),
+                label = "freeze_tint"
+            )
+            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / cfg.smartFreezePkgs.size)
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
+                subtitle = if (cfg.smartFreezePkgs.isNotEmpty()) "名单共 ${cfg.smartFreezePkgs.size} 个 · 长按策略" else "暂未添加冻结",
+                metricText = "$animatedFrozen / ${cfg.smartFreezePkgs.size}",
+                metricColor = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.AcUnit,
+                iconTint = tintColor,
+                iconRotation = crystalAngle,
+                primaryProgress = freezeRatio,
+                primaryBarColor = ext.frost,
+                enabled = !editMode && !state.busy,
+                onClick = onFreezeAll,
+                onLongClick = { onLongPress(HomeWidgetId.QUICK_FREEZE) }
+            )
+        }
+
+        HomeWidgetId.QUICK_DRAWER -> {
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "冻结抽屉",
+                subtitle = "${cfg.smartFreezePkgs.size} 个受管应用 · 点开秒醒",
+                metricText = "${cfg.smartFreezePkgs.size}",
+                metricColor = MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.Apps,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (cfg.smartFreezePkgs.isEmpty()) 0f else 1f,
+                primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                enabled = !editMode,
+                onClick = onOpenDrawer,
+                onLongClick = { onLongPress(HomeWidgetId.QUICK_DRAWER) }
+            )
+        }
+
+        HomeWidgetId.QUICK_PRESETS -> {
+            val tplCount = 6 + cfg.customTemplates.size
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "优化预设",
+                subtitle = "内置与自定义方案 · AI 导入",
+                metricText = "${tplCount} 套",
+                metricColor = MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.AutoAwesome,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = 0.7f,
+                primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) },
+                onLongClick = { onLongPress(HomeWidgetId.QUICK_PRESETS) }
+            )
+        }
+
+        HomeWidgetId.STAT_FREEZE -> {
+            val freezeTotal = cfg.smartFreezePkgs.size.coerceAtLeast(1)
+            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / freezeTotal)
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "智能冻结",
+                subtitle = if (activeFreezeCount > 0) "$activeFreezeCount 个运行待冻" else "名单已全部休眠",
+                metricText = "$animatedFrozen / ${cfg.smartFreezePkgs.size}",
+                metricColor = MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.AcUnit,
+                iconTint = ext.frost,
+                primaryProgress = freezeRatio,
+                primaryBarColor = ext.frost,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.SMART_FREEZE) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_FREEZE) }
+            )
+        }
+
+        HomeWidgetId.STAT_PROCESS -> {
+            val activeProcs = state.runningApps.size
+            val cachedProcs = state.cachedApps.size
+            val totalProcs = (activeProcs + cachedProcs).coerceAtLeast(1)
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "运行进程",
+                subtitle = "活跃 $activeProcs · 缓存 $cachedProcs",
+                metricText = "$animatedRunning",
+                metricColor = MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.Memory,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = activeProcs.toFloat() / totalProcs,
+                primaryBarColor = ext.frost,
+                secondaryProgress = cachedProcs.toFloat() / totalProcs,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_PROCESS) }
+            )
+        }
+
+        HomeWidgetId.STAT_BG_CONTROL -> {
+            val totalRules = (cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size).coerceAtLeast(1)
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "后台治理",
+                subtitle = "自启 ${cfg.startBlockPkgs.size} · 常驻 ${cfg.residentPkgs.size}",
+                metricText = "$animatedBgRestrict",
+                metricColor = MaterialTheme.colorScheme.onSurface,
+                icon = Icons.Outlined.PauseCircleOutline,
+                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = cfg.bgRestrictPkgs.size.toFloat() / totalRules,
+                primaryBarColor = ext.frost,
+                secondaryProgress = cfg.startBlockPkgs.size.toFloat() / totalRules,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_BG_CONTROL) }
+            )
+        }
+
+        HomeWidgetId.STAT_VIRTUAL_GALLERY -> {
+            val activeTempCount = remember(cfg.virtualGalleryTempItems) {
+                cfg.virtualGalleryTempItems.count { it.isActive() }
+            }
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "虚拟相册",
+                subtitle = "${cfg.virtualGalleryAllowedFolders.size} 目录 · $activeTempCount 临时放行",
+                metricText = if (cfg.virtualGalleryEnabled) "守护中" else "未开启",
+                metricColor = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.Shield,
+                iconTint = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (cfg.virtualGalleryEnabled) 1f else 0f,
+                primaryBarColor = ext.emerald,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_VIRTUAL_GALLERY) }
+            )
+        }
+
+        HomeWidgetId.STAT_TRAFFIC -> {
+            val snap = state.trafficSnapshot
+            val down = snap?.rxBytesPerSec ?: 0L
+            val up = snap?.txBytesPerSec ?: 0L
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "流量悬浮窗",
+                subtitle = if (snap != null) {
+                    "今日 ${TrafficStatsFormatter.formatBytes(snap.todayTotalBytes)} · ↓${TrafficStatsFormatter.formatSpeed(down, true)}"
+                } else "实时网速与流量榜",
+                metricText = if (cfg.trafficOverlay.enabled) {
+                    TrafficStatsFormatter.formatSpeed(down + up, compact = true)
+                } else "已关闭",
+                metricColor = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.Speed,
+                iconTint = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (cfg.trafficOverlay.enabled) 0.72f else 0f,
+                primaryBarColor = ext.frost,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.TRAFFIC_MONITOR) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_TRAFFIC) }
+            )
+        }
+
+        HomeWidgetId.STAT_MEMORY_OPT -> {
+            val autoOn = cfg.memAutoTrimOnScreenOff || cfg.memAutoCleanChildOnScreenOff
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "内存深度优化",
+                subtitle = "温和瘦身 · 子进程清理 · ART",
+                metricText = if (autoOn) "自动" else "手动",
+                metricColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.Memory,
+                iconTint = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (autoOn) 1f else 0.25f,
+                primaryBarColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_MEMORY_OPT) }
+            )
+        }
+
+        HomeWidgetId.STAT_INSIGHTS -> {
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "行为洞察",
+                subtitle = "纯本地习惯画像与掉电溯源",
+                metricText = if (cfg.telemetryEnabled) "${cfg.telemetryRetentionDays}天" else "暂停",
+                metricColor = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.Insights,
+                iconTint = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (cfg.telemetryEnabled) 0.8f else 0f,
+                primaryBarColor = ext.frost,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.BEHAVIOR_INSIGHTS) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_INSIGHTS) }
+            )
+        }
+
+        HomeWidgetId.STAT_LAN_SYNC -> {
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "局域网服务",
+                subtitle = if (lanState.running) {
+                    lanState.urls.firstOrNull()?.removePrefix("http://") ?: "端口 ${lanState.port}"
+                } else "局域网 AI 读写配置接口",
+                metricText = if (lanState.running) "运行中" else "未启动",
+                metricColor = if (lanState.running) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.Lan,
+                iconTint = if (lanState.running) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (lanState.running) 1f else 0f,
+                primaryBarColor = ext.emerald,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.LAN_SYNC) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_LAN_SYNC) }
+            )
+        }
+    }
+}
+
 private fun widgetIconFor(id: HomeWidgetId): ImageVector = when (id) {
     HomeWidgetId.SYSTEM_TELEMETRY -> Icons.Outlined.Memory
     HomeWidgetId.QUICK_BOOST -> Icons.Outlined.RocketLaunch
@@ -1256,54 +1379,86 @@ private fun widgetIconFor(id: HomeWidgetId): ImageVector = when (id) {
 }
 
 /**
- * FlClash-style editable card wrapper:
- * Gently scales down in edit mode, highlights border, and surfaces crisp corner remove & reorder controls.
+ * FlClash-style editable card frame:
+ * - Lifted shadow & crisp highlight border while being dragged
+ * - Top-left one-tap Half/Full width switch pill (when supported)
+ * - Top-right circular remove badge (×)
  */
 @Composable
-private fun EditableWidgetFrame(
+private fun FlClashEditableCardFrame(
     editMode: Boolean,
-    canMoveBack: Boolean,
-    canMoveForward: Boolean,
+    isDragging: Boolean,
+    canToggleWidth: Boolean,
+    isCurrentlyFullWidth: Boolean,
     canRemove: Boolean,
-    onMoveBack: () -> Unit,
-    onMoveForward: () -> Unit,
+    onToggleWidth: () -> Unit,
     onRemove: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    val editScale by animateFloatAsState(
-        targetValue = if (editMode) 0.965f else 1f,
-        animationSpec = NoctisMotion.pressSpring(),
-        label = "edit_card_scale"
-    )
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = editScale
-                scaleY = editScale
-            }
-    ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         content()
 
         if (editMode) {
-            // Subtle edit border overlay
             Surface(
                 modifier = Modifier.matchParentSize(),
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
-                border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.48f))
+                color = if (isDragging) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                } else {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.04f)
+                },
+                border = BorderStroke(
+                    width = if (isDragging) 1.6.dp else 1.dp,
+                    color = if (isDragging) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                    }
+                ),
+                shadowElevation = if (isDragging) 14.dp else 0.dp
             ) {}
 
-            // Top-right remove badge
-            if (canRemove) {
+            if (canToggleWidth && !isDragging) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.96f),
+                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable(onClick = onToggleWidth)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrentlyFullWidth) Icons.Outlined.CloseFullscreen else Icons.Outlined.OpenInFull,
+                            contentDescription = "切换尺寸",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = if (isCurrentlyFullWidth) "半宽" else "全宽",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            if (canRemove && !isDragging) {
                 Surface(
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.errorContainer,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
-                        .size(26.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onRemove)
                 ) {
@@ -1312,54 +1467,292 @@ private fun EditableWidgetFrame(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = "移除卡片",
                             tint = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                     }
                 }
             }
+        }
+    }
+}
 
-            // Bottom-center reorder pill (move earlier / later smoothly via animateItem)
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.94f),
-                border = BorderStroke(0.7.dp, LocalNoctisColors.current.cardBorder),
+/**
+ * Inline bottom "Add Widget" preview tile (FlClash style — tap directly to add to Home!).
+ */
+@Composable
+private fun InlineAddWidgetTile(
+    widgetId: HomeWidgetId,
+    isFullWidth: Boolean,
+    onAdd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ext = LocalNoctisColors.current
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isFullWidth) 72.dp else 76.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .clickable(onClick = onAdd),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(1.dp, ext.cardBorder)
+        ) {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 6.dp)
+                    .fillMaxSize()
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = widgetIconFor(widgetId),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = widgetId.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = widgetId.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(5.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onAdd)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = "添加",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Dual-layout redesigned dashboard card:
+ * - When [isFullWidth] is true: renders a spacious, balanced horizontal wide card (86.dp).
+ * - When [isFullWidth] is false: renders a strictly equal-height square Bento card (126.dp).
+ * Both modes share unified dark obsidian surface (zero confusing "selected" state).
+ */
+@Composable
+private fun AdaptiveDashboardCard(
+    isFullWidth: Boolean,
+    title: String,
+    subtitle: String,
+    metricText: String,
+    metricColor: Color,
+    icon: ImageVector,
+    iconTint: Color,
+    primaryProgress: Float,
+    primaryBarColor: Color,
+    enabled: Boolean,
+    secondaryProgress: Float = 0f,
+    iconRotation: Float = 0f,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    if (isFullWidth) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(86.dp)
+                .noctisCardGesture(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.8.dp, ext.cardBorder)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = iconRotation }
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.width(86.dp)
+                ) {
+                    Text(
+                        text = metricText,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = metricColor,
+                        maxLines = 1
+                    )
+                    AnimatedBentoMetricBar(
+                        primaryFraction = primaryProgress,
+                        primaryColor = primaryBarColor,
+                        secondaryFraction = secondaryProgress,
+                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        height = 5.dp
+                    )
+                }
+            }
+        }
+    } else {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(128.dp)
+                .noctisCardGesture(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.8.dp, ext.cardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(15.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canMoveBack, onClick = onMoveBack),
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-                            contentDescription = "前移",
-                            tint = if (canMoveBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(17.dp)
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer { rotationZ = iconRotation }
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = canMoveForward, onClick = onMoveForward),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                            contentDescription = "后移",
-                            tint = if (canMoveForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(17.dp)
+                    Text(
+                        text = metricText,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = metricColor,
+                        maxLines = 1
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    AnimatedContent(
+                        targetState = title,
+                        transitionSpec = {
+                            (fadeIn(tween(180)) + slideInVertically { it / 2 })
+                                .togetherWith(fadeOut(tween(140)) + slideOutVertically { -it / 2 })
+                        },
+                        label = "half_card_title"
+                    ) { txt ->
+                        Text(
+                            text = txt,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.5.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    AnimatedBentoMetricBar(
+                        primaryFraction = primaryProgress,
+                        primaryColor = primaryBarColor,
+                        secondaryFraction = secondaryProgress,
+                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        height = 5.dp
+                    )
                 }
             }
         }
@@ -1371,7 +1764,7 @@ private fun EditableWidgetFrame(
  */
 @Composable
 private fun HeroTelemetryCard(
-    ov: io.github.noctis.root.SystemOverviewStats,
+    ov: SystemOverviewStats,
     animatedCpu: Int,
     cpuHistory: List<Float>,
     heroAccent: Color,
@@ -1477,178 +1870,6 @@ private fun HeroTelemetryCard(
                         )
                     }
                 }
-            }
-        }
-    }
-}
-
-/**
- * Uniform enlarged quick action card (84.dp height):
- * All 4 action tiles share the exact same calm dark surface — no misleading "selected" blue background.
- * Tap = immediate action/open, Long-press = secondary settings menu.
- */
-@Composable
-private fun UniformQuickActionCard(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    iconTint: Color,
-    enabled: Boolean,
-    iconRotation: Float = 0f,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit
-) {
-    val ext = LocalNoctisColors.current
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(84.dp)
-            .noctisCardGesture(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, ext.cardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = iconTint,
-                    modifier = Modifier
-                        .size(21.dp)
-                        .graphicsLayer { rotationZ = iconRotation }
-                )
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                AnimatedContent(
-                    targetState = title,
-                    transitionSpec = {
-                        (fadeIn(tween(180)) + slideInVertically { it / 2 })
-                            .togetherWith(fadeOut(tween(140)) + slideOutVertically { -it / 2 })
-                    },
-                    label = "quick_card_title"
-                ) { labelText ->
-                    Text(
-                        text = labelText,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-/**
- * Uniform enlarged equal-height Bento Strategy Card (136.dp height).
- */
-@Composable
-private fun BentoMetricCard(
-    title: String,
-    primaryText: String,
-    subtitle: String,
-    icon: ImageVector,
-    accent: Color,
-    enabled: Boolean,
-    primaryTextColor: Color = MaterialTheme.colorScheme.onSurface,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    visualizer: @Composable () -> Unit
-) {
-    val ext = LocalNoctisColors.current
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(136.dp)
-            .noctisCardGesture(enabled = enabled, onClick = onClick, onLongClick = onLongClick),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.8.dp, ext.cardBorder)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, null, tint = accent, modifier = Modifier.size(19.dp))
-                }
-                Text(
-                    text = primaryText,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 17.sp,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = primaryTextColor,
-                    maxLines = 1
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                visualizer()
             }
         }
     }

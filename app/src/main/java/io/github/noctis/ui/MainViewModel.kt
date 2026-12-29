@@ -1040,6 +1040,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateConfig { it.copy(homeWidgets = sanitized) }
     }
 
+    fun toggleHomeWidgetWide(id: HomeWidgetId) {
+        if (id.alwaysFullWidth) return
+        updateConfig { cur ->
+            val next = if (id in cur.homeWideWidgets) cur.homeWideWidgets - id else cur.homeWideWidgets + id
+            cur.copy(homeWideWidgets = next)
+        }
+    }
+
+    fun resetHomeDashboard() {
+        updateConfig {
+            it.copy(
+                homeWidgets = HomeWidgetId.DEFAULT_ORDER,
+                homeWideWidgets = emptySet()
+            )
+        }
+    }
+
     // --- Recent Usage ---
     fun loadRecentUsage() {
         val st = _uiState.value

@@ -239,7 +239,6 @@ private fun NoctisRoot(
     val context = LocalContext.current
     var showHomeSettings by remember { mutableStateOf(false) }
     var homeEditMode by remember { mutableStateOf(false) }
-    var showAddHomeWidgetSheet by remember { mutableStateOf(false) }
     var activeHelpGuide by remember { mutableStateOf<RouteGuide?>(null) }
     var guideDismissVersion by remember { mutableIntStateOf(0) }
     var freezeHubTab by remember { mutableIntStateOf(0) } // 0 = 冻结, 1 = 休眠
@@ -257,7 +256,6 @@ private fun NoctisRoot(
         if (backStack.size == 1 && backStack.first() == route) return
         showFreezeToolsSheet = false
         homeEditMode = false
-        showAddHomeWidgetSheet = false
         transitionKind = NavTransitionKind.TAB
         backStack.clear()
         backStack.add(route)
@@ -266,7 +264,6 @@ private fun NoctisRoot(
     fun navigate(route: FeatureRoute) {
         showFreezeToolsSheet = false
         homeEditMode = false
-        showAddHomeWidgetSheet = false
         if (route in PRIMARY_ROUTES && backStack.size == 1) {
             selectTab(route)
             return
@@ -281,7 +278,6 @@ private fun NoctisRoot(
         showFreezeToolsSheet = false
         if (homeEditMode) {
             homeEditMode = false
-            showAddHomeWidgetSheet = false
             return
         }
         if (backStack.size > 1) {
@@ -325,54 +321,79 @@ private fun NoctisRoot(
                 title = {
                     when (currentRoute) {
                         FeatureRoute.HOME -> {
-                            val hasUpdate = state.updateInfo?.hasUpdate == true
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        if (hasUpdate) {
-                                            vm.openUpdateDialog()
-                                        } else {
-                                            vm.checkForUpdates(silent = false)
-                                        }
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Noctis",
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.ExtraBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = if (hasUpdate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    border = BorderStroke(
-                                        0.6.dp,
-                                        if (hasUpdate) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else LocalNoctisColors.current.cardBorder
-                                    )
+                            if (homeEditMode) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    Text(
+                                        text = "编辑首页",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
                                     ) {
                                         Text(
-                                            text = "v${BuildConfig.VERSION_NAME}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            color = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = "拖动换位",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                         )
-                                        if (hasUpdate) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(6.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            } else {
+                                val hasUpdate = state.updateInfo?.hasUpdate == true
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (hasUpdate) {
+                                                vm.openUpdateDialog()
+                                            } else {
+                                                vm.checkForUpdates(silent = false)
+                                            }
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Noctis",
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontWeight = FontWeight.ExtraBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = if (hasUpdate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        border = BorderStroke(
+                                            0.6.dp,
+                                            if (hasUpdate) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else LocalNoctisColors.current.cardBorder
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "v${BuildConfig.VERSION_NAME}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            if (hasUpdate) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -433,15 +454,7 @@ private fun NoctisRoot(
                             IconButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAddHomeWidgetSheet = true
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Add, contentDescription = "添加卡片")
-                            }
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    vm.updateHomeWidgets(HomeWidgetId.DEFAULT_ORDER)
+                                    vm.resetHomeDashboard()
                                 }
                             ) {
                                 Icon(Icons.Outlined.Restore, contentDescription = "恢复默认卡片")
@@ -450,7 +463,6 @@ private fun NoctisRoot(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     homeEditMode = false
-                                    showAddHomeWidgetSheet = false
                                 }
                             ) {
                                 Icon(
@@ -631,8 +643,6 @@ private fun NoctisRoot(
                                 vm = vm,
                                 onNavigate = ::navigate,
                                 editMode = homeEditMode,
-                                showAddWidgetSheet = showAddHomeWidgetSheet,
-                                onDismissAddWidgetSheet = { showAddHomeWidgetSheet = false },
                                 showSettingsSheet = showHomeSettings,
                                 onSetShowSettingsSheet = { showHomeSettings = it }
                             )

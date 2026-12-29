@@ -232,11 +232,11 @@ object ProxyAppManager {
             canvas.restoreToCount(saveCount)
         }
 
-        // Crisp subtle rim ring
+        // Subtle dark titanium rim bezel (no glaring white ring edge!)
         val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 226, 232, 240)
+            color = Color.argb(215, 45, 58, 82)
             style = Paint.Style.STROKE
-            strokeWidth = size * 0.015f
+            strokeWidth = size * 0.014f
         }
         canvas.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
     }
