@@ -2420,8 +2420,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun upsertGithubUpdateSource(source: GithubUpdateSource) {
-        updateGithubAutoUpdate { gh ->
+    fun upsertGithubUpdateSource(source: GithubUpdateSource, runImmediately: Boolean = false) {
+        val ctx = getApplication<Application>()
+        val updatedFullConfig = _uiState.updateAndGet { st ->
+            val gh = st.config.githubAutoUpdate
             val list = gh.sources.toMutableList()
             val idx = list.indexOfFirst { it.id == source.id || it.packageName == source.packageName }
             if (idx >= 0) {
@@ -2429,9 +2431,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 list += source
             }
-            gh.copy(sources = list)
+            val nextGh = gh.copy(sources = list)
+            GithubAutoUpdateScheduler.syncSchedule(ctx, nextGh)
+            st.copy(
+                config = st.config.copy(
+                    githubAutoUpdate = nextGh,
+                    updatedAtMs = System.currentTimeMillis()
+                ),
+                message = if (runImmediately) "已保存并开始静默更新：${source.repo}" else "已保存 GitHub 更新源：${source.repo}"
+            )
+        }.config
+
+        if (runImmediately) {
+            viewModelScope.launch {
+                // Flush config synchronously BEFORE calling system_server silent install so target authorization is live
+                withContext(Dispatchers.IO) {
+                    runCatching { repo.save(updatedFullConfig, mirrorToSystemViaRoot = _uiState.value.rootAvailable) }
+                }
+                val outcome = GithubAutoUpdateEngine.checkAndUpdateSingle(
+                    context = ctx,
+                    source = source,
+                    noctisConfig = updatedFullConfig,
+                    forceInstall = true
+                )
+                val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.read(ctx) }
+                val label = GithubAutoUpdateEngine.resolveAppLabel(ctx, source)
+                val msg = when (outcome.status) {
+                    GithubUpdateStatus.UPDATED -> "$label ${outcome.statusMessage}"
+                    else -> "$label：${outcome.statusMessage}"
+                }
+                _uiState.update { it.copy(githubUpdaterStore = snap, message = msg) }
+            }
+        } else {
+            pendingConfigSaves.trySend(updatedFullConfig)
         }
-        _uiState.update { it.copy(message = "已保存 GitHub 更新源：${source.repo}") }
     }
 
     fun removeGithubUpdateSource(sourceId: String) {

@@ -546,4 +546,181 @@ object GithubAssetMatcher {
         }
         return null
     }
+
+    /**
+     * Generates a future-proof regex when the user taps a specific APK asset in the preview list
+     * by replacing embedded version numbers (e.g. `v0.21.3`, `2.10.2`, `20260401`) with `.*`.
+     */
+    fun suggestRegexForAsset(assetName: String): String {
+        val base = assetName.trim()
+        if (base.isBlank()) return ""
+        val tokenRegex = Regex(
+            """v?\d+(?:\.\d+){1,3}(?:[-_.](?:alpha|beta|rc|pre)\d*)?(?:\+[0-9a-zA-Z.]+)?|\b20\d{6}\b""",
+            RegexOption.IGNORE_CASE
+        )
+        val sb = StringBuilder()
+        var lastEnd = 0
+        for (m in tokenRegex.findAll(base)) {
+            if (m.range.first > lastEnd) {
+                sb.append(escapeSimpleRegex(base.substring(lastEnd, m.range.first)))
+            }
+            sb.append(".*")
+            lastEnd = m.range.last + 1
+        }
+        if (lastEnd < base.length) {
+            sb.append(escapeSimpleRegex(base.substring(lastEnd)))
+        }
+        return sb.toString().replace(Regex("""(\.\*){2,}"""), ".*")
+    }
+
+    private fun escapeSimpleRegex(literal: String): String {
+        val specials = setOf('\\', '.', '^', '$', '|', '?', '*', '+', '(', ')', '[', ']', '{', '}')
+        val out = StringBuilder(literal.length + 4)
+        for (ch in literal) {
+            if (ch in specials) out.append('\\')
+            out.append(ch)
+        }
+        return out.toString()
+    }
+}
+
+enum class GithubVersionCompareState {
+    UPDATE_AVAILABLE,
+    UP_TO_DATE,
+    OLDER_THAN_INSTALLED,
+    NON_SEMVER_TAG,
+    NOT_INSTALLED
+}
+
+data class GithubVersionComparison(
+    val currentVersion: String,
+    val targetTag: String,
+    val targetVersion: String,
+    val state: GithubVersionCompareState,
+    val badgeText: String
+)
+
+object GithubVersionComparator {
+    private val SEMVER_REGEX = Regex("""^\d+(?:\.\d+){1,3}$""")
+
+    fun normalize(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V").substringBefore('-').substringBefore('+').trim()
+
+    fun isSemverLike(raw: String): Boolean = SEMVER_REGEX.matches(normalize(raw))
+
+    fun compareNumeric(a: String, b: String): Int {
+        val pa = normalize(a).split('.').map { it.toIntOrNull() ?: 0 }
+        val pb = normalize(b).split('.').map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(pa.size, pb.size)
+        for (i in 0 until maxLen) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    fun compare(installedVersion: String?, targetTag: String): GithubVersionComparison {
+        val tag = targetTag.trim()
+        val normTarget = normalize(tag).ifBlank { tag }
+        if (installedVersion.isNullOrBlank()) {
+            return GithubVersionComparison(
+                currentVersion = "未安装",
+                targetTag = tag,
+                targetVersion = normTarget,
+                state = GithubVersionCompareState.NOT_INSTALLED,
+                badgeText = "未安装"
+            )
+        }
+        val normCur = normalize(installedVersion).ifBlank { installedVersion.trim() }
+        if (tag.isBlank()) {
+            return GithubVersionComparison(
+                currentVersion = normCur,
+                targetTag = "",
+                targetVersion = "",
+                state = GithubVersionCompareState.UP_TO_DATE,
+                badgeText = "待检测"
+            )
+        }
+        if (!isSemverLike(tag) || !isSemverLike(installedVersion)) {
+            return GithubVersionComparison(
+                currentVersion = installedVersion.trim(),
+                targetTag = tag,
+                targetVersion = tag,
+                state = GithubVersionCompareState.NON_SEMVER_TAG,
+                badgeText = "按包内版本码校验"
+            )
+        }
+        val cmp = compareNumeric(tag, installedVersion)
+        return when {
+            cmp > 0 -> GithubVersionComparison(
+                currentVersion = normCur,
+                targetTag = tag,
+                targetVersion = normTarget,
+                state = GithubVersionCompareState.UPDATE_AVAILABLE,
+                badgeText = "可更新"
+            )
+            cmp == 0 -> GithubVersionComparison(
+                currentVersion = normCur,
+                targetTag = tag,
+                targetVersion = normTarget,
+                state = GithubVersionCompareState.UP_TO_DATE,
+                badgeText = "已是最新"
+            )
+            else -> GithubVersionComparison(
+                currentVersion = normCur,
+                targetTag = tag,
+                targetVersion = normTarget,
+                state = GithubVersionCompareState.OLDER_THAN_INSTALLED,
+                badgeText = "本地版本更高"
+            )
+        }
+    }
+}
+
+/**
+ * Curated offline mapping of popular open-source Android apps to their official GitHub repositories,
+ * enabling 1-tap auto-fill and instant version preview when adding apps.
+ */
+object KnownGithubRepos {
+    private val map: Map<String, String> = mapOf(
+        PolicyEngine.SELF_PACKAGE to GithubUpdateSource.SELF_REPO,
+        "app.mihon" to "mihonapp/mihon",
+        "eu.kanade.tachiyomi.sy" to "jobobby04/TachiyomiSY",
+        "xyz.jmir.tachiyomi.mi" to "aniyomiorg/aniyomi",
+        "com.follow.clash" to "chen08209/FlClash",
+        "com.github.metacubex.clash.meta" to "MetaCubeX/ClashMetaForAndroid",
+        "io.nekohasekai.sfa" to "SagerNet/sing-box",
+        "com.v2ray.ang" to "2dust/v2rayNG",
+        "com.termux" to "termux/termux-app",
+        "app.revanced.manager.flutter" to "ReVanced/revanced-manager",
+        "nl.jknaapen.fladder" to "DonutWare/Fladder",
+        "dev.imranr.obtainium" to "ImranR98/Obtainium",
+        "dev.imranr.obtainium.fdroid" to "ImranR98/Obtainium",
+        "org.schabi.newpipe" to "TeamNewPipe/NewPipe",
+        "com.junkfood.seal" to "JunkFood02/Seal",
+        "com.deniscerri.ytdl" to "deniscerri/ytdlnis",
+        "org.localsend.localsend_app" to "localsend/localsend",
+        "com.x8bit.bitwarden" to "bitwarden/android",
+        "com.aurora.store" to "whyorean/AuroraStore",
+        "com.looker.droidify" to "Droid-ify/client",
+        "com.machiav3lli.fdroid" to "NeoApplications/Neo-Store",
+        "me.weishu.kernelsu" to "tiann/KernelSU",
+        "me.bmax.apatch" to "bmax121/APatch",
+        "com.topjohnwu.magisk" to "topjohnwu/Magisk",
+        "org.kde.kdeconnect_tp" to "KDE/kdeconnect-android",
+        "io.legado.app.release" to "gedoor/legado",
+        "com.perol.asdpl.play.pixez" to "Notsfsssf/pixez-flutter",
+        "com.github.libretube" to "libre-tube/LibreTube",
+        "com.ichi2.anki" to "ankidroid/Anki-Android",
+        "org.fcitx.fcitx5.android" to "fcitx5-android/fcitx5-android",
+        "dev.patrickgold.florisboard" to "florisboard/florisboard",
+        "com.beemdevelopment.aegis" to "beemdevelopment/Aegis",
+        "com.kunzisoft.keepass.free" to "Kunzisoft/KeePassDX",
+        "com.metrolist.music" to "mostafaalagamy/Metrolist",
+        "com.zionhuang.music" to "z-huang/InnerTune",
+        "com.maxrave.simpmusic" to "maxrave-dev/SimpMusic"
+    )
+
+    fun suggestForPackage(packageName: String): String? = map[packageName.trim()]
 }

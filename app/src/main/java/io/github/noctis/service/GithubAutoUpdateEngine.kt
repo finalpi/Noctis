@@ -49,6 +49,7 @@ data class GithubSourcePreview(
     val releaseUrl: String = "",
     val releaseNotes: String = "",
     val fetchMode: String = "",
+    val allAssets: List<GithubReleaseAsset> = emptyList(),
     val match: GithubAssetMatchResult = GithubAssetMatchResult(),
     val error: String = ""
 )
@@ -261,6 +262,7 @@ object GithubAutoUpdateEngine {
                     releaseUrl = release.releaseUrl,
                     releaseNotes = release.releaseNotes,
                     fetchMode = release.fetchMode,
+                    allAssets = release.assets,
                     match = match,
                     error = match.error
                 )
@@ -468,7 +470,7 @@ object GithubAutoUpdateEngine {
         val releaseRes = fetchLatestReleaseWebFirst(
             repo = source.repo,
             includePrerelease = source.includePrerelease,
-            knownTagForFastSkip = if (canFastSkip) prevState?.lastTagName else null
+            knownTagForFastSkip = if (canFastSkip) prevState.lastTagName else null
         )
         val release = releaseRes.getOrElse { err ->
             val st = (prevState ?: GithubSourceRuntimeState(sourceId = source.id)).copy(
@@ -482,7 +484,7 @@ object GithubAutoUpdateEngine {
         }
 
         // Fast-skip path hit (1 tiny HEAD request confirmed same tag!)
-        if (canFastSkip && release.assets.isEmpty() && release.tagName == prevState?.lastTagName) {
+        if (canFastSkip && release.assets.isEmpty() && release.tagName == prevState.lastTagName) {
             val st = prevState.copy(
                 lastCheckedAtMs = now,
                 installedVersionAtCheck = installedVer,

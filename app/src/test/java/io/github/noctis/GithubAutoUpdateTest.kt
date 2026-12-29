@@ -6,7 +6,10 @@ import io.github.noctis.model.GithubAutoUpdateConfig
 import io.github.noctis.model.GithubReleaseAsset
 import io.github.noctis.model.GithubRepoParser
 import io.github.noctis.model.GithubUpdateSource
+import io.github.noctis.model.GithubVersionComparator
+import io.github.noctis.model.GithubVersionCompareState
 import io.github.noctis.model.GithubWebReleaseParser
+import io.github.noctis.model.KnownGithubRepos
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import org.junit.Assert.assertEquals
@@ -204,5 +207,35 @@ class GithubAutoUpdateTest {
         assertEquals("mihonapp/mihon", s1.repo)
         assertEquals("foss.*arm64", s1.assetRegex)
         assertTrue(s1.includePrerelease)
+    }
+
+    @Test
+    fun versionComparatorKnownReposAndSuggestedRegexWork() {
+        // Known popular open-source app recognition
+        assertEquals("mihonapp/mihon", KnownGithubRepos.suggestForPackage("app.mihon"))
+        assertEquals("finalpi/Noctis", KnownGithubRepos.suggestForPackage(PolicyEngine.SELF_PACKAGE))
+        assertNull(KnownGithubRepos.suggestForPackage("com.unknown.random"))
+
+        // Visual Current -> Target version comparison
+        val newer = GithubVersionComparator.compare("0.20.1", "v0.21.3")
+        assertEquals(GithubVersionCompareState.UPDATE_AVAILABLE, newer.state)
+        assertEquals("0.20.1", newer.currentVersion)
+        assertEquals("0.21.3", newer.targetVersion)
+
+        val same = GithubVersionComparator.compare("0.1.30", "v0.1.30")
+        assertEquals(GithubVersionCompareState.UP_TO_DATE, same.state)
+
+        val rolling = GithubVersionComparator.compare("0.1.30", "nightly")
+        assertEquals(GithubVersionCompareState.NON_SEMVER_TAG, rolling.state)
+
+        val notInstalled = GithubVersionComparator.compare(null, "v1.0.0")
+        assertEquals(GithubVersionCompareState.NOT_INSTALLED, notInstalled.state)
+
+        // Tap-to-pick APK generates future-proof regex that still matches next version!
+        val suggested = GithubAssetMatcher.suggestRegexForAsset("mihon-v0.21.3-foss.apk")
+        val regex = Regex(suggested, RegexOption.IGNORE_CASE)
+        assertTrue(regex.containsMatchIn("mihon-v0.21.3-foss.apk"))
+        assertTrue(regex.containsMatchIn("mihon-v0.22.0-foss.apk"))
+        assertFalse(regex.containsMatchIn("mihon-arm64-v8a-v0.22.0.apk"))
     }
 }
