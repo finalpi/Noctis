@@ -63,8 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,6 +76,9 @@ import io.github.noctis.BuildConfig
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
+import io.github.noctis.ui.theme.CardLaunchOrigin
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalCardLaunchReporter
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisEmptyState
@@ -400,10 +407,38 @@ private fun ToolboxTileCard(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
+    val reportLaunchOrigin = LocalCardLaunchReporter.current
+    val activeExpandingKey = LocalActiveExpandingCardKey.current
+    val tileKey = "tool_${tile.title}"
+    val isAirborne = activeExpandingKey == tileKey
+    var tileBounds by remember { mutableStateOf<Rect?>(null) }
+
     NoctisCard(
-        modifier = modifier.height(64.dp),
+        modifier = modifier
+            .height(64.dp)
+            .onGloballyPositioned { coords ->
+                tileBounds = coords.boundsInRoot()
+            }
+            .graphicsLayer {
+                alpha = if (isAirborne) 0f else 1f
+            },
         cornerRadius = 15.dp,
-        onClick = tile.onClick
+        onClick = {
+            tileBounds?.let { rect ->
+                reportLaunchOrigin?.invoke(
+                    CardLaunchOrigin(
+                        key = tileKey,
+                        rect = rect,
+                        cornerRadius = 15.dp,
+                        title = tile.title,
+                        subtitle = tile.subtitle,
+                        icon = tile.icon,
+                        iconTint = tint
+                    )
+                )
+            }
+            tile.onClick()
+        }
     ) {
         Row(
             modifier = Modifier

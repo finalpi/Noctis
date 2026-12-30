@@ -123,6 +123,9 @@ import io.github.noctis.ui.theme.AnimatedBentoMetricBar
 import io.github.noctis.ui.theme.AuroraGlassCard
 import io.github.noctis.ui.theme.FlagshipOrbitalGauge
 import io.github.noctis.ui.theme.LiveTelemetrySparkline
+import io.github.noctis.ui.theme.CardLaunchOrigin
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalCardLaunchReporter
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
@@ -154,6 +157,8 @@ fun HomeGridScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val ext = LocalNoctisColors.current
+    val reportLaunchOrigin = LocalCardLaunchReporter.current
+    val activeExpandingKey = LocalActiveExpandingCardKey.current
     val cfg = state.config
     val lanState by LanConfigServer.state.collectAsState()
 
@@ -342,6 +347,8 @@ fun HomeGridScreen(
                 span = { _, slot -> GridItemSpan(if (slot.isFullWidth) 2 else 1) }
             ) { index, slot ->
                 val widgetId = slot.id
+                val cardKey = "home_${widgetId.name}"
+                val isAirborne = activeExpandingKey == cardKey
                 val isDragging = draggingId == widgetId
                 val pulseSeed = when (widgetId) {
                     HomeWidgetId.QUICK_BOOST -> boostFlipSeed + editToggleSeed
@@ -382,6 +389,7 @@ fun HomeGridScreen(
                         rotationZ = itemWobble
                         scaleX = dragScale
                         scaleY = dragScale
+                        alpha = if (isAirborne) 0f else 1f
                     }
                     .then(
                         if (editMode) {
@@ -464,7 +472,27 @@ fun HomeGridScreen(
                             onOpenDrawer = {
                                 context.startActivity(Intent(context, FreezeDrawerActivity::class.java))
                             },
-                            onNavigate = onNavigate,
+                            onNavigate = { targetRoute ->
+                                itemBounds[widgetId]?.let { rect ->
+                                    reportLaunchOrigin?.invoke(
+                                        CardLaunchOrigin(
+                                            key = cardKey,
+                                            rect = rect,
+                                            cornerRadius = if (widgetId == HomeWidgetId.SYSTEM_TELEMETRY) 22.dp else 18.dp,
+                                            title = widgetId.title,
+                                            subtitle = widgetId.subtitle,
+                                            icon = widgetIconFor(widgetId),
+                                            iconTint = when (widgetId) {
+                                                HomeWidgetId.SYSTEM_TELEMETRY -> heroAccent
+                                                HomeWidgetId.STAT_VIRTUAL_GALLERY, HomeWidgetId.STAT_MEMORY_OPT -> ext.emerald
+                                                HomeWidgetId.STAT_FREEZE, HomeWidgetId.STAT_TRAFFIC, HomeWidgetId.QUICK_FREEZE, HomeWidgetId.QUICK_BOOST -> ext.frost
+                                                else -> Color.Unspecified
+                                            }
+                                        )
+                                    )
+                                }
+                                onNavigate(targetRoute)
+                            },
                             onLongPress = { longPressWidget = it }
                         )
                     }

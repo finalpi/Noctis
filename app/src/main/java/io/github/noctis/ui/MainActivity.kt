@@ -3,6 +3,7 @@ package io.github.noctis.ui
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +21,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -53,6 +55,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -95,23 +98,43 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp as lerpFloat
 import io.github.noctis.BuildConfig
 import io.github.noctis.model.HomeWidgetId
+import io.github.noctis.ui.theme.CardLaunchOrigin
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalCardLaunchReporter
+import io.github.noctis.ui.theme.LocalNoctisStagger
 import io.github.noctis.ui.theme.NoctisMotion
 import io.github.noctis.ui.theme.NoctisSpringOverscrollBox
+import io.github.noctis.ui.theme.NoctisStaggerCoordinator
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import io.github.noctis.ui.screens.AllAppsScreen
 import io.github.noctis.ui.screens.AppDetailScreen
 import io.github.noctis.ui.screens.AppLockScreen
@@ -226,6 +249,12 @@ private fun primaryTabIndex(route: FeatureRoute): Int =
 
 private enum class NavTransitionKind { TAB, PUSH, POP }
 
+private data class OverlayNavEntry(
+    val id: Int,
+    val route: FeatureRoute,
+    val origin: CardLaunchOrigin? = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoctisRoot(
@@ -235,9 +264,21 @@ private fun NoctisRoot(
 ) {
     val state by vm.uiState.collectAsState()
     val haptic = LocalHapticFeedback.current
-    val backStack = remember { mutableStateListOf(FeatureRoute.HOME) }
-    var transitionKind by remember { mutableStateOf(NavTransitionKind.TAB) }
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    var primaryRoute by remember { mutableStateOf(FeatureRoute.HOME) }
+    val overlayStack = remember { mutableStateListOf<OverlayNavEntry>() }
+    var activeOverlaySnapshot by remember { mutableStateOf<OverlayNavEntry?>(null) }
+    var overlayTransitionKind by remember { mutableStateOf(NavTransitionKind.PUSH) }
+    var nextOverlayId by remember { mutableIntStateOf(1) }
+
+    val expandAnim = remember { Animatable(0f) }
+    var expandJob by remember { mutableStateOf<Job?>(null) }
+    var rootBounds by remember { mutableStateOf(Rect.Zero) }
+    var pendingOrigin by remember { mutableStateOf<Pair<CardLaunchOrigin, Long>?>(null) }
+
     var showHomeSettings by remember { mutableStateOf(false) }
     var homeEditMode by remember { mutableStateOf(false) }
     var activeHelpGuide by remember { mutableStateOf<RouteGuide?>(null) }
@@ -245,47 +286,103 @@ private fun NoctisRoot(
     var freezeHubTab by remember { mutableIntStateOf(0) } // 0 = 冻结, 1 = 休眠
     var showFreezeToolsSheet by remember { mutableStateOf(false) }
 
-    val currentRoute = backStack.last()
-    val currentGuide = remember(currentRoute) { RouteHelpRegistry.guideFor(currentRoute) }
-    val showOnceHelpPopover = remember(currentGuide?.key, guideDismissVersion) {
-        currentGuide != null && !RouteHelpRegistry.isDismissed(context, currentGuide.key)
-    }
-    val isPrimaryScreen = backStack.size == 1 && currentRoute in PRIMARY_ROUTES
+    val currentOverlay = overlayStack.lastOrNull()
+    val effectiveRoute = currentOverlay?.route ?: primaryRoute
     val snackbarHostState = remember { SnackbarHostState() }
 
+    fun consumePendingOrigin(): CardLaunchOrigin? {
+        val pair = pendingOrigin
+        pendingOrigin = null
+        if (pair == null) return null
+        return if (SystemClock.uptimeMillis() - pair.second <= 400L) pair.first else null
+    }
+
     fun selectTab(route: FeatureRoute) {
-        if (backStack.size == 1 && backStack.first() == route) return
         showFreezeToolsSheet = false
         homeEditMode = false
-        transitionKind = NavTransitionKind.TAB
-        backStack.clear()
-        backStack.add(route)
+        pendingOrigin = null
+        if (overlayStack.isNotEmpty() || activeOverlaySnapshot != null) {
+            expandJob?.cancel()
+            overlayStack.clear()
+            activeOverlaySnapshot = null
+            scope.launch { expandAnim.snapTo(0f) }
+        }
+        if (primaryRoute != route) {
+            primaryRoute = route
+        }
     }
 
     fun navigate(route: FeatureRoute) {
         showFreezeToolsSheet = false
         homeEditMode = false
-        if (route in PRIMARY_ROUTES && backStack.size == 1) {
+        val origin = consumePendingOrigin()
+
+        // If no overlay is open and user navigated without a card origin to a primary tab, switch tab directly
+        if (overlayStack.isEmpty() && origin == null && route in PRIMARY_ROUTES) {
             selectTab(route)
             return
         }
-        if (backStack.lastOrNull() != route) {
-            transitionKind = NavTransitionKind.PUSH
-            backStack.add(route)
+
+        if (overlayStack.isEmpty()) {
+            val entry = OverlayNavEntry(
+                id = nextOverlayId++,
+                route = route,
+                origin = origin
+            )
+            overlayStack.add(entry)
+            activeOverlaySnapshot = entry
+            expandJob?.cancel()
+            expandJob = scope.launch {
+                expandAnim.snapTo(0f)
+                expandAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = NoctisMotion.expandSpring()
+                )
+            }
+        } else if (overlayStack.lastOrNull()?.route != route) {
+            overlayTransitionKind = NavTransitionKind.PUSH
+            val entry = OverlayNavEntry(
+                id = nextOverlayId++,
+                route = route,
+                origin = origin
+            )
+            overlayStack.add(entry)
+            activeOverlaySnapshot = entry
         }
     }
 
     fun popBack() {
         showFreezeToolsSheet = false
-        if (homeEditMode) {
+        if (homeEditMode && overlayStack.isEmpty()) {
             homeEditMode = false
             return
         }
-        if (backStack.size > 1) {
-            transitionKind = NavTransitionKind.POP
-            backStack.removeAt(backStack.lastIndex)
-        } else if (currentRoute != FeatureRoute.HOME) {
-            selectTab(FeatureRoute.HOME)
+        when {
+            overlayStack.size > 1 -> {
+                overlayTransitionKind = NavTransitionKind.POP
+                overlayStack.removeAt(overlayStack.lastIndex)
+                activeOverlaySnapshot = overlayStack.lastOrNull()
+            }
+            overlayStack.size == 1 -> {
+                val closing = overlayStack.removeAt(overlayStack.lastIndex)
+                activeOverlaySnapshot = closing
+                expandJob?.cancel()
+                expandJob = scope.launch {
+                    expandAnim.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(
+                            durationMillis = NoctisMotion.CARD_COLLAPSE_MS,
+                            easing = NoctisMotion.NonlinearEasing
+                        )
+                    )
+                    if (overlayStack.isEmpty()) {
+                        activeOverlaySnapshot = null
+                    }
+                }
+            }
+            primaryRoute != FeatureRoute.HOME -> {
+                selectTab(FeatureRoute.HOME)
+            }
         }
     }
 
@@ -298,7 +395,7 @@ private fun NoctisRoot(
         }
     }
 
-    BackHandler(enabled = homeEditMode || backStack.size > 1 || currentRoute != FeatureRoute.HOME) { popBack() }
+    BackHandler(enabled = homeEditMode || overlayStack.isNotEmpty() || primaryRoute != FeatureRoute.HOME) { popBack() }
 
     LaunchedEffect(state.message) {
         val msg = state.message ?: return@LaunchedEffect
@@ -307,478 +404,415 @@ private fun NoctisRoot(
     }
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val subPageBottomInset = if (isPrimaryScreen) 0.dp else navBarBottom
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val expandProgress = expandAnim.value.coerceIn(0f, 1f)
+    val ext = LocalNoctisColors.current
+    val activeRootOverlay = overlayStack.firstOrNull() ?: activeOverlaySnapshot
+    val airborneCardKey = if (expandProgress > 0.005f) activeRootOverlay?.origin?.key else null
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.statusBars,
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-                title = {
-                    when (currentRoute) {
-                        FeatureRoute.HOME -> {
-                            if (homeEditMode) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "编辑首页",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.primaryContainer
-                                    ) {
-                                        Text(
-                                            text = "拖动换位",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            } else {
-                                val hasUpdate = state.updateInfo?.hasUpdate == true
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (hasUpdate) {
-                                                vm.openUpdateDialog()
-                                            } else {
-                                                vm.checkForUpdates(silent = false)
-                                            }
-                                        }
-                                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Noctis",
-                                        style = MaterialTheme.typography.titleLarge.copy(
-                                            fontWeight = FontWeight.ExtraBold
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = if (hasUpdate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = BorderStroke(
-                                            0.6.dp,
-                                            if (hasUpdate) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else LocalNoctisColors.current.cardBorder
-                                        )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = "v${BuildConfig.VERSION_NAME}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                color = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            if (hasUpdate) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        FeatureRoute.SMART_FREEZE -> {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(16.dp)
-                            ) {
-                                TopBarSwitchTitle(
-                                    label = "冻结",
-                                    count = state.config.smartFreezePkgs.size,
-                                    selected = freezeHubTab == 0,
-                                    onClick = {
-                                        if (freezeHubTab != 0) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            showFreezeToolsSheet = false
-                                            freezeHubTab = 0
-                                        }
-                                    }
-                                )
-                                TopBarSwitchTitle(
-                                    label = "休眠",
-                                    count = state.config.smartStandbyPkgs.size,
-                                    selected = freezeHubTab == 1,
-                                    onClick = {
-                                        if (freezeHubTab != 1) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            showFreezeToolsSheet = false
-                                            freezeHubTab = 1
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                        else -> {
-                            Text(
-                                text = currentRoute.title,
-                                style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    if (!isPrimaryScreen) {
-                        IconButton(onClick = { popBack() }) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
-                        }
-                    }
-                },
-                actions = {
-                    // Consistent TopAppBar order across ALL screens:
-                    // [Quick/Edit actions] -> [? Help] -> [Settings / Tools (ALWAYS rightmost)]
-                    if (currentRoute == FeatureRoute.HOME) {
-                        if (homeEditMode) {
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    vm.resetHomeDashboard()
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Restore, contentDescription = "恢复默认卡片")
-                            }
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    homeEditMode = false
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Check,
-                                    contentDescription = "完成编辑",
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    homeEditMode = true
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "编辑首页卡片")
-                            }
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showHomeSettings = true
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Tune, contentDescription = "设置与迁移")
-                            }
-                        }
-                    } else {
-                        // 1. Page-specific icon-only quick actions (left of ?)
-                        if (currentRoute == FeatureRoute.SMART_FREEZE) {
-                            if (freezeHubTab == 0) {
-                                val activeFreezeCount = remember(state.apps, state.config.smartFreezePkgs) {
-                                    state.apps.count { it.userPkg in state.config.smartFreezePkgs && !it.isFrozen }
-                                }
-                                IconButton(
-                                    enabled = !state.busy,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        vm.freezeAllSmartFreeze()
-                                    }
-                                ) {
-                                    Box {
-                                        Icon(
-                                            Icons.Outlined.AcUnit,
-                                            contentDescription = "冻结",
-                                            tint = if (activeFreezeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (activeFreezeCount > 0) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .size(7.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary)
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                IconButton(
-                                    enabled = !state.busy,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        vm.applySmartStandbyNow()
-                                    }
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.PauseCircleOutline,
-                                        contentDescription = "休眠",
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                }
-                            }
-                        }
-
-                        // 2. Help "?" (always left of Settings)
-                        if (currentGuide != null) {
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    RouteHelpRegistry.dismiss(context, currentGuide.key)
-                                    guideDismissVersion++
-                                    activeHelpGuide = currentGuide
-                                }
-                            ) {
-                                Box {
-                                    Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = "使用说明")
-                                    if (showOnceHelpPopover) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (currentGuide.isWarning) LocalNoctisColors.current.amber
-                                                    else MaterialTheme.colorScheme.primary
-                                                )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 3. Settings / Tools (ALWAYS rightmost)
-                        if (currentRoute == FeatureRoute.SMART_FREEZE) {
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showFreezeToolsSheet = true
-                                }
-                            ) {
-                                Icon(Icons.Outlined.Tune, contentDescription = "工具与策略")
-                            }
-                        }
-                    }
-                }
-            )
+    CompositionLocalProvider(
+        LocalCardLaunchReporter provides { origin ->
+            pendingOrigin = origin to SystemClock.uptimeMillis()
         },
-        bottomBar = {
-            if (isPrimaryScreen) {
-                NoctisBottomNavBar(
-                    currentRoute = currentRoute,
-                    onSelect = ::selectTab
-                )
+        LocalActiveExpandingCardKey provides airborneCardKey
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .onGloballyPositioned { coords ->
+                    rootBounds = coords.boundsInRoot()
+                }
+        ) {
+            // =========================================================================
+            // LAYER 1: Underlying Primary Tab Layer (stays VISIBLE & gently recedes!)
+            // =========================================================================
+            val primaryGuide = remember(primaryRoute) { RouteHelpRegistry.guideFor(primaryRoute) }
+            val showPrimaryTip = remember(primaryGuide?.key, guideDismissVersion) {
+                primaryGuide != null && !RouteHelpRegistry.isDismissed(context, primaryGuide.key)
             }
-        }
-    ) { padding ->
-        CompositionLocalProvider(LocalNoctisBottomInset provides subPageBottomInset) {
-            NoctisSpringOverscrollBox(
+
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
+                    .graphicsLayer {
+                        val baseScale = 1f - 0.048f * expandProgress
+                        scaleX = baseScale
+                        scaleY = baseScale
+                        alpha = 1f - 0.14f * expandProgress
+                    }
             ) {
-                if (state.loading && state.apps.isEmpty()) {
-                    NoctisHomeSkeleton()
-                } else {
-                    AnimatedContent(
-                        targetState = currentRoute,
-                        transitionSpec = {
-                            val dur = NoctisMotion.TAB_SLIDE_MS
-                            val ease = NoctisMotion.NonlinearEasing
-                            when (transitionKind) {
-                                NavTransitionKind.TAB -> {
-                                    // Strictly symmetric directional slide:
-                                    // Left -> Right tab: slides Left -> Right (-offset -> 0, exit 0 -> +offset)
-                                    // Right -> Left tab: slides Right -> Left (+offset -> 0, exit 0 -> -offset)
-                                    val movingRight = primaryTabIndex(targetState) >= primaryTabIndex(initialState)
-                                    val enterSign = if (movingRight) -1 else 1
-                                    (fadeIn(tween(dur, easing = ease)) +
-                                        slideInHorizontally(tween(dur, easing = ease)) { (it / 5) * enterSign })
-                                        .togetherWith(
-                                            fadeOut(tween(dur, easing = ease)) +
-                                                slideOutHorizontally(tween(dur, easing = ease)) { -(it / 5) * enterSign }
-                                        )
-                                }
-                                NavTransitionKind.PUSH -> {
-                                    (slideInHorizontally(tween(dur, easing = ease)) { it / 5 } +
-                                        fadeIn(tween(dur, easing = ease)))
-                                        .togetherWith(
-                                            slideOutHorizontally(tween(dur, easing = ease)) { -it / 8 } +
-                                                fadeOut(tween(dur - 40, easing = ease))
-                                        )
-                                }
-                                NavTransitionKind.POP -> {
-                                    (slideInHorizontally(tween(dur, easing = ease)) { -it / 8 } +
-                                        fadeIn(tween(dur, easing = ease)))
-                                        .togetherWith(
-                                            slideOutHorizontally(tween(dur, easing = ease)) { it / 5 } +
-                                                fadeOut(tween(dur - 40, easing = ease))
-                                        )
+                Scaffold(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    contentWindowInsets = WindowInsets.statusBars,
+                    snackbarHost = {
+                        if (overlayStack.isEmpty()) {
+                            SnackbarHost(hostState = snackbarHostState)
+                        }
+                    },
+                    topBar = {
+                        NoctisTopBar(
+                            route = primaryRoute,
+                            isPrimaryScreen = true,
+                            state = state,
+                            vm = vm,
+                            homeEditMode = homeEditMode,
+                            onSetHomeEditMode = { homeEditMode = it },
+                            onOpenHomeSettings = { showHomeSettings = true },
+                            freezeHubTab = freezeHubTab,
+                            onSelectFreezeTab = { tab ->
+                                showFreezeToolsSheet = false
+                                freezeHubTab = tab
+                            },
+                            onOpenFreezeTools = { showFreezeToolsSheet = true },
+                            guide = primaryGuide,
+                            showTipDot = showPrimaryTip,
+                            onOpenHelp = { g ->
+                                RouteHelpRegistry.dismiss(context, g.key)
+                                guideDismissVersion++
+                                activeHelpGuide = g
+                            },
+                            onBack = { popBack() }
+                        )
+                    },
+                    bottomBar = {
+                        NoctisBottomNavBar(
+                            currentRoute = primaryRoute,
+                            onSelect = ::selectTab
+                        )
+                    }
+                ) { padding ->
+                    CompositionLocalProvider(LocalNoctisBottomInset provides 0.dp) {
+                        NoctisSpringOverscrollBox(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(padding)
+                        ) {
+                            if (state.loading && state.apps.isEmpty()) {
+                                NoctisHomeSkeleton()
+                            } else {
+                                AnimatedContent(
+                                    targetState = primaryRoute,
+                                    transitionSpec = {
+                                        val dur = NoctisMotion.TAB_SLIDE_MS
+                                        val ease = NoctisMotion.NonlinearEasing
+                                        val movingRight = primaryTabIndex(targetState) >= primaryTabIndex(initialState)
+                                        val enterSign = if (movingRight) -1 else 1
+                                        (fadeIn(tween(dur, easing = ease)) +
+                                            slideInHorizontally(tween(dur, easing = ease)) { (it / 5) * enterSign })
+                                            .togetherWith(
+                                                fadeOut(tween(dur, easing = ease)) +
+                                                    slideOutHorizontally(tween(dur, easing = ease)) { -(it / 5) * enterSign }
+                                            )
+                                    },
+                                    label = "noctis_primary_tab_transition"
+                                ) { route ->
+                                    NoctisRouteContent(
+                                        route = route,
+                                        state = state,
+                                        vm = vm,
+                                        onNavigate = ::navigate,
+                                        onPopBack = ::popBack,
+                                        homeEditMode = homeEditMode,
+                                        showHomeSettings = showHomeSettings,
+                                        onSetShowHomeSettings = { showHomeSettings = it },
+                                        freezeHubTab = freezeHubTab,
+                                        showFreezeToolsSheet = showFreezeToolsSheet && overlayStack.isEmpty(),
+                                        onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
+                                    )
                                 }
                             }
-                        },
-                        label = "noctis_route_transition"
-                    ) { route ->
-                        when (route) {
-                            FeatureRoute.HOME -> HomeGridScreen(
-                                state = state,
-                                vm = vm,
-                                onNavigate = ::navigate,
-                                editMode = homeEditMode,
-                                showSettingsSheet = showHomeSettings,
-                                onSetShowSettingsSheet = { showHomeSettings = it }
-                            )
-                            FeatureRoute.TOOLBOX -> ToolboxScreen(state, vm, onNavigate = ::navigate)
 
-                            // 核心控制
-                            FeatureRoute.PROCESS_MANAGE -> ProcessManageScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenRunningDetail = { navigate(FeatureRoute.RUNNING_APP_DETAIL) },
-                                onOpenAppDetail = { app ->
-                                    vm.selectAppForDetail(app)
-                                    navigate(FeatureRoute.APP_DETAIL)
+                            AnimatedVisibility(
+                                visible = overlayStack.isEmpty() && primaryGuide != null && showPrimaryTip && activeHelpGuide == null && !state.loading,
+                                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
+                                exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 12.dp)
+                            ) {
+                                if (primaryGuide != null) {
+                                    NoctisTopHelpTipPopover(
+                                        guide = primaryGuide,
+                                        onShowDetail = {
+                                            RouteHelpRegistry.dismiss(context, primaryGuide.key)
+                                            guideDismissVersion++
+                                            activeHelpGuide = primaryGuide
+                                        },
+                                        onDismiss = {
+                                            RouteHelpRegistry.dismiss(context, primaryGuide.key)
+                                            guideDismissVersion++
+                                        }
+                                    )
                                 }
-                            )
-                            FeatureRoute.RUNNING_APP_DETAIL -> RunningAppDetailScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenAppDetail = { app ->
-                                    vm.selectAppForDetail(app)
-                                    navigate(FeatureRoute.APP_DETAIL)
-                                },
-                                onBack = { popBack() }
-                            )
-                            FeatureRoute.TRAFFIC_MONITOR -> TrafficMonitorScreen(state, vm)
-                            FeatureRoute.BG_CONTROL_HUB -> BackgroundControlHubScreen(state, vm)
-                            FeatureRoute.START_BLOCK -> StartBlockScreen(state, vm)
-                            FeatureRoute.BG_RESTRICT -> BgRestrictScreen(state, vm)
-                            FeatureRoute.TASK_CLEAN -> TaskCleanScreen(state, vm)
-                            FeatureRoute.SMART_FREEZE -> FreezeAndStandbyHubScreen(
-                                state = state,
-                                vm = vm,
-                                activeTab = freezeHubTab,
-                                showToolsSheet = showFreezeToolsSheet,
-                                onDismissToolsSheet = { showFreezeToolsSheet = false }
-                            )
-                            FeatureRoute.APPS_HUB -> AppsAndRecentHubScreen(state, vm) { app ->
-                                vm.selectAppForDetail(app)
-                                navigate(FeatureRoute.APP_DETAIL)
                             }
-                            FeatureRoute.RECENT_APPS -> RecentAppsScreen(state, vm) { app ->
-                                vm.selectAppForDetail(app)
-                                navigate(FeatureRoute.APP_DETAIL)
-                            }
-                            FeatureRoute.ALL_APPS -> AllAppsScreen(state) { app ->
-                                vm.selectAppForDetail(app)
-                                navigate(FeatureRoute.APP_DETAIL)
-                            }
-                            FeatureRoute.APP_DETAIL -> AppDetailScreen(state, vm)
-
-                            // 隐私
-                            FeatureRoute.VIRTUAL_GALLERY -> VirtualGalleryScreen(state, vm)
-                            FeatureRoute.PRIVACY_SHIELD_HUB -> PrivacyShieldHubScreen(state, vm)
-                            FeatureRoute.PRIVACY_CHEAT -> PrivacyCheatScreen(state, vm)
-                            FeatureRoute.APP_OPS -> AppOpsStandaloneScreen(state, vm)
-                            FeatureRoute.APP_LOCK -> AppLockScreen(state, vm)
-                            FeatureRoute.TASK_BLUR -> TaskBlurScreen(state, vm)
-                            FeatureRoute.OPS_REMINDER -> OpsReminderScreen(state, vm)
-                            FeatureRoute.SENSOR_OFF -> SensorOffScreen(state, vm)
-                            FeatureRoute.APP_PROTECT_HUB -> AppProtectHubScreen(state, vm)
-                            FeatureRoute.PREVENT_UNINSTALL -> AppTogglePolicyScreen(
-                                state = state,
-                                vm = vm,
-                                kind = PkgSetRuleKind.PREVENT_UNINSTALL,
-                                description = "通过 ProtectedPackages + DeletePackageHelper + PackageInstallerService 三重 Hook 阻止勾选应用被卸载。"
-                            )
-                            FeatureRoute.PREVENT_CLEAR_DATA -> AppTogglePolicyScreen(
-                                state = state,
-                                vm = vm,
-                                kind = PkgSetRuleKind.PREVENT_CLEAR_DATA,
-                                description = "通过 ProtectedPackages + ActivityManagerService.clearApplicationUserData 双重 Hook 阻止清除勾选应用的用户数据。"
-                            )
-                            FeatureRoute.PREVENT_UPDATE -> AppTogglePolicyScreen(
-                                state = state,
-                                vm = vm,
-                                kind = PkgSetRuleKind.PREVENT_UPDATE,
-                                description = "通过 InstallPackageHelper.preparePackage + PackageInstallerService 双重 Hook 阻止应用商店或安装包覆盖更新勾选应用。"
-                            )
-
-                            // 拓展
-                            FeatureRoute.JUMP_CONTROL_HUB -> JumpAndShortcutHubScreen(state, vm)
-                            FeatureRoute.TRAMPOLINE -> TrampolineScreen(state, vm)
-                            FeatureRoute.PROFILES -> ProfileScreen(state, vm)
-                            FeatureRoute.SMART_STANDBY -> SmartStandbyScreen(state, vm)
-                            FeatureRoute.WAKELOCK_BLOCKER -> WakeLockScreen(state, vm)
-                            FeatureRoute.DUAL_APPS -> DualAppsScreen(state, vm)
-                            FeatureRoute.LAUNCH_OTHER_APP -> LaunchOtherAppScreen(state, vm)
-                            FeatureRoute.RESIDENT -> ResidentScreen(state, vm)
-                            FeatureRoute.SHORTCUT_CLEANER -> ShortcutCleanerScreen(state, vm)
-
-                            // 通知中心
-                            FeatureRoute.IM_RELAY -> ImRelayScreen(state, vm)
-                            FeatureRoute.NOTIFY_HUB -> NotifyAndAudioHubScreen(state, vm)
-                            FeatureRoute.LIGHT_ON_NOTIFICATION -> LightOnNotificationScreen(state, vm)
-                            FeatureRoute.NOTIFICATION_RECORDER -> NotificationRecorderScreen(state, vm)
-                            FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
-
-                            // 系统与诊断
-                            FeatureRoute.GITHUB_AUTO_UPDATE -> GithubAutoUpdateScreen(state, vm)
-                            FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
-                            FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
-                            FeatureRoute.BEHAVIOR_INSIGHTS -> BehaviorInsightsScreen(
-                                state = state,
-                                vm = vm,
-                                onOpenLanSync = { navigate(FeatureRoute.LAN_SYNC) }
-                            )
-                            FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
-                            FeatureRoute.LOGS -> LogsScreen(state, vm)
                         }
                     }
                 }
+            }
 
-                // Unified first-time tip anchored directly below the top "?" help icon (shows strictly once per route)
-                val tipGuide = currentGuide
-                AnimatedVisibility(
-                    visible = tipGuide != null && showOnceHelpPopover && activeHelpGuide == null && !state.loading,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+            // Subtle depth dim scrim over the underlying cards while the tapped card expands
+            if (expandProgress > 0.005f) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 4.dp, end = 12.dp)
-                ) {
-                    if (tipGuide != null) {
-                        NoctisTopHelpTipPopover(
-                            guide = tipGuide,
-                            onShowDetail = {
-                                RouteHelpRegistry.dismiss(context, tipGuide.key)
-                                guideDismissVersion++
-                                activeHelpGuide = tipGuide
-                            },
-                            onDismiss = {
-                                RouteHelpRegistry.dismiss(context, tipGuide.key)
-                                guideDismissVersion++
-                            }
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.44f * expandProgress))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
                         )
+                )
+            }
+
+            // =========================================================================
+            // LAYER 2: Expanding / Collapsing Card Container Transform Layer!
+            // =========================================================================
+            val rootOverlay = overlayStack.firstOrNull() ?: activeOverlaySnapshot
+            val topOverlay = overlayStack.lastOrNull() ?: activeOverlaySnapshot
+
+            if (rootOverlay != null && topOverlay != null && (overlayStack.isNotEmpty() || expandProgress > 0.004f)) {
+                val rootW = rootBounds.width.coerceAtLeast(1f)
+                val rootH = rootBounds.height.coerceAtLeast(1f)
+                val localOrigin = rootOverlay.origin?.rect
+                    ?.translate(-rootBounds.left, -rootBounds.top)
+                    ?.takeIf { it.width > 8f && it.height > 8f }
+                    ?: Rect(
+                        left = rootW * 0.08f,
+                        top = rootH * 0.22f,
+                        right = rootW * 0.92f,
+                        bottom = rootH * 0.62f
+                    )
+                val originCornerDp = rootOverlay.origin?.cornerRadius ?: 22.dp
+
+                val curL = lerpFloat(localOrigin.left, 0f, expandProgress)
+                val curT = lerpFloat(localOrigin.top, 0f, expandProgress)
+                val curW = lerpFloat(localOrigin.width, rootW, expandProgress).coerceAtLeast(1f)
+                val curH = lerpFloat(localOrigin.height, rootH, expandProgress).coerceAtLeast(1f)
+                val curCorner = lerpFloat(originCornerDp.value, 0f, expandProgress).dp
+
+                val liftElevation = (18f * sin(expandProgress * PI).toFloat()).coerceAtLeast(0f).dp
+                val borderAlpha = ((1f - expandProgress) * 0.9f).coerceIn(0f, 1f)
+                val bgBlend = ((expandProgress - 0.08f) / 0.44f).coerceIn(0f, 1f)
+                val shellColor = lerp(
+                    MaterialTheme.colorScheme.surfaceContainerLow,
+                    MaterialTheme.colorScheme.background,
+                    bgBlend
+                )
+                val innerAlpha = ((expandProgress - 0.14f) / 0.40f).coerceIn(0f, 1f)
+                val topBarTitleAlpha = if (rootOverlay.origin != null && overlayStack.size <= 1) {
+                    ((expandProgress - 0.56f) / 0.34f).coerceIn(0f, 1f)
+                } else 1f
+                val sharedHeaderAlpha = (1f - ((expandProgress - 0.58f) / 0.30f).coerceIn(0f, 1f))
+                val sharedIconAlpha = (1f - ((expandProgress - 0.22f) / 0.42f).coerceIn(0f, 1f))
+                val sharedSubtitleAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
+
+                val curWDp = with(density) { curW.toDp() }
+                val curHDp = with(density) { curH.toDp() }
+                val fullWDp = with(density) { rootW.toDp() }
+                val fullHDp = with(density) { rootH.toDp() }
+
+                val overlayGuide = remember(topOverlay.route) { RouteHelpRegistry.guideFor(topOverlay.route) }
+                val showOverlayTip = remember(overlayGuide?.key, guideDismissVersion) {
+                    overlayGuide != null && !RouteHelpRegistry.isDismissed(context, overlayGuide.key)
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .offset { IntOffset(curL.roundToInt(), curT.roundToInt()) }
+                        .size(width = curWDp, height = curHDp),
+                    shape = RoundedCornerShape(curCorner),
+                    color = shellColor,
+                    shadowElevation = liftElevation,
+                    border = if (borderAlpha > 0.02f) {
+                        BorderStroke(0.75.dp, ext.cardBorder.copy(alpha = borderAlpha))
+                    } else null
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(width = fullWDp, height = fullHDp)
+                                .graphicsLayer {
+                                    alpha = innerAlpha
+                                }
+                        ) {
+                            Scaffold(
+                                containerColor = Color.Transparent,
+                                contentWindowInsets = WindowInsets.statusBars,
+                                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                                topBar = {
+                                    NoctisTopBar(
+                                        route = topOverlay.route,
+                                        isPrimaryScreen = false,
+                                        state = state,
+                                        vm = vm,
+                                        homeEditMode = false,
+                                        onSetHomeEditMode = {},
+                                        onOpenHomeSettings = {},
+                                        freezeHubTab = freezeHubTab,
+                                        onSelectFreezeTab = { tab ->
+                                            showFreezeToolsSheet = false
+                                            freezeHubTab = tab
+                                        },
+                                        onOpenFreezeTools = { showFreezeToolsSheet = true },
+                                        guide = overlayGuide,
+                                        showTipDot = showOverlayTip,
+                                        onOpenHelp = { g ->
+                                            RouteHelpRegistry.dismiss(context, g.key)
+                                            guideDismissVersion++
+                                            activeHelpGuide = g
+                                        },
+                                        onBack = { popBack() },
+                                        titleAlpha = topBarTitleAlpha
+                                    )
+                                }
+                            ) { subPadding ->
+                                val staggerCoord = remember(topOverlay.id) {
+                                    NoctisStaggerCoordinator(topOverlay.id)
+                                }
+                                CompositionLocalProvider(
+                                    LocalNoctisBottomInset provides navBarBottom,
+                                    LocalNoctisStagger provides staggerCoord
+                                ) {
+                                    NoctisSpringOverscrollBox(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(subPadding)
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = topOverlay,
+                                            transitionSpec = {
+                                                val dur = NoctisMotion.TAB_SLIDE_MS
+                                                val ease = NoctisMotion.NonlinearEasing
+                                                if (overlayTransitionKind == NavTransitionKind.POP) {
+                                                    (slideInHorizontally(tween(dur, easing = ease)) { -it / 7 } +
+                                                        fadeIn(tween(dur, easing = ease)))
+                                                        .togetherWith(
+                                                            slideOutHorizontally(tween(dur, easing = ease)) { it / 5 } +
+                                                                fadeOut(tween(dur - 40, easing = ease))
+                                                        )
+                                                } else {
+                                                    (slideInHorizontally(tween(dur, easing = ease)) { it / 5 } +
+                                                        fadeIn(tween(dur, easing = ease)))
+                                                        .togetherWith(
+                                                            slideOutHorizontally(tween(dur, easing = ease)) { -it / 7 } +
+                                                                fadeOut(tween(dur - 40, easing = ease))
+                                                        )
+                                                }
+                                            },
+                                            label = "noctis_overlay_nested_transition"
+                                        ) { entry ->
+                                            NoctisRouteContent(
+                                                route = entry.route,
+                                                state = state,
+                                                vm = vm,
+                                                onNavigate = ::navigate,
+                                                onPopBack = ::popBack,
+                                                homeEditMode = false,
+                                                showHomeSettings = false,
+                                                onSetShowHomeSettings = {},
+                                                freezeHubTab = freezeHubTab,
+                                                showFreezeToolsSheet = showFreezeToolsSheet,
+                                                onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
+                                            )
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = expandProgress > 0.85f && overlayGuide != null && showOverlayTip && activeHelpGuide == null && !state.loading,
+                                            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
+                                            exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 4.dp, end = 12.dp)
+                                        ) {
+                                            if (overlayGuide != null) {
+                                                NoctisTopHelpTipPopover(
+                                                    guide = overlayGuide,
+                                                    onShowDetail = {
+                                                        RouteHelpRegistry.dismiss(context, overlayGuide.key)
+                                                        guideDismissVersion++
+                                                        activeHelpGuide = overlayGuide
+                                                    },
+                                                    onDismiss = {
+                                                        RouteHelpRegistry.dismiss(context, overlayGuide.key)
+                                                        guideDismissVersion++
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Shared Element Flight Layer: tapped card's icon & title smoothly morph
+                        // from the card's interior directly into the destination TopAppBar title!
+                        val sharedOrigin = rootOverlay.origin
+                        if (sharedOrigin != null && sharedOrigin.title.isNotBlank() && sharedHeaderAlpha > 0.01f && overlayStack.size <= 1) {
+                            val titleX = lerpFloat(14f, 68f, expandProgress).dp
+                            val titleY = lerpFloat(14f, statusBarTop.value + 19f, expandProgress).dp
+                            val titleScale = lerpFloat(1.0f, 1.12f, expandProgress)
+                            val resolvedTint = if (sharedOrigin.iconTint == Color.Unspecified) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                sharedOrigin.iconTint
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .offset(x = titleX, y = titleY)
+                                    .graphicsLayer {
+                                        alpha = sharedHeaderAlpha
+                                        scaleX = titleScale
+                                        scaleY = titleScale
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (sharedOrigin.icon != null && sharedIconAlpha > 0.01f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size((34f * (0.72f + 0.28f * sharedIconAlpha)).dp)
+                                            .graphicsLayer { alpha = sharedIconAlpha }
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = sharedOrigin.icon,
+                                            contentDescription = null,
+                                            tint = resolvedTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = sharedOrigin.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (sharedOrigin.subtitle.isNotBlank() && sharedSubtitleAlpha > 0.01f) {
+                                        Text(
+                                            text = sharedOrigin.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.graphicsLayer { alpha = sharedSubtitleAlpha }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -991,6 +1025,418 @@ private fun NoctisRoot(
                 }
             )
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NoctisTopBar(
+    route: FeatureRoute,
+    isPrimaryScreen: Boolean,
+    state: MainUiState,
+    vm: MainViewModel,
+    homeEditMode: Boolean,
+    onSetHomeEditMode: (Boolean) -> Unit,
+    onOpenHomeSettings: () -> Unit,
+    freezeHubTab: Int,
+    onSelectFreezeTab: (Int) -> Unit,
+    onOpenFreezeTools: () -> Unit,
+    guide: RouteGuide?,
+    showTipDot: Boolean,
+    onOpenHelp: (RouteGuide) -> Unit,
+    onBack: () -> Unit,
+    titleAlpha: Float = 1f
+) {
+    val haptic = LocalHapticFeedback.current
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = MaterialTheme.colorScheme.background,
+            scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
+        title = {
+            when (route) {
+                FeatureRoute.HOME -> {
+                    if (homeEditMode) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "编辑首页",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "拖动换位",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        val hasUpdate = state.updateInfo?.hasUpdate == true
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (hasUpdate) {
+                                        vm.openUpdateDialog()
+                                    } else {
+                                        vm.checkForUpdates(silent = false)
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Noctis",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontWeight = FontWeight.ExtraBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (hasUpdate) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(
+                                    0.6.dp,
+                                    if (hasUpdate) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else LocalNoctisColors.current.cardBorder
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "v${BuildConfig.VERSION_NAME}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = if (hasUpdate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (hasUpdate) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                FeatureRoute.SMART_FREEZE -> {
+                    Row(
+                        modifier = Modifier.graphicsLayer { alpha = titleAlpha },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        TopBarSwitchTitle(
+                            label = "冻结",
+                            count = state.config.smartFreezePkgs.size,
+                            selected = freezeHubTab == 0,
+                            onClick = {
+                                if (freezeHubTab != 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectFreezeTab(0)
+                                }
+                            }
+                        )
+                        TopBarSwitchTitle(
+                            label = "休眠",
+                            count = state.config.smartStandbyPkgs.size,
+                            selected = freezeHubTab == 1,
+                            onClick = {
+                                if (freezeHubTab != 1) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectFreezeTab(1)
+                                }
+                            }
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        text = route.title,
+                        style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.graphicsLayer { alpha = titleAlpha }
+                    )
+                }
+            }
+        },
+        navigationIcon = {
+            if (!isPrimaryScreen) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回")
+                }
+            }
+        },
+        actions = {
+            if (route == FeatureRoute.HOME) {
+                if (homeEditMode) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            vm.resetHomeDashboard()
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Restore, contentDescription = "恢复默认卡片")
+                    }
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSetHomeEditMode(false)
+                        }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = "完成编辑",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSetHomeEditMode(true)
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "编辑首页卡片")
+                    }
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenHomeSettings()
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "设置与迁移")
+                    }
+                }
+            } else {
+                if (route == FeatureRoute.SMART_FREEZE) {
+                    if (freezeHubTab == 0) {
+                        val activeFreezeCount = remember(state.apps, state.config.smartFreezePkgs) {
+                            state.apps.count { it.userPkg in state.config.smartFreezePkgs && !it.isFrozen }
+                        }
+                        IconButton(
+                            enabled = !state.busy,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.freezeAllSmartFreeze()
+                            }
+                        ) {
+                            Box {
+                                Icon(
+                                    Icons.Outlined.AcUnit,
+                                    contentDescription = "冻结",
+                                    tint = if (activeFreezeCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (activeFreezeCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        IconButton(
+                            enabled = !state.busy,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.applySmartStandbyNow()
+                            }
+                        ) {
+                            Icon(
+                                Icons.Outlined.PauseCircleOutline,
+                                contentDescription = "休眠",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                if (guide != null) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenHelp(guide)
+                        }
+                    ) {
+                        Box {
+                            Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = "使用说明")
+                            if (showTipDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (guide.isWarning) LocalNoctisColors.current.amber
+                                            else MaterialTheme.colorScheme.primary
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (route == FeatureRoute.SMART_FREEZE) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenFreezeTools()
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "工具与策略")
+                    }
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun NoctisRouteContent(
+    route: FeatureRoute,
+    state: MainUiState,
+    vm: MainViewModel,
+    onNavigate: (FeatureRoute) -> Unit,
+    onPopBack: () -> Unit,
+    homeEditMode: Boolean,
+    showHomeSettings: Boolean,
+    onSetShowHomeSettings: (Boolean) -> Unit,
+    freezeHubTab: Int,
+    showFreezeToolsSheet: Boolean,
+    onDismissFreezeToolsSheet: () -> Unit
+) {
+    when (route) {
+        FeatureRoute.HOME -> HomeGridScreen(
+            state = state,
+            vm = vm,
+            onNavigate = onNavigate,
+            editMode = homeEditMode,
+            showSettingsSheet = showHomeSettings,
+            onSetShowSettingsSheet = onSetShowHomeSettings
+        )
+        FeatureRoute.TOOLBOX -> ToolboxScreen(state, vm, onNavigate = onNavigate)
+
+        // 核心控制
+        FeatureRoute.PROCESS_MANAGE -> ProcessManageScreen(
+            state = state,
+            vm = vm,
+            onOpenRunningDetail = { onNavigate(FeatureRoute.RUNNING_APP_DETAIL) },
+            onOpenAppDetail = { app ->
+                vm.selectAppForDetail(app)
+                onNavigate(FeatureRoute.APP_DETAIL)
+            }
+        )
+        FeatureRoute.RUNNING_APP_DETAIL -> RunningAppDetailScreen(
+            state = state,
+            vm = vm,
+            onOpenAppDetail = { app ->
+                vm.selectAppForDetail(app)
+                onNavigate(FeatureRoute.APP_DETAIL)
+            },
+            onBack = onPopBack
+        )
+        FeatureRoute.TRAFFIC_MONITOR -> TrafficMonitorScreen(state, vm)
+        FeatureRoute.BG_CONTROL_HUB -> BackgroundControlHubScreen(state, vm)
+        FeatureRoute.START_BLOCK -> StartBlockScreen(state, vm)
+        FeatureRoute.BG_RESTRICT -> BgRestrictScreen(state, vm)
+        FeatureRoute.TASK_CLEAN -> TaskCleanScreen(state, vm)
+        FeatureRoute.SMART_FREEZE -> FreezeAndStandbyHubScreen(
+            state = state,
+            vm = vm,
+            activeTab = freezeHubTab,
+            showToolsSheet = showFreezeToolsSheet,
+            onDismissToolsSheet = onDismissFreezeToolsSheet
+        )
+        FeatureRoute.APPS_HUB -> AppsAndRecentHubScreen(state, vm) { app ->
+            vm.selectAppForDetail(app)
+            onNavigate(FeatureRoute.APP_DETAIL)
+        }
+        FeatureRoute.RECENT_APPS -> RecentAppsScreen(state, vm) { app ->
+            vm.selectAppForDetail(app)
+            onNavigate(FeatureRoute.APP_DETAIL)
+        }
+        FeatureRoute.ALL_APPS -> AllAppsScreen(state) { app ->
+            vm.selectAppForDetail(app)
+            onNavigate(FeatureRoute.APP_DETAIL)
+        }
+        FeatureRoute.APP_DETAIL -> AppDetailScreen(state, vm)
+
+        // 隐私
+        FeatureRoute.VIRTUAL_GALLERY -> VirtualGalleryScreen(state, vm)
+        FeatureRoute.PRIVACY_SHIELD_HUB -> PrivacyShieldHubScreen(state, vm)
+        FeatureRoute.PRIVACY_CHEAT -> PrivacyCheatScreen(state, vm)
+        FeatureRoute.APP_OPS -> AppOpsStandaloneScreen(state, vm)
+        FeatureRoute.APP_LOCK -> AppLockScreen(state, vm)
+        FeatureRoute.TASK_BLUR -> TaskBlurScreen(state, vm)
+        FeatureRoute.OPS_REMINDER -> OpsReminderScreen(state, vm)
+        FeatureRoute.SENSOR_OFF -> SensorOffScreen(state, vm)
+        FeatureRoute.APP_PROTECT_HUB -> AppProtectHubScreen(state, vm)
+        FeatureRoute.PREVENT_UNINSTALL -> AppTogglePolicyScreen(
+            state = state,
+            vm = vm,
+            kind = PkgSetRuleKind.PREVENT_UNINSTALL,
+            description = "通过 ProtectedPackages + DeletePackageHelper + PackageInstallerService 三重 Hook 阻止勾选应用被卸载。"
+        )
+        FeatureRoute.PREVENT_CLEAR_DATA -> AppTogglePolicyScreen(
+            state = state,
+            vm = vm,
+            kind = PkgSetRuleKind.PREVENT_CLEAR_DATA,
+            description = "通过 ProtectedPackages + ActivityManagerService.clearApplicationUserData 双重 Hook 阻止清除勾选应用的用户数据。"
+        )
+        FeatureRoute.PREVENT_UPDATE -> AppTogglePolicyScreen(
+            state = state,
+            vm = vm,
+            kind = PkgSetRuleKind.PREVENT_UPDATE,
+            description = "通过 InstallPackageHelper.preparePackage + PackageInstallerService 双重 Hook 阻止应用商店或安装包覆盖更新勾选应用。"
+        )
+
+        // 拓展
+        FeatureRoute.JUMP_CONTROL_HUB -> JumpAndShortcutHubScreen(state, vm)
+        FeatureRoute.TRAMPOLINE -> TrampolineScreen(state, vm)
+        FeatureRoute.PROFILES -> ProfileScreen(state, vm)
+        FeatureRoute.SMART_STANDBY -> SmartStandbyScreen(state, vm)
+        FeatureRoute.WAKELOCK_BLOCKER -> WakeLockScreen(state, vm)
+        FeatureRoute.DUAL_APPS -> DualAppsScreen(state, vm)
+        FeatureRoute.LAUNCH_OTHER_APP -> LaunchOtherAppScreen(state, vm)
+        FeatureRoute.RESIDENT -> ResidentScreen(state, vm)
+        FeatureRoute.SHORTCUT_CLEANER -> ShortcutCleanerScreen(state, vm)
+
+        // 通知中心
+        FeatureRoute.IM_RELAY -> ImRelayScreen(state, vm)
+        FeatureRoute.NOTIFY_HUB -> NotifyAndAudioHubScreen(state, vm)
+        FeatureRoute.LIGHT_ON_NOTIFICATION -> LightOnNotificationScreen(state, vm)
+        FeatureRoute.NOTIFICATION_RECORDER -> NotificationRecorderScreen(state, vm)
+        FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
+
+        // 系统与诊断
+        FeatureRoute.GITHUB_AUTO_UPDATE -> GithubAutoUpdateScreen(state, vm)
+        FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
+        FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
+        FeatureRoute.BEHAVIOR_INSIGHTS -> BehaviorInsightsScreen(
+            state = state,
+            vm = vm,
+            onOpenLanSync = { onNavigate(FeatureRoute.LAN_SYNC) }
+        )
+        FeatureRoute.OPTIMIZE_PRESETS -> OptimizePresetsScreen(state, vm)
+        FeatureRoute.LOGS -> LogsScreen(state, vm)
     }
 }
 

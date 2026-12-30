@@ -1,5 +1,6 @@
 package io.github.noctis.ui.theme
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -77,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -115,6 +117,52 @@ import kotlin.math.sin
 val LocalNoctisBottomInset = compositionLocalOf { 0.dp }
 
 /**
+ * Exact screen-space bounds & shared visual metadata of the tapped card that launched a route transition.
+ */
+data class CardLaunchOrigin(
+    val key: String,
+    val rect: Rect,
+    val cornerRadius: Dp = 20.dp,
+    val title: String = "",
+    val subtitle: String = "",
+    val icon: ImageVector? = null,
+    val iconTint: Color = Color.Unspecified
+)
+
+/**
+ * Callback provided by [NoctisRoot] so any clickable card can report its exact root bounds
+ * and shared elements right before invoking navigation, driving the shared-element container transform.
+ */
+val LocalCardLaunchReporter = compositionLocalOf<((CardLaunchOrigin) -> Unit)?> { null }
+
+/**
+ * Key of the card currently airborne in a shared-element container expand/collapse transition.
+ * The source card hides itself while airborne so it genuinely detaches from the grid while
+ * all other cards remain visible underneath.
+ */
+val LocalActiveExpandingCardKey = compositionLocalOf<String?> { null }
+
+/**
+ * Per-page staggered reveal coordinator ("错峰出现"):
+ * Cards mounted during the initial open window (~550ms) automatically cascade in with
+ * smooth nonlinear rise + scale + fade, while items scrolled in later appear instantaneously.
+ */
+class NoctisStaggerCoordinator(val sessionId: Int) {
+    private val openedAtMs: Long = SystemClock.uptimeMillis()
+    private var nextSlot: Int = 0
+
+    fun claimSlotIfActive(): Int {
+        val elapsed = SystemClock.uptimeMillis() - openedAtMs
+        if (elapsed > 560L) return -1
+        val slot = nextSlot
+        nextSlot++
+        return if (slot <= 7) slot else -1
+    }
+}
+
+val LocalNoctisStagger = compositionLocalOf<NoctisStaggerCoordinator?> { null }
+
+/**
  * Tactile spring scale micro-interaction on press.
  */
 fun Modifier.bounceClick(
@@ -150,7 +198,8 @@ fun Modifier.bounceClick(
 }
 
 /**
- * Unified clean card with crisp 0.75dp hairline border and consistent geometry.
+ * Unified clean card with crisp 0.75dp hairline border, consistent geometry,
+ * and automatic staggered wave reveal when mounted inside an expanding sub-page.
  */
 @Composable
 fun NoctisCard(
@@ -163,12 +212,43 @@ fun NoctisCard(
 ) {
     val ext = LocalNoctisColors.current
     val shape = RoundedCornerShape(cornerRadius)
+    val stagger = LocalNoctisStagger.current
+    val staggerSlot = remember(stagger?.sessionId) {
+        stagger?.claimSlotIfActive() ?: -1
+    }
+
+    val revealModifier = if (staggerSlot >= 0) {
+        var visible by remember(stagger?.sessionId) { mutableStateOf(false) }
+        LaunchedEffect(stagger?.sessionId) {
+            delay(50L + staggerSlot * 44L)
+            visible = true
+        }
+        val progress by animateFloatAsState(
+            targetValue = if (visible) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = NoctisMotion.STAGGER_ITEM_MS,
+                easing = NoctisMotion.NonlinearEasing
+            ),
+            label = "card_stagger_reveal"
+        )
+        Modifier.graphicsLayer {
+            val s = 0.945f + 0.055f * progress
+            scaleX = s
+            scaleY = s
+            translationY = (1f - progress) * 26f * density
+            alpha = progress.coerceIn(0f, 1f)
+        }
+    } else {
+        Modifier
+    }
+
     val cardMod = if (onClick != null) {
         modifier
+            .then(revealModifier)
             .clip(shape)
             .clickable(onClick = onClick)
     } else {
-        modifier
+        modifier.then(revealModifier)
     }
     Surface(
         modifier = cardMod,
@@ -711,14 +791,21 @@ fun NoctisEmptyState(
 object NoctisMotion {
     /** Fast launch with silky nonlinear deceleration */
     val NonlinearEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-    /** Pronounced nonlinear curve for 3D card flip reveals */
+    /** Pronounced nonlinear curve for card reveals */
     val FlipEasing = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
     const val TAB_SLIDE_MS = 240
-    const val CARD_FLIP_MS = 380
+    const val CARD_FLIP_MS = 360
+    const val CARD_COLLAPSE_MS = 260
+    const val STAGGER_ITEM_MS = 320
 
     fun <T> pressSpring() = spring<T>(
         dampingRatio = 0.78f,
         stiffness = 420f
+    )
+
+    fun <T> expandSpring() = spring<T>(
+        dampingRatio = 0.86f,
+        stiffness = 290f
     )
 }
 
@@ -804,13 +891,13 @@ fun NoctisFlipCardEntrance(
 
     Box(
         modifier = modifier.graphicsLayer {
-            cameraDistance = 14f * density
-            rotationX = (1f - openProgress) * -20f
+            cameraDistance = 16f * density
+            rotationX = (1f - openProgress) * -8f
             rotationY = impulseRotY.value
-            val s = 0.93f + 0.07f * openProgress
+            val s = 0.94f + 0.06f * openProgress
             scaleX = s
             scaleY = s
-            translationY = (1f - openProgress) * 18f
+            translationY = (1f - openProgress) * 20f
             alpha = openProgress.coerceIn(0f, 1f)
         }
     ) {
