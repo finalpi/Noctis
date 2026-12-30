@@ -129,8 +129,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 修复 Android 17 上 `ClipboardService.showAccessNotificationLocked` 返回值类型变为 `boolean` 时，开启「隐藏白名单粘贴提示」会触发 `NullPointerException` 导致白名单应用读取剪贴板失败的问题（现严格按原方法返回类型返回 `false` / `null`）。
-          - 包含 `v0.1.41` 新增的「新截图自动写入剪贴板」与全通用文案优化。
+          - 修复 Noctis 更新（LSPosed 热重载、未重启前）状态栏流量计出现两个重复图标的 Bug：
+            - `SystemUiTrafficHook` 热重载销毁改为同步清理状态栏全部带标记的流量视图，并在挂载时递归去重；
+            - `TrafficOverlayController` 热重载时保留 SystemUI 原生接管状态、修复同线程销毁竞态、并在收到 SystemUI 心跳时强制卸载任何残留的兜底悬浮窗，彻底杜绝双流量计并存。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

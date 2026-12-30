@@ -247,6 +247,9 @@ class SystemServerEngine(
         if (restoredState != null) {
             mediaFocusControl = restoredState["mediaFocusControl"]
             nmsInstance = restoredState["nms"]
+            val sysUiAttached = (restoredState["trafficSysUiAttached"] as? Boolean) ?: false
+            val sysUiHb = (restoredState["trafficSysUiHeartbeatMs"] as? Long) ?: 0L
+            trafficOverlay.restoreHotReloadState(sysUiAttached, sysUiHb)
             restoredState["ams"]?.let { onSystemReady(it) }
         }
         installCoreHooks()
@@ -268,12 +271,17 @@ class SystemServerEngine(
         privacyHooks.installSettingsProviderHooks(settingsClassLoader)
     }
 
-    fun captureState(): Map<String, Any?> = mapOf(
-        "ams" to amsInstance,
-        "mediaFocusControl" to mediaFocusControl,
-        "nms" to nmsInstance,
-        "classLoader" to classLoader
-    )
+    fun captureState(): Map<String, Any?> {
+        val (sysUiAttached, sysUiHb) = trafficOverlay.captureHotReloadState()
+        return mapOf(
+            "ams" to amsInstance,
+            "mediaFocusControl" to mediaFocusControl,
+            "nms" to nmsInstance,
+            "classLoader" to classLoader,
+            "trafficSysUiAttached" to sysUiAttached,
+            "trafficSysUiHeartbeatMs" to sysUiHb
+        )
+    }
 
     fun stop() {
         runCatching { remotePrefs?.unregisterOnSharedPreferenceChangeListener(prefListener) }

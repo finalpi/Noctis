@@ -179,12 +179,21 @@ class TrafficOverlayController(
     fun isSystemUiNativeActive(): Boolean =
         systemUiAttached && (SystemClock.elapsedRealtime() - lastSystemUiHeartbeatMs < 15_000L)
 
+    fun captureHotReloadState(): Pair<Boolean, Long> = systemUiAttached to lastSystemUiHeartbeatMs
+
+    fun restoreHotReloadState(attached: Boolean, heartbeatMs: Long) {
+        if (attached && heartbeatMs > 0L) {
+            systemUiAttached = true
+            lastSystemUiHeartbeatMs = heartbeatMs
+        }
+    }
+
     fun onSystemUiHeartbeat(attached: Boolean, slotName: String) {
         val wasNative = isSystemUiNativeActive()
         systemUiAttached = attached
         lastSystemUiHeartbeatMs = SystemClock.elapsedRealtime()
         val nowNative = isSystemUiNativeActive()
-        if (wasNative != nowNative) {
+        if (wasNative != nowNative || (nowNative && overlayAttached)) {
             applyConfig(configProvider())
         }
     }
@@ -236,7 +245,19 @@ class TrafficOverlayController(
         if (destroyed) return
         screenInteractive = isScreenCurrentlyInteractive()
         refreshDisplayCutoutMetrics()
-        applyConfig(configProvider())
+        val cfg = configProvider()
+        // On STATUS_BAR mode before first SystemUI heartbeat arrives (e.g. fresh boot or hot-reload),
+        // wait briefly so native SystemUI can claim ownership and never flash a duplicate fallback overlay.
+        if (cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && !isSystemUiNativeActive() && lastSystemUiHeartbeatMs == 0L) {
+            val worker = workerHandlerProvider()
+            if (worker != null) {
+                worker.postDelayed({
+                    if (!destroyed) applyConfig(configProvider())
+                }, 3200L)
+                return
+            }
+        }
+        applyConfig(cfg)
     }
 
     fun applyConfig(newCfg: TrafficOverlayConfig) {
@@ -312,6 +333,10 @@ class TrafficOverlayController(
     fun destroy() {
         destroyed = true
         workerHandlerProvider()?.removeCallbacks(tickRunnable)
+        if (Looper.myLooper() == uiHandler.looper) {
+            detachOverlayOnUi()
+            return
+        }
         val latch = CountDownLatch(1)
         val posted = uiHandler.post {
             try {

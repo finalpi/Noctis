@@ -39,6 +39,8 @@ import org.json.JSONObject
 import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -187,12 +189,34 @@ class SystemUiTrafficHook(
         }
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
-        mainHandler.post {
+        val cleanup = {
             runCatching {
+                val root = statusBarRootRef?.get()
+                if (root != null) {
+                    collectTaggedViews(root, NOCTIS_VIEW_TAG).forEach { v ->
+                        (v.parent as? ViewGroup)?.removeView(v)
+                    }
+                }
                 val v = speedViewRef?.get()
                 (v?.parent as? ViewGroup)?.removeView(v)
             }
             speedViewRef = null
+            currentAttachedSlot = null
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanup()
+        } else {
+            val latch = CountDownLatch(1)
+            val posted = mainHandler.post {
+                try {
+                    cleanup()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            if (posted) {
+                runCatching { latch.await(500L, TimeUnit.MILLISECONDS) }
+            }
         }
         hookHandles.forEach { runCatching { it.unhook() } }
         hookHandles.clear()
@@ -392,8 +416,19 @@ class SystemUiTrafficHook(
     }
 
     private fun attachOrMoveSpeedViewOnMain(root: ViewGroup, cfg: TrafficOverlayConfig) {
-        val existingTagged = root.findViewWithTag<TextView>(NOCTIS_VIEW_TAG)
-        val speedView = existingTagged ?: speedViewRef?.get() ?: TextView(root.context).apply {
+        // Purge any duplicate views left behind across hot-reloads or status bar fragment rebuilds
+        val allTagged = collectTaggedViews(root, NOCTIS_VIEW_TAG).filterIsInstance<TextView>()
+        val existingTagged = allTagged.firstOrNull()
+        if (allTagged.size > 1) {
+            allTagged.drop(1).forEach { dup ->
+                (dup.parent as? ViewGroup)?.removeView(dup)
+            }
+        }
+        val prevTracked = speedViewRef?.get()
+        if (prevTracked != null && existingTagged != null && prevTracked !== existingTagged) {
+            (prevTracked.parent as? ViewGroup)?.removeView(prevTracked)
+        }
+        val speedView = existingTagged ?: prevTracked ?: TextView(root.context).apply {
             tag = NOCTIS_VIEW_TAG
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             fontFeatureSettings = "tnum"
@@ -672,6 +707,23 @@ class SystemUiTrafficHook(
         return runCatching {
             TrafficStatsFormatter.parseProcNetDev(File("/proc/net/dev").readText(Charsets.UTF_8))
         }.getOrDefault(0L to 0L)
+    }
+
+    private fun collectTaggedViews(root: ViewGroup, tag: String): List<View> {
+        val result = mutableListOf<View>()
+        fun walk(group: ViewGroup) {
+            for (i in 0 until group.childCount) {
+                val child = group.getChildAt(i)
+                if (child.tag == tag) {
+                    result += child
+                }
+                if (child is ViewGroup) {
+                    walk(child)
+                }
+            }
+        }
+        walk(root)
+        return result
     }
 
     companion object {
