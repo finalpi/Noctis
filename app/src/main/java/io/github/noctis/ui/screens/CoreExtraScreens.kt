@@ -1,7 +1,13 @@
 package io.github.noctis.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -253,12 +259,14 @@ fun AllAppsScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun AppDetailScreen(
     state: MainUiState,
     vm: MainViewModel
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
     val app = state.selectedApp
@@ -302,7 +310,18 @@ fun AppDetailScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = {
+                                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Package", app.userPkg.packageName))
+                                    Toast.makeText(context, "已复制 ${app.userPkg.packageName}", Toast.LENGTH_SHORT).show()
+                                }
+                            )
                     )
                 }
             }
@@ -394,68 +413,7 @@ fun AppDetailScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset + 20.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Local Behavior Profile Mini-Card
-                    item(key = "app_profile_card") {
-                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Outlined.Insights, null, tint = ext.emerald, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        "本地行为画像（近 ${cfg.telemetryRetentionDays} 天）",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (isInsightLocked) NoctisPillBadge("已锁定策略", ext.amber)
-                                }
-                                if (appProfile != null) {
-                                    val stats = buildList {
-                                        add("启动 ${appProfile.launches} 次")
-                                        if (appProfile.foregroundMinutes > 0) add("前台 ${appProfile.foregroundMinutes}m")
-                                        if (appProfile.daysSinceLastUse >= 0) {
-                                            add(if (appProfile.daysSinceLastUse == 0) "今天用过" else "${appProfile.daysSinceLastUse}天前")
-                                        }
-                                        if (appProfile.bgBlocked > 0) add("拦自启 ${appProfile.bgBlocked}")
-                                        if (appProfile.alarms > 0) add("定时唤醒 ${appProfile.alarms}")
-                                        if (appProfile.quickUnfreezes > 0) add("5分内秒醒 ${appProfile.quickUnfreezes}")
-                                        if (appProfile.peakPssMb > 0) add("峰值 ${appProfile.peakPssMb}MB")
-                                    }
-                                    Text(
-                                        stats.joinToString(" · "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (appProfile.tags.isNotEmpty()) {
-                                        NoctisUniformTagGrid(
-                                            tags = appProfile.tags.map { tag ->
-                                                tag to (if (tag.contains("摩擦")) ext.amber else ext.frost)
-                                            },
-                                            columns = 3
-                                        )
-                                    }
-                                } else {
-                                    Text(
-                                        "暂无该应用的行为记录，正常使用手机后将自动积累统计",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                NoctisDivider()
-                                NoctisSwitchRow(
-                                    title = "锁定策略（不再生成自动优化建议）",
-                                    subtitle = "同时标记给局域网 AI，避免反复推荐修改此应用",
-                                    checked = isInsightLocked,
-                                    onCheckedChange = { vm.toggleInsightLockPackage(app.userPkg.packageName) }
-                                )
-                            }
-                        }
-                    }
-
-                    // Group 1: Background & Freeze
+                    // Group 1: Background & Freeze (most frequent controls right at the top!)
                     item(key = "hdr_bg") { NoctisSectionHeader("后台与冻结") }
                     item(key = "card_bg") {
                         NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
@@ -597,6 +555,68 @@ fun AppDetailScreen(
                                 ) {
                                     Text("ART 省内存编译", style = MaterialTheme.typography.labelMedium)
                                 }
+                            }
+                        }
+                    }
+
+                    // Secondary: Local Behavior Profile tucked cleanly at the bottom
+                    item(key = "hdr_profile") { NoctisSectionHeader("本地行为画像") }
+                    item(key = "app_profile_card") {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Insights, null, tint = ext.emerald, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "近 ${cfg.telemetryRetentionDays} 天记录",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isInsightLocked) NoctisPillBadge("已锁定策略", ext.amber)
+                                }
+                                if (appProfile != null) {
+                                    val stats = buildList {
+                                        add("启动 ${appProfile.launches} 次")
+                                        if (appProfile.foregroundMinutes > 0) add("前台 ${appProfile.foregroundMinutes}m")
+                                        if (appProfile.daysSinceLastUse >= 0) {
+                                            add(if (appProfile.daysSinceLastUse == 0) "今天用过" else "${appProfile.daysSinceLastUse}天前")
+                                        }
+                                        if (appProfile.bgBlocked > 0) add("拦自启 ${appProfile.bgBlocked}")
+                                        if (appProfile.alarms > 0) add("定时唤醒 ${appProfile.alarms}")
+                                        if (appProfile.quickUnfreezes > 0) add("5分内秒醒 ${appProfile.quickUnfreezes}")
+                                        if (appProfile.peakPssMb > 0) add("峰值 ${appProfile.peakPssMb}MB")
+                                    }
+                                    Text(
+                                        stats.joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (appProfile.tags.isNotEmpty()) {
+                                        NoctisUniformTagGrid(
+                                            tags = appProfile.tags.map { tag ->
+                                                tag to (if (tag.contains("摩擦")) ext.amber else ext.frost)
+                                            },
+                                            columns = 3
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        "暂无该应用的行为记录，正常使用手机后将自动积累统计",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                NoctisDivider()
+                                NoctisSwitchRow(
+                                    title = "锁定策略（不再生成自动优化建议）",
+                                    subtitle = "同时标记给局域网 AI，避免反复推荐修改此应用",
+                                    checked = isInsightLocked,
+                                    onCheckedChange = { vm.toggleInsightLockPackage(app.userPkg.packageName) }
+                                )
                             }
                         }
                     }

@@ -228,9 +228,8 @@ fun NoctisMultiAppPickerSheet(
                             }
                             Checkbox(
                                 checked = checked,
-                                onCheckedChange = {
-                                    selected = if (checked) selected - app.userPkg else selected + app.userPkg
-                                }
+                                onCheckedChange = null,
+                                modifier = Modifier.padding(horizontal = 8.dp)
                             )
                         }
                     }

@@ -10,7 +10,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LabelImportant
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MusicNote
@@ -516,7 +517,7 @@ private fun RunningAppRowCard(
  * Shows each child process (PSS/SwapPss/RSS + CPU % + Kill) and running Services,
  * with consistent NoctisCard styling and equal-width buttons.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun RunningAppDetailScreen(
     state: MainUiState,
@@ -525,6 +526,7 @@ fun RunningAppDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
     val key = state.selectedRunningAppKey
@@ -557,6 +559,7 @@ fun RunningAppDetailScreen(
     }
 
     fun copyText(label: String, value: String) {
+        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText(label, value))
         Toast.makeText(context, "已复制 $value", Toast.LENGTH_SHORT).show()
@@ -572,7 +575,7 @@ fun RunningAppDetailScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = bottomInset + 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // App summary card
+        // App summary card with high-frequency actions right at the top (long-press package name to copy)
         item {
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -586,13 +589,14 @@ fun RunningAppDetailScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { copyText("Package", group.userPkg.packageName) }
+                                    )
                             )
-                        }
-                        if (managedApp != null) {
-                            IconButton(onClick = { onOpenAppDetail(managedApp) }) {
-                                Icon(Icons.Outlined.Settings, contentDescription = "应用策略与组件管理")
-                            }
                         }
                     }
                     NoctisUniformTagGrid(
@@ -603,11 +607,37 @@ fun RunningAppDetailScreen(
                         ),
                         columns = 3
                     )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                vm.forceStopRunningApp(group.userPkg, group.label) { onBack() }
+                            },
+                            enabled = !state.busy,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = ext.rose),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.StopCircle, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("强行停止", maxLines = 1)
+                        }
+                        if (managedApp != null) {
+                            FilledTonalButton(
+                                onClick = { onOpenAppDetail(managedApp) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Settings, null, Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("策略与组件", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // Process cards
+        // Process cards (compact layout: inline End action, long-press process/service names to copy)
         items(group.processes, key = { it.pid }) { proc ->
             val exact = state.exactDetailMem[proc.pid]
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
@@ -629,14 +659,44 @@ fun RunningAppDetailScreen(
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(6.dp))
                         NoctisPillBadge(
                             text = if (proc.isCached) "缓存" else "运行中",
                             tint = if (proc.isCached) MaterialTheme.colorScheme.onSurfaceVariant else ext.emerald
                         )
+                        Spacer(Modifier.weight(1f))
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { vm.killSingleProcess(proc.pid, proc.processName) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = ext.rose.copy(alpha = 0.14f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Outlined.Close, contentDescription = "结束进程", tint = ext.rose, modifier = Modifier.size(14.dp))
+                                Text("结束", style = MaterialTheme.typography.labelSmall, color = ext.rose, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
                     }
 
-                    Text(proc.processName, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    Text(
+                        text = proc.processName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = { copyText("Process", proc.processName) }
+                            )
+                            .padding(vertical = 2.dp)
+                    )
 
                     val procTags = buildList {
                         if (exact != null) {
@@ -653,96 +713,58 @@ fun RunningAppDetailScreen(
                     }
                     NoctisUniformTagGrid(tags = procTags, columns = 3)
 
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { copyText("Process", proc.processName) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Outlined.ContentCopy, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("复制进程名", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { vm.killSingleProcess(proc.pid, proc.processName) },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ext.rose),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Outlined.Close, null, Modifier.size(15.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("结束进程", maxLines = 1)
-                        }
-                    }
-
-                    NoctisDivider()
-
-                    Text(
-                        text = if (proc.services.isNotEmpty()) "运行中的服务 (${proc.services.size})" else "无运行中的服务",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    proc.services.forEach { svc ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                    if (proc.services.isNotEmpty()) {
+                        NoctisDivider()
+                        Text(
+                            text = "运行中的服务 (${proc.services.size}) · 长按可复制",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        proc.services.forEach { svc ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { copyText("Service", svc.componentShort) }
+                                    ),
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                svc.className.substringAfterLast('.').ifBlank { svc.componentShort },
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (svc.isForeground) NoctisPillBadge("前台", ext.emerald)
+                                        }
                                         Text(
-                                            svc.className.substringAfterLast('.').ifBlank { svc.componentShort },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
+                                            svc.componentShort,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        if (svc.isForeground) NoctisPillBadge("前台", ext.emerald)
                                     }
-                                    Text(
-                                        svc.componentShort,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(onClick = { copyText("Service", svc.componentShort) }) {
-                                    Icon(Icons.Outlined.ContentCopy, "复制服务名", Modifier.size(17.dp))
-                                }
-                                IconButton(onClick = { vm.stopSingleService(svc) }) {
-                                    Icon(Icons.Outlined.StopCircle, "停止此服务", tint = ext.rose, modifier = Modifier.size(19.dp))
+                                    IconButton(onClick = { vm.stopSingleService(svc) }) {
+                                        Icon(Icons.Outlined.StopCircle, "停止此服务", tint = ext.rose, modifier = Modifier.size(19.dp))
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-        }
-
-        // Bottom full-width Force-Stop button
-        item {
-            Spacer(Modifier.height(2.dp))
-            Button(
-                onClick = {
-                    vm.forceStopRunningApp(group.userPkg, group.label) { onBack() }
-                },
-                enabled = !state.busy,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ext.rose),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Icon(Icons.Outlined.StopCircle, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("强行停止 ${group.label}")
             }
         }
     }

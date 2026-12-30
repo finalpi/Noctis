@@ -9,6 +9,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -68,6 +69,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -104,6 +106,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -466,30 +469,61 @@ fun NoctisTogglePill(
 
 /**
  * Global elastic spring overscroll container:
- * Replaces blurry Android stretch with crisp, zero-distortion rubber-band spring overscroll
- * automatically for ALL child LazyColumn, LazyVerticalGrid, and verticalScroll views via NestedScroll.
+ * - Updates overscroll offset SYNCHRONOUSLY in nested-scroll callbacks (zero async snapTo race).
+ * - NEVER suspends inside onPreFling / onPostFling so LazyColumn.isScrollInProgress ends immediately
+ *   and the very first tap on any list item ALWAYS registers (never swallowed as "stop fling").
+ * - Yields cleanly to child PullToRefreshBox (ignores frames where consumed.y != 0f or top pull when disabled).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoctisSpringOverscrollBox(
     modifier: Modifier = Modifier,
-    maxOverscrollDp: Dp = 74.dp,
+    maxOverscrollDp: Dp = 52.dp,
+    enableTopOverscroll: Boolean = true,
     content: @Composable BoxScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val maxPx = with(LocalDensity.current) { maxOverscrollDp.toPx() }
-    val overscrollY = remember { Animatable(0f) }
+    val overscrollPxState = remember { mutableFloatStateOf(0f) }
+    var reboundJob by remember { mutableStateOf<Job?>(null) }
 
-    val connection = remember(maxPx) {
+    fun triggerRebound() {
+        val start = overscrollPxState.floatValue
+        if (abs(start) < 0.5f) {
+            overscrollPxState.floatValue = 0f
+            return
+        }
+        reboundJob?.cancel()
+        reboundJob = scope.launch {
+            animate(
+                initialValue = start,
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 560f)
+            ) { value, _ ->
+                overscrollPxState.floatValue = value
+            }
+            overscrollPxState.floatValue = 0f
+        }
+    }
+
+    val connection = remember(maxPx, enableTopOverscroll) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val cur = overscrollY.value
-                if (cur == 0f || source != NestedScrollSource.UserInput) return Offset.Zero
-                // If user reverses direction while overscrolled, pull smoothly back toward 0 first
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val cur = overscrollPxState.floatValue
+                if (cur == 0f) return Offset.Zero
+                // Cancel any active rebound immediately when the user touches & drags again
+                reboundJob?.cancel()
+                reboundJob = null
+                // Pull smoothly back toward 0 when reversing direction while overscrolled
                 if ((cur > 0f && available.y < 0f) || (cur < 0f && available.y > 0f)) {
-                    val next = if (cur > 0f) (cur + available.y).coerceAtLeast(0f) else (cur + available.y).coerceAtMost(0f)
+                    val next = if (cur > 0f) {
+                        (cur + available.y).coerceAtLeast(0f)
+                    } else {
+                        (cur + available.y).coerceAtMost(0f)
+                    }
                     val consumedY = next - cur
-                    scope.launch { overscrollY.snapTo(next) }
+                    overscrollPxState.floatValue = next
                     return Offset(0f, consumedY)
                 }
                 return Offset.Zero
@@ -500,39 +534,36 @@ fun NoctisSpringOverscrollBox(
                 available: Offset,
                 source: NestedScrollSource
             ): Offset {
-                if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
-                val cur = overscrollY.value
-                val resistance = 1f / (1f + (abs(cur) / (maxPx * 0.55f)))
-                val dampedDelta = available.y * 0.48f * resistance
-                val next = (cur + dampedDelta).coerceIn(-maxPx, maxPx)
-                scope.launch { overscrollY.snapTo(next) }
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                // Yield completely if a child scrollable or PullToRefreshBox already consumed vertical scroll
+                if (consumed.y != 0f) return Offset.Zero
+                if (abs(available.y) < 0.5f || abs(available.y) <= abs(available.x)) return Offset.Zero
+                // Respect screens that own top pull-to-refresh so top overscroll never fights PullToRefreshBox
+                if (!enableTopOverscroll && available.y > 0f && overscrollPxState.floatValue <= 0f) {
+                    return Offset.Zero
+                }
+                reboundJob?.cancel()
+                reboundJob = null
+                val cur = overscrollPxState.floatValue
+                val resistance = 1f / (1f + (abs(cur) / (maxPx * 0.5f)))
+                val dampedDelta = available.y * 0.42f * resistance
+                val minY = -maxPx
+                val maxY = if (enableTopOverscroll) maxPx else 0f
+                overscrollPxState.floatValue = (cur + dampedDelta).coerceIn(minY, maxY)
                 return Offset(0f, available.y)
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (overscrollY.value != 0f) {
-                    overscrollY.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f)
-                    )
+                // Non-blocking fire-and-forget rebound so Scrollable immediately clears isScrollInProgress!
+                if (overscrollPxState.floatValue != 0f) {
+                    triggerRebound()
                 }
                 return Velocity.Zero
             }
 
             override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                val vy = available.y
-                if (abs(vy) > 350f && overscrollY.value == 0f) {
-                    val kick = (sign(vy) * (abs(vy) / 55f).coerceAtMost(maxPx * 0.45f))
-                    overscrollY.animateTo(
-                        targetValue = kick,
-                        animationSpec = tween(durationMillis = 110, easing = NoctisMotion.NonlinearEasing)
-                    )
-                }
-                if (overscrollY.value != 0f) {
-                    overscrollY.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f)
-                    )
+                if (overscrollPxState.floatValue != 0f) {
+                    triggerRebound()
                 }
                 return Velocity.Zero
             }
@@ -543,7 +574,7 @@ fun NoctisSpringOverscrollBox(
         Box(
             modifier = modifier
                 .nestedScroll(connection)
-                .graphicsLayer { translationY = overscrollY.value },
+                .graphicsLayer { translationY = overscrollPxState.floatValue },
             content = content
         )
     }

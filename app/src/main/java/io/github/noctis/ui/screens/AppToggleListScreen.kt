@@ -390,8 +390,8 @@ fun AppTogglePolicyScreen(
                             )
                         }
                         rowExtraAction?.invoke(app, checked)
-                        Spacer(Modifier.width(4.dp))
-                        Switch(checked = checked, onCheckedChange = { vm.togglePkgRule(kind, app.userPkg) })
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = checked, onCheckedChange = null)
                     }
                 }
             }

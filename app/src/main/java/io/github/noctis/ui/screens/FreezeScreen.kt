@@ -1107,9 +1107,8 @@ fun FreezeScreen(
                                 ) {
                                     Checkbox(
                                         checked = checked,
-                                        onCheckedChange = { isChecked ->
-                                            selectedTargets = if (isChecked) selectedTargets + app.userPkg else selectedTargets - app.userPkg
-                                        }
+                                        onCheckedChange = null,
+                                        modifier = Modifier.padding(horizontal = 8.dp)
                                     )
                                     ProxyIconPreviewBox(
                                         targetPackageName = app.userPkg.packageName,

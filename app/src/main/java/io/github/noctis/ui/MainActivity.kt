@@ -525,7 +525,11 @@ private fun NoctisRoot(
                     }
                 ) { padding ->
                     CompositionLocalProvider(LocalNoctisBottomInset provides 0.dp) {
+                        val hasPullToRefresh = primaryRoute == FeatureRoute.HOME ||
+                            primaryRoute == FeatureRoute.SMART_FREEZE ||
+                            primaryRoute == FeatureRoute.PROCESS_MANAGE
                         NoctisSpringOverscrollBox(
+                            enableTopOverscroll = !hasPullToRefresh,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(padding)
@@ -745,7 +749,11 @@ private fun NoctisRoot(
                                 LocalNoctisBottomInset provides navBarBottom,
                                 LocalNoctisStagger provides activeStaggerCoord
                             ) {
+                                val overlayHasPullToRefresh = topOverlay.route == FeatureRoute.HOME ||
+                                    topOverlay.route == FeatureRoute.SMART_FREEZE ||
+                                    topOverlay.route == FeatureRoute.PROCESS_MANAGE
                                 NoctisSpringOverscrollBox(
+                                    enableTopOverscroll = !overlayHasPullToRefresh,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(subPadding)
