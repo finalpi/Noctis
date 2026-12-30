@@ -2792,6 +2792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         artCompileJob = viewModelScope.launch {
             var okCount = 0
+            var lastError = ""
             _uiState.update {
                 it.copy(
                     artCompileProgress = ArtCompileProgress(
@@ -2814,17 +2815,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     val res = withContext(Dispatchers.IO) {
-                        if (st.lspEngineActive) {
+                        var r = if (st.lspEngineActive) {
                             SystemRpcClient.runArtCompile(ctx, pkg, mode.filter, force)
-                        } else if (st.rootAvailable) {
-                            RootAdvancedController.runArtCompileRoot(pkg, mode.filter, force)
-                        } else {
-                            null
+                        } else null
+                        if (r?.ok != true && st.rootAvailable) {
+                            r = RootAdvancedController.runArtCompileRoot(pkg, mode.filter, force)
                         }
+                        r
                     }
-                    if (res?.ok == true) okCount++
+                    if (res?.ok == true) {
+                        okCount++
+                    } else if (!res?.detail.isNullOrBlank()) {
+                        lastError = res.detail
+                    }
                 }
-                val summary = "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} 个应用"
+                val summary = if (okCount < cleanPkgs.size && lastError.isNotBlank()) {
+                    "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} · $lastError"
+                } else {
+                    "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} 个应用"
+                }
                 _uiState.update {
                     it.copy(
                         artCompileProgress = ArtCompileProgress(
@@ -2864,13 +2873,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, message = "正在调度系统 ART 后台整理任务...") }
             val res = withContext(Dispatchers.IO) {
-                if (st.lspEngineActive) {
+                var r = if (st.lspEngineActive) {
                     SystemRpcClient.runArtCompile(ctx, "", "bg-dexopt", false)
-                } else if (st.rootAvailable) {
-                    RootAdvancedController.runArtCompileRoot("", "bg-dexopt", false)
-                } else {
-                    null
+                } else null
+                if (r?.ok != true && st.rootAvailable) {
+                    r = RootAdvancedController.runArtCompileRoot("", "bg-dexopt", false)
                 }
+                r
             }
             val msg = res?.detail?.takeIf { it.isNotBlank() }
                 ?: if (res?.ok == true) "已触发系统 ART 后台整理" else "触发系统 bg-dexopt 失败"

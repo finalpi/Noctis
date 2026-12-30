@@ -129,9 +129,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 修复截屏自动复制到剪贴板时无法向 UniClipboard / RustDesk 等应用授予图片 URI 读取权限的问题：
-            - 新增 `ClipboardScreenshotStagingProvider`（受 `DUMP` 权限及 `SYSTEM_UID` 校验保护），将新截屏原子转存至 Noctis 自身 `FileProvider`（`content://io.github.noctis.fileprovider/clipboard_screenshots/...`，自动保留最近 6 张），并由 Noctis 自身向剪贴板白名单应用预授读权限；
-            - `ClipboardHooks` 写入剪贴板时改用 Noctis 应用 UID 与包名作为 Clip 归属方（替代 `Process.SYSTEM_UID`），彻底消除 Android 14–17 `UriGrantsManagerService` 拒绝为 `content://media/...` 授权的拦截，同时精确区分 `setPrimaryClipInternalLocked` 同名重载签名。
+          - 修复 Android 14–17 上「应用编译瘦身（ART）」总是返回「成功 0 / N」的问题：
+            - `SystemBridge.performDexOpt` / `triggerBackgroundDexOpt` 改为从 `LocalManagerRegistry.sManagers` 直接解析 `service-art` APEX 独立 ClassLoader 中的 `ArtManagerLocal`（修复 `ClassNotFoundException`），并使用官方 `"cmdline"` 编译原因与 3/4 参数重载兼容；
+            - `MainViewModel` 在系统 RPC 失败时自动回退至 Root `cmd package compile`（120 秒大应用超时保护），并在界面准确显示真实结果颜色、应用名与失败详情。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

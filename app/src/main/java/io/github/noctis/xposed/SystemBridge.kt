@@ -762,8 +762,42 @@ class SystemBridge(
     }
 
     /**
+     * Resolves a system_server LocalManager (including APEX-isolated ones like ArtManagerLocal
+     * from service-art.jar whose ClassLoader is NOT services.jar's ClassLoader) directly from
+     * LocalManagerRegistry.sManagers.
+     */
+    private fun resolveLocalManager(targetClassName: String): Pair<Class<*>, Any>? {
+        val registryClass = runCatching {
+            Class.forName("com.android.server.LocalManagerRegistry", false, classLoader)
+        }.getOrNull() ?: return null
+
+        // Primary: inspect sManagers map directly so APEX ClassLoaders (service-art) work without ClassNotFoundException
+        runCatching {
+            val field = registryClass.getDeclaredField("sManagers").apply { isAccessible = true }
+            val map = field.get(null) as? Map<*, *>
+            if (map != null) {
+                for ((k, v) in map) {
+                    val cls = k as? Class<*> ?: continue
+                    if (cls.name == targetClassName && v != null) {
+                        return cls to v
+                    }
+                }
+            }
+        }
+
+        // Fallback: standard getManager with system_server classLoader
+        return runCatching {
+            val targetCls = Class.forName(targetClassName, false, classLoader)
+            val getManager = registryClass.getMethod("getManager", Class::class.java)
+            val inst = getManager.invoke(null, targetCls) ?: return@runCatching null
+            targetCls to inst
+        }.getOrNull()
+    }
+
+    /**
      * Runs ART dex2oat optimization for a single package (or schedules system bg-dexopt)
-     * via Android 14-17 ArtManagerLocal first, with Android 12-13 IPackageManager.performDexOptMode fallback.
+     * via Android 14-17 ArtManagerLocal first (loaded from its real APEX ClassLoader),
+     * with Android 12-13 IPackageManager.performDexOptMode fallback.
      */
     fun performDexOpt(pkg: String, compilerFilter: String, force: Boolean): Pair<Boolean, String> {
         return withClearedIdentity {
@@ -771,78 +805,97 @@ class SystemBridge(
                 return@withClearedIdentity triggerBackgroundDexOpt()
             }
             // Path A: Android 14-17 ART Service (ArtManagerLocal + PackageManagerLocal)
-            val artRes = runCatching {
-                val registryClass = Class.forName("com.android.server.LocalManagerRegistry")
-                val getManager = registryClass.getMethod("getManager", Class::class.java)
-                val artLocalClass = Class.forName("com.android.server.art.ArtManagerLocal")
-                val pmLocalClass = Class.forName("com.android.server.pm.PackageManagerLocal")
-                val artLocal = getManager.invoke(null, artLocalClass) ?: return@runCatching null
-                val pmLocal = getManager.invoke(null, pmLocalClass) ?: return@runCatching null
-
-                val builderClass = Class.forName("com.android.server.art.model.DexoptParams\$Builder")
-                val builder = builderClass.getConstructor(String::class.java).newInstance("noctis")
-                builderClass.getMethod("setCompilerFilter", String::class.java).invoke(builder, compilerFilter)
-                if (force) {
-                    val flagsClass = Class.forName("com.android.server.art.model.ArtFlags")
-                    val flagForce = flagsClass.getField("FLAG_FORCE").getInt(null)
-                    builderClass.getMethod(
-                        "setFlags",
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType
-                    ).invoke(builder, flagForce, flagForce)
-                }
-                val params = builderClass.getMethod("build").invoke(builder)
-
-                val snapshot = pmLocalClass.getMethod("withFilteredSnapshot").invoke(pmLocal) as AutoCloseable
-                snapshot.use { snap ->
-                    val dexoptMethod = artLocalClass.methods.firstOrNull {
-                        it.name == "dexoptPackage" && it.parameterTypes.size == 3
-                    } ?: return@runCatching null
-                    val result = dexoptMethod.invoke(artLocal, snap, pkg, params)
-                    val finalStatus = result?.javaClass?.methods
-                        ?.firstOrNull { it.name == "getFinalStatus" }
-                        ?.invoke(result) as? Int
-                    // DexoptResult: 10=SKIPPED, 20=PERFORMED, 30=FAILED, 40=CANCELLED
-                    when (finalStatus) {
-                        20 -> true to "已编译 ($compilerFilter)"
-                        10 -> true to "已是最新 ($compilerFilter)"
-                        30 -> false to "ART 编译失败 ($compilerFilter)"
-                        40 -> false to "已取消"
-                        else -> true to "完成 ($compilerFilter)"
+            var artError: String? = null
+            val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
+            val pmEntry = resolveLocalManager("com.android.server.pm.PackageManagerLocal")
+            if (artEntry != null && pmEntry != null) {
+                val (artLocalClass, artLocal) = artEntry
+                val (pmLocalClass, pmLocal) = pmEntry
+                val artCl = artLocalClass.classLoader ?: classLoader
+                val artRes = runCatching {
+                    val builderClass = Class.forName("com.android.server.art.model.DexoptParams\$Builder", false, artCl)
+                    val builder = builderClass.getConstructor(String::class.java).newInstance("cmdline")
+                    builderClass.getMethod("setCompilerFilter", String::class.java).invoke(builder, compilerFilter)
+                    if (force) {
+                        val flagsClass = Class.forName("com.android.server.art.model.ArtFlags", false, artCl)
+                        val flagForce = flagsClass.getField("FLAG_FORCE").getInt(null)
+                        builderClass.getMethod(
+                            "setFlags",
+                            Int::class.javaPrimitiveType,
+                            Int::class.javaPrimitiveType
+                        ).invoke(builder, flagForce, flagForce)
                     }
-                }
-            }.getOrNull()
-            if (artRes != null) return@withClearedIdentity artRes
+                    val params = builderClass.getMethod("build").invoke(builder)
+
+                    val snapMethod = pmLocalClass.methods.firstOrNull {
+                        it.name == "withFilteredSnapshot" && it.parameterTypes.isEmpty()
+                    } ?: pmLocalClass.methods.firstOrNull {
+                        it.name == "withUnfilteredSnapshot" && it.parameterTypes.isEmpty()
+                    } ?: error("PackageManagerLocal snapshot method not found")
+                    val snapshot = snapMethod.invoke(pmLocal) as AutoCloseable
+                    snapshot.use { snap ->
+                        val dexopt3 = artLocalClass.methods.firstOrNull {
+                            it.name == "dexoptPackage" && it.parameterTypes.size == 3
+                        }
+                        val dexopt4 = artLocalClass.methods.firstOrNull {
+                            it.name == "dexoptPackage" && it.parameterTypes.size == 4
+                        }
+                        val result = when {
+                            dexopt3 != null -> dexopt3.invoke(artLocal, snap, pkg, params)
+                            dexopt4 != null -> dexopt4.invoke(artLocal, snap, pkg, params, null)
+                            else -> error("ArtManagerLocal.dexoptPackage not found")
+                        }
+                        val finalStatus = result?.javaClass?.methods
+                            ?.firstOrNull { it.name == "getFinalStatus" }
+                            ?.invoke(result) as? Int
+                        // DexoptResult: 10=SKIPPED, 20=PERFORMED, 30=FAILED, 40=CANCELLED
+                        when (finalStatus) {
+                            20 -> true to "已编译 ($compilerFilter)"
+                            10 -> true to "已是最新 ($compilerFilter)"
+                            30 -> false to "ART 编译失败 ($compilerFilter)"
+                            40 -> false to "已取消"
+                            else -> true to "完成 ($compilerFilter)"
+                        }
+                    }
+                }.onFailure { err ->
+                    val root = err.cause ?: err
+                    artError = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
+                    logWarn("ArtManagerLocal.dexoptPackage failed for $pkg ($compilerFilter)", root)
+                }.getOrNull()
+                if (artRes != null) return@withClearedIdentity artRes
+            }
 
             // Path B: Android 12-13 (and compatible) IPackageManager.performDexOptMode
             runCatching {
-                val pm = getIPackageManager() ?: return@runCatching false to "PackageManager 不可用"
+                val pm = getIPackageManager() ?: return@runCatching false to (artError ?: "PackageManager 不可用")
                 val m = pm.javaClass.methods.firstOrNull {
                     it.name == "performDexOptMode" && it.parameterTypes.size == 6
-                } ?: return@runCatching false to "系统未暴露 dexopt 接口"
+                } ?: return@runCatching false to (artError ?: "系统未暴露 dexopt 接口")
                 val checkProfiles = compilerFilter.contains("profile")
                 val ok = (m.invoke(pm, pkg, checkProfiles, compilerFilter, force, true, null) as? Boolean) ?: false
                 if (ok) true to "已优化 ($compilerFilter)" else false to "跳过或未变更 ($compilerFilter)"
             }.getOrElse { e ->
                 logWarn("performDexOpt failed for $pkg ($compilerFilter)", e)
-                false to (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+                false to (artError ?: e.cause?.message ?: e.message ?: e.javaClass.simpleName)
             }
         }
     }
 
     private fun triggerBackgroundDexOpt(): Pair<Boolean, String> {
-        val artOk = runCatching {
-            val registryClass = Class.forName("com.android.server.LocalManagerRegistry")
-            val getManager = registryClass.getMethod("getManager", Class::class.java)
-            val artLocalClass = Class.forName("com.android.server.art.ArtManagerLocal")
-            val artLocal = getManager.invoke(null, artLocalClass) ?: return@runCatching null
-            val m = artLocalClass.methods.firstOrNull {
-                it.name == "scheduleBackgroundDexoptJob" && it.parameterTypes.isEmpty()
-            } ?: return@runCatching null
-            m.invoke(artLocal)
-            true to "已调度系统 ART 后台整理任务"
-        }.getOrNull()
-        if (artOk != null) return artOk
+        val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
+        if (artEntry != null) {
+            val (artLocalClass, artLocal) = artEntry
+            val artOk = runCatching {
+                val m = artLocalClass.methods.firstOrNull {
+                    it.name == "scheduleBackgroundDexoptJob" && it.parameterTypes.isEmpty()
+                } ?: return@runCatching null
+                m.invoke(artLocal)
+                true to "已调度系统 ART 后台整理任务"
+            }.onFailure { err ->
+                logWarn("ArtManagerLocal.scheduleBackgroundDexoptJob failed", err.cause ?: err)
+            }.getOrNull()
+            if (artOk != null) return artOk
+        }
 
         return runCatching {
             val pm = getIPackageManager() ?: return@runCatching false to "PackageManager 不可用"

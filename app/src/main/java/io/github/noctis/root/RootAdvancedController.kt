@@ -594,9 +594,10 @@ object RootAdvancedController {
             val fFlag = if (force) "-f " else ""
             "cmd package compile -m $safeFilter $fFlag${RootShell.quoteArg(packageName)}"
         }
-        val res = RootShell.exec(cmd, timeoutSeconds = 45)
+        val res = RootShell.exec(cmd, timeoutSeconds = 120)
         val out = (res.stdout + " " + res.stderr).trim()
-        val ok = res.isSuccess || out.contains("Success", ignoreCase = true)
+        val ok = (res.isSuccess && !out.contains("Failure", ignoreCase = true)) ||
+            out.contains("Success", ignoreCase = true)
         return ArtCompileResult(
             packageName = packageName,
             mode = safeFilter,

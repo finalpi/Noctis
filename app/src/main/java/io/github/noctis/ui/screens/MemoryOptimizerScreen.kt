@@ -504,7 +504,7 @@ fun MemoryOptimizerScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "正在优化 (${dex.done}/${dex.total})：${dex.currentPkg}",
+                                    "正在优化 (${dex.done}/${dex.total})：${appLabelByPkg[dex.currentPkg] ?: dex.currentPkg}",
                                     style = MaterialTheme.typography.bodySmall,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -525,10 +525,15 @@ fun MemoryOptimizerScreen(
                             )
                         }
                     } else if (dex.summary.isNotBlank()) {
+                        val summaryColor = when {
+                            dex.total > 0 && dex.okCount == 0 -> ext.rose
+                            dex.total > 0 && dex.okCount < dex.total -> ext.amber
+                            else -> ext.emerald
+                        }
                         Text(
                             dex.summary,
                             style = MaterialTheme.typography.bodySmall,
-                            color = ext.emerald
+                            color = summaryColor
                         )
                     }
 
