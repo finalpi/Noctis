@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.TrafficFontStyle
+import io.github.noctis.model.TrafficLayoutPolicy
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -139,6 +140,9 @@ class TrafficOverlayController(
     @Volatile
     private var isLightStatusBar: Boolean = false
 
+    @Volatile
+    private var statusBarVisible: Boolean = true
+
     // Sampling state (strictly owned by samplerLock)
     private val samplerLock = Any()
     private var lastSampleElapsedMs: Long = 0L
@@ -215,6 +219,19 @@ class TrafficOverlayController(
         }
     }
 
+    fun onStatusBarVisibilityChanged(visible: Boolean) {
+        if (statusBarVisible == visible) return
+        statusBarVisible = visible
+        if (destroyed || !overlayAttached) return
+        val cfg = configProvider()
+        if (!cfg.enabled) return
+        uiHandler.post {
+            if (!destroyed && overlayAttached) {
+                renderSampleOnUi(cfg, lastRxBps, lastTxBps, lastTopAppName, false)
+            }
+        }
+    }
+
     fun buildTrafficStateForSystemUiJson(): String {
         val cfg = configProvider()
         val cfgObj = JSONObject()
@@ -238,6 +255,7 @@ class TrafficOverlayController(
         return JSONObject()
             .put("cfg", cfgObj)
             .put("topApp", lastTopAppName)
+            .put("sbVisible", statusBarVisible)
             .toString()
     }
 
@@ -801,7 +819,10 @@ class TrafficOverlayController(
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
-            gravity = Gravity.END
+            isFallbackLineSpacing = false
+            minHeight = 0
+            minimumHeight = 0
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             maxLines = 2
         }
         container.addView(
@@ -821,9 +842,10 @@ class TrafficOverlayController(
         cfg: TrafficOverlayConfig,
         density: Float
     ) {
-        val sp = cfg.fontSizeSp.coerceIn(7, 18).toFloat()
         val opacity = cfg.opacityPercent.coerceIn(25, 100) / 100f
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        tv.includeFontPadding = false
+        tv.isFallbackLineSpacing = false
+        tv.maxLines = if (cfg.layout == TrafficOverlayLayout.DUAL_LINE) 2 else 1
         tv.typeface = when (cfg.fontStyle) {
             TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
             TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
@@ -832,6 +854,8 @@ class TrafficOverlayController(
 
         when (cfg.style) {
             TrafficOverlayStyle.CAPSULE -> {
+                val sp = cfg.fontSizeSp.coerceIn(7, 18).toFloat()
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
                 val bgAlpha = (opacity * 222f).roundToInt().coerceIn(55, 232)
                 val borderAlpha = (opacity * 110f).roundToInt().coerceIn(30, 125)
                 container.background = GradientDrawable().apply {
@@ -848,6 +872,14 @@ class TrafficOverlayController(
                 container.alpha = 1f
             }
             TrafficOverlayStyle.STATUS_BAR -> {
+                val sbHpx = if (lastStatusBarHeightDp > 0) (lastStatusBarHeightDp * 0.45f * density).roundToInt() else 0
+                val effectiveDp = TrafficLayoutPolicy.computeEffectiveFontSizeDp(
+                    configuredSizeSp = cfg.fontSizeSp,
+                    layout = cfg.layout,
+                    parentHeightPx = sbHpx,
+                    density = density
+                )
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, effectiveDp)
                 container.background = null
                 val hPad = dpToPx(2, density)
                 val vPad = dpToPx(0, density)
@@ -858,7 +890,7 @@ class TrafficOverlayController(
                 } else {
                     tv.setShadowLayer(2.0f, 0f, 1f, 0xAA000000.toInt())
                 }
-                tv.setLineSpacing(0f, 0.86f)
+                tv.setLineSpacing(0f, TrafficLayoutPolicy.lineSpacingMultiplierFor(cfg.layout))
                 container.alpha = opacity
             }
         }
@@ -953,7 +985,14 @@ class TrafficOverlayController(
         val isLandscape = wCtx.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
             wCtx.resources.displayMetrics.widthPixels > wCtx.resources.displayMetrics.heightPixels
 
-        val shouldHide = !screenInteractive || (cfg.hideInLandscape && isLandscape) || hideIdle
+        val shouldHide = TrafficLayoutPolicy.shouldHideTrafficView(
+            enabled = cfg.enabled,
+            screenInteractive = screenInteractive,
+            statusBarHidden = !statusBarVisible,
+            hideInLandscape = cfg.hideInLandscape,
+            isLandscape = isLandscape,
+            hideIdle = hideIdle
+        )
         val targetAlpha = if (shouldHide) {
             0f
         } else if (cfg.style == TrafficOverlayStyle.STATUS_BAR) {

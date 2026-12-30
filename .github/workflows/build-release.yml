@@ -129,9 +129,12 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 全面升级「应用编译瘦身（ART）」体验与真实反馈：
-            - 新增持久化记忆：退出页面或重启 Noctis 后自动保留上次选择的编译模式（支持 `speed-profile` / `speed` / `space-profile` / `verify` 四档）、**「强制重编（-f）」开关**与已选应用列表；
-            - 新增逐应用实时编译反馈明细：真实展示每个应用的**编译状态（已编译 / 已跳过 / 失败）**、**编译前 → 后模式**、**实际耗时**、**执行通道（ART 服务 / Root）**以及 **`.odex / .vdex` 产物真实体积变化（释放/增加 MB）**。
+          - 修复状态栏双行流量显示下半行被裁切问题：
+            - 关闭 \`isFallbackLineSpacing\` 并移除 \`includeFontPadding\`，彻底消除 \`↑\` / \`↓\` 符号回退字体导致的行高膨胀；
+            - 状态栏网速切换为按 \`dp\` 渲染（不受系统字体缩放撑爆），改为 \`WRAP_CONTENT\` 垂直居中排版，并结合父容器实际像素高度动态限幅（\`TrafficLayoutPolicy\`），确保双行上下网速在竖屏与横屏状态栏中均完整居中、零裁切。
+          - 新增全屏/沉浸隐藏状态栏自动隐藏流量显示：
+            - 在 \`SystemUI\`（\`CommandQueue.setWindowState\` + 根视图可见性/透明度 + 补齐 \`hideInLandscape\` 横屏隐藏）与 \`system_server\`（\`DisplayPolicy.updateSystemBarAttributes\` + \`StatusBarManagerService.setWindowState\`）双侧同步监听状态栏显示状态；
+            - 无论使用状态栏原生嵌入模式还是系统悬浮窗模式，全屏看视频、玩游戏或任意应用隐藏系统状态栏时，流量显示均会立即跟随隐藏。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

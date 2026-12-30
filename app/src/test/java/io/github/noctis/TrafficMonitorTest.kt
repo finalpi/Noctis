@@ -3,6 +3,7 @@ package io.github.noctis
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.TrafficFontStyle
+import io.github.noctis.model.TrafficLayoutPolicy
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -135,5 +136,69 @@ class TrafficMonitorTest {
         )
         assertEquals(150, leftX)  // sits cleanly left of punch-hole
         assertEquals(16, leftY)
+    }
+
+    @Test
+    fun trafficLayoutPolicyPreventsDualLineClippingAndHidesWhenStatusBarHidden() {
+        // Real 480dpi (3px/dp) status bar system_icons height = 66px (22dp)
+        val dualNormal = TrafficLayoutPolicy.computeEffectiveFontSizeDp(
+            configuredSizeSp = 10,
+            layout = TrafficOverlayLayout.DUAL_LINE,
+            parentHeightPx = 66,
+            density = 3.0f
+        )
+        // Two lines at effectiveDp with 0.82 lineSpacingMultiplier (~2.13 * dp) must fit strictly inside 22dp!
+        assertTrue("Expected dual-line dp <= 8.5, got $dualNormal", dualNormal in 6.5f..8.5f)
+        assertTrue("Expected 2-line height < 20dp", dualNormal * 2.13f < 20f)
+
+        // Even if user cranks fontSizeSp to 16 inside a tight 54px (18dp) landscape status bar, it auto-clamps cleanly
+        val dualTight = TrafficLayoutPolicy.computeEffectiveFontSizeDp(
+            configuredSizeSp = 16,
+            layout = TrafficOverlayLayout.DUAL_LINE,
+            parentHeightPx = 54,
+            density = 3.0f
+        )
+        assertTrue("Expected clamped height < 17dp, got ${dualTight * 2.13f}", dualTight * 2.13f < 17f)
+
+        // Single-line keeps comfortable readability without overflow
+        val singleNormal = TrafficLayoutPolicy.computeEffectiveFontSizeDp(
+            configuredSizeSp = 11,
+            layout = TrafficOverlayLayout.SINGLE_DOWN,
+            parentHeightPx = 66,
+            density = 3.0f
+        )
+        assertEquals(11f, singleNormal, 0.01f)
+
+        // Visibility policy MUST hide whenever system status bar is hidden (fullscreen/immersive)
+        assertFalse(
+            TrafficLayoutPolicy.shouldHideTrafficView(
+                enabled = true,
+                screenInteractive = true,
+                statusBarHidden = false,
+                hideInLandscape = true,
+                isLandscape = false,
+                hideIdle = false
+            )
+        )
+        assertTrue(
+            TrafficLayoutPolicy.shouldHideTrafficView(
+                enabled = true,
+                screenInteractive = true,
+                statusBarHidden = true,
+                hideInLandscape = false,
+                isLandscape = false,
+                hideIdle = false
+            )
+        )
+        assertTrue(
+            TrafficLayoutPolicy.shouldHideTrafficView(
+                enabled = true,
+                screenInteractive = true,
+                statusBarHidden = false,
+                hideInLandscape = true,
+                isLandscape = true,
+                hideIdle = false
+            )
+        )
     }
 }

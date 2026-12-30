@@ -245,3 +245,65 @@ object TrafficStatsFormatter {
         return x.coerceIn(0, (safeW - estimatedWidthDp).coerceAtLeast(0)) to centerY
     }
 }
+
+/**
+ * Pure layout & visibility policy shared by both SystemUiTrafficHook and TrafficOverlayController
+ * to guarantee zero vertical clipping in 2-line status bar mode and instant hiding whenever
+ * the system status bar is hidden (fullscreen/immersive video, games, etc.).
+ */
+object TrafficLayoutPolicy {
+
+    /**
+     * Computes a deterministic dp font size (immune to Android fontScale bloat inside fixed-height status bars)
+     * that fits comfortably inside [parentHeightPx] without clipping the 2nd line.
+     */
+    fun computeEffectiveFontSizeDp(
+        configuredSizeSp: Int,
+        layout: TrafficOverlayLayout,
+        parentHeightPx: Int,
+        density: Float
+    ): Float {
+        val safeDensity = density.coerceAtLeast(1f)
+        val parentDp = if (parentHeightPx > 0) parentHeightPx / safeDensity else 0f
+        return when (layout) {
+            TrafficOverlayLayout.DUAL_LINE -> {
+                // Default 10 -> 7.8dp per line (~49px total at 480dpi inside 66px system_icons)
+                val targetDp = (configuredSizeSp.coerceIn(7, 16) * 0.78f).coerceIn(5.8f, 9.0f)
+                if (parentDp > 0f) {
+                    val maxFitDp = ((parentDp - 2.0f) / 2.25f).coerceIn(5.2f, 9.2f)
+                    minOf(targetDp, maxFitDp)
+                } else {
+                    targetDp
+                }
+            }
+            TrafficOverlayLayout.SINGLE_BOTH,
+            TrafficOverlayLayout.SINGLE_DOWN -> {
+                val targetDp = configuredSizeSp.coerceIn(7, 15).toFloat()
+                if (parentDp > 0f) {
+                    val maxFitDp = (parentDp * 0.72f).coerceIn(7.0f, 15.0f)
+                    minOf(targetDp, maxFitDp)
+                } else {
+                    targetDp
+                }
+            }
+        }
+    }
+
+    fun lineSpacingMultiplierFor(layout: TrafficOverlayLayout): Float =
+        if (layout == TrafficOverlayLayout.DUAL_LINE) 0.82f else 1.0f
+
+    fun shouldHideTrafficView(
+        enabled: Boolean,
+        screenInteractive: Boolean,
+        statusBarHidden: Boolean,
+        hideInLandscape: Boolean,
+        isLandscape: Boolean,
+        hideIdle: Boolean
+    ): Boolean {
+        if (!enabled || !screenInteractive) return true
+        if (statusBarHidden) return true
+        if (hideInLandscape && isLandscape) return true
+        if (hideIdle) return true
+        return false
+    }
+}

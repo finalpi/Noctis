@@ -1871,7 +1871,7 @@ class SystemServerEngine(
         val hookName = "DisplayPolicy.statusBarAppearance"
         runCatching {
             var hooked = 0
-            // Path 1: DisplayPolicy.updateSystemBarAttributes -> reads mLastAppearance (APPEARANCE_LIGHT_STATUS_BARS = 8)
+            // Path 1: DisplayPolicy.updateSystemBarAttributes -> reads mLastAppearance + status bar visibility
             runCatching {
                 val dpClass = Class.forName("com.android.server.wm.DisplayPolicy", false, classLoader)
                 dpClass.declaredMethods.filter { it.name == "updateSystemBarAttributes" }.forEach { m ->
@@ -1887,6 +1887,24 @@ class SystemServerEngine(
                                 val appearance = (bridge.readField(dp, "mLastAppearance") as? Int) ?: 0
                                 val isLight = (appearance and 8) != 0
                                 trafficOverlay.onStatusBarAppearanceChanged(isLight)
+
+                                val sbWin = bridge.readField(dp, "mStatusBar")
+                                val winVisible = if (sbWin != null) {
+                                    runCatching {
+                                        (sbWin.javaClass.getMethod("isVisibleRequested").invoke(sbWin) as? Boolean)
+                                    }.getOrNull() ?: runCatching {
+                                        (sbWin.javaClass.getMethod("isVisible").invoke(sbWin) as? Boolean)
+                                    }.getOrNull()
+                                } else null
+                                val reqTypes = bridge.readField(dp, "mLastRequestedVisibleTypes") as? Int
+                                val typesVisible = reqTypes?.let { (it and android.view.WindowInsets.Type.statusBars()) != 0 }
+                                val sbVisible = when {
+                                    winVisible != null && typesVisible != null -> winVisible && typesVisible
+                                    winVisible != null -> winVisible
+                                    typesVisible != null -> typesVisible
+                                    else -> true
+                                }
+                                trafficOverlay.onStatusBarVisibilityChanged(sbVisible)
                             }
                         }
                         res
@@ -1894,7 +1912,7 @@ class SystemServerEngine(
                     hooked++
                 }
             }
-            // Path 2: StatusBarManagerService / inner LocalService onSystemBarAttributesChanged(displayId, appearance, ...)
+            // Path 2: StatusBarManagerService / inner LocalService onSystemBarAttributesChanged & setWindowState
             runCatching {
                 val sbmsClass = Class.forName("com.android.server.statusbar.StatusBarManagerService", false, classLoader)
                 val candidates = listOf(sbmsClass) + sbmsClass.declaredClasses.toList()
@@ -1910,6 +1928,24 @@ class SystemServerEngine(
                             val appearance = (chain.args.getOrNull(1) as? Int) ?: 0
                             if (displayId == 0) {
                                 trafficOverlay.onStatusBarAppearanceChanged((appearance and 8) != 0)
+                            }
+                            chain.proceed()
+                        }
+                        hooked++
+                    }
+                    c.declaredMethods.filter {
+                        it.name == "setWindowState" &&
+                            it.parameterTypes.size >= 3 &&
+                            it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                            it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                            it.parameterTypes[2] == Int::class.javaPrimitiveType
+                    }.forEach { m ->
+                        registerHook(m) { chain ->
+                            val displayId = (chain.args.getOrNull(0) as? Int) ?: -1
+                            val window = (chain.args.getOrNull(1) as? Int) ?: -1
+                            val state = (chain.args.getOrNull(2) as? Int) ?: -1
+                            if (displayId == 0 && window == 1) { // StatusBarManager.WINDOW_STATUS_BAR
+                                trafficOverlay.onStatusBarVisibilityChanged(state == 0) // WINDOW_STATE_SHOWING
                             }
                             chain.proceed()
                         }

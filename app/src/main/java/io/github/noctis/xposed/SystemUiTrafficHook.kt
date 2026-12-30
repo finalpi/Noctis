@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.TrafficStats
@@ -30,6 +31,7 @@ import io.github.libxposed.api.XposedInterface
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.TrafficFontStyle
+import io.github.noctis.model.TrafficLayoutPolicy
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
@@ -87,6 +89,29 @@ class SystemUiTrafficHook(
 
     @Volatile
     private var lastTintColor: Int = Color.WHITE
+
+    @Volatile
+    private var statusBarWindowVisible: Boolean = true
+
+    @Volatile
+    private var remoteStatusBarVisible: Boolean = true
+
+    private var lastMeasuredParentHeightPx: Int = 0
+    private var lastAppliedEffectiveDp: Float = -1f
+    private var lastAppliedLayout: TrafficOverlayLayout? = null
+    private var lastAppliedFontStyle: TrafficFontStyle? = null
+    private var lastAppliedOpacity: Int = -1
+    private var attachedParentLayoutRef: WeakReference<View>? = null
+
+    private val parentLayoutListener = View.OnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+        val h = bottom - top
+        val oldH = oldBottom - oldTop
+        if (h > 0 && h != oldH && h != lastMeasuredParentHeightPx && !destroyed) {
+            lastMeasuredParentHeightPx = h
+            val tv = speedViewRef?.get() ?: return@OnLayoutChangeListener
+            applyTypographyAndSizing(tv, config)
+        }
+    }
 
     private var appContextRef: WeakReference<Context>? = null
     private var statusBarRootRef: WeakReference<ViewGroup>? = null
@@ -171,6 +196,7 @@ class SystemUiTrafficHook(
         hookCollapsedStatusBarFragment()
         hookPhoneStatusBarView()
         hookClockDarkChanged()
+        hookCommandQueueWindowState()
 
         if (restoredRoot != null && restoredRoot.isAttachedToWindow) {
             mainHandler.post { onStatusBarRootCaptured(restoredRoot) }
@@ -191,6 +217,8 @@ class SystemUiTrafficHook(
         workerThread?.quitSafely()
         val cleanup = {
             runCatching {
+                attachedParentLayoutRef?.get()?.removeOnLayoutChangeListener(parentLayoutListener)
+                attachedParentLayoutRef = null
                 val root = statusBarRootRef?.get()
                 if (root != null) {
                     collectTaggedViews(root, NOCTIS_VIEW_TAG).forEach { v ->
@@ -353,6 +381,52 @@ class SystemUiTrafficHook(
         }
     }
 
+    private fun hookCommandQueueWindowState() {
+        runCatching {
+            val clazz = Class.forName(
+                "com.android.systemui.statusbar.CommandQueue",
+                false,
+                classLoader
+            )
+            val methods = clazz.declaredMethods.filter {
+                it.name == "setWindowState" &&
+                    it.parameterTypes.size >= 3 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType
+            }
+            methods.forEach { m ->
+                registerHook(m) { chain ->
+                    val displayId = (chain.args.getOrNull(0) as? Int) ?: -1
+                    val window = (chain.args.getOrNull(1) as? Int) ?: -1
+                    val state = (chain.args.getOrNull(2) as? Int) ?: -1
+                    if (displayId == 0 && window == WINDOW_STATUS_BAR) {
+                        val visible = (state == WINDOW_STATE_SHOWING)
+                        if (statusBarWindowVisible != visible) {
+                            statusBarWindowVisible = visible
+                            mainHandler.post {
+                                if (!destroyed) {
+                                    if (!visible) {
+                                        speedViewRef?.get()?.visibility = View.GONE
+                                    } else {
+                                        workerHandler?.let { h ->
+                                            h.removeCallbacks(tickRunnable)
+                                            h.post(tickRunnable)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+            }
+            xposed.log(Log.INFO, TAG, "Hooked CommandQueue.setWindowState (${methods.size})")
+        }.onFailure {
+            xposed.log(Log.WARN, TAG, "CommandQueue.setWindowState hook skipped: ${it.message}")
+        }
+    }
+
     private fun onStatusBarRootCaptured(root: ViewGroup) {
         if (destroyed) return
         val ctx = root.context.applicationContext ?: root.context
@@ -433,9 +507,13 @@ class SystemUiTrafficHook(
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
             fontFeatureSettings = "tnum"
             includeFontPadding = false
+            isFallbackLineSpacing = false
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(0, 0, 0, 0)
             gravity = Gravity.CENTER_VERTICAL or Gravity.END
             maxLines = 2
-            setLineSpacing(0f, 0.85f)
+            setLineSpacing(0f, 0.82f)
         }
         speedViewRef = WeakReference(speedView)
 
@@ -446,32 +524,94 @@ class SystemUiTrafficHook(
 
         val desiredSlot = cfg.statusBarSlot
         if (speedView.parent == null || currentAttachedSlot != desiredSlot) {
+            attachedParentLayoutRef?.get()?.removeOnLayoutChangeListener(parentLayoutListener)
+            attachedParentLayoutRef = null
             (speedView.parent as? ViewGroup)?.removeView(speedView)
             val inserted = insertIntoStatusBarSlot(root, clockView, speedView, desiredSlot)
             if (inserted) {
                 currentAttachedSlot = desiredSlot
+                lastAppliedEffectiveDp = -1f
+                (speedView.parent as? View)?.let { parentView ->
+                    parentView.addOnLayoutChangeListener(parentLayoutListener)
+                    attachedParentLayoutRef = WeakReference(parentView)
+                    lastMeasuredParentHeightPx = parentView.height
+                }
             } else {
                 currentAttachedSlot = null
             }
         }
 
-        val sp = cfg.fontSizeSp.coerceIn(7, 16).toFloat()
-        speedView.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-        speedView.typeface = when (cfg.fontStyle) {
-            TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
-            TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-        speedView.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
+        applyTypographyAndSizing(speedView, cfg)
         if (cfg.autoStatusBarColor) {
             clockView?.currentTextColor?.let { applyTextTint(speedView, it) }
         } else {
             applyTextTint(speedView, Color.WHITE)
         }
 
-        if (!cfg.enabled || cfg.style != TrafficOverlayStyle.STATUS_BAR) {
+        val shouldHide = computeShouldHideOnMain(root, cfg, hideIdle = false)
+        if (shouldHide) {
             speedView.visibility = View.GONE
         }
+    }
+
+    private fun applyTypographyAndSizing(tv: TextView, cfg: TrafficOverlayConfig) {
+        val density = tv.resources.displayMetrics.density.coerceAtLeast(1f)
+        val parentH = (tv.parent as? View)?.height?.takeIf { it > 0 } ?: lastMeasuredParentHeightPx
+        val effectiveDp = TrafficLayoutPolicy.computeEffectiveFontSizeDp(
+            configuredSizeSp = cfg.fontSizeSp,
+            layout = cfg.layout,
+            parentHeightPx = parentH,
+            density = density
+        )
+        val needTypoUpdate = kotlin.math.abs(effectiveDp - lastAppliedEffectiveDp) > 0.05f ||
+            lastAppliedLayout != cfg.layout ||
+            lastAppliedFontStyle != cfg.fontStyle
+        if (needTypoUpdate) {
+            lastAppliedEffectiveDp = effectiveDp
+            lastAppliedLayout = cfg.layout
+            lastAppliedFontStyle = cfg.fontStyle
+            tv.includeFontPadding = false
+            tv.isFallbackLineSpacing = false
+            tv.minHeight = 0
+            tv.minimumHeight = 0
+            tv.setPadding(0, 0, 0, 0)
+            tv.maxLines = if (cfg.layout == TrafficOverlayLayout.DUAL_LINE) 2 else 1
+            tv.setLineSpacing(0f, TrafficLayoutPolicy.lineSpacingMultiplierFor(cfg.layout))
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, effectiveDp)
+            tv.typeface = when (cfg.fontStyle) {
+                TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
+                TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
+                TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            }
+        }
+        val op = cfg.opacityPercent.coerceIn(25, 100)
+        if (lastAppliedOpacity != op) {
+            lastAppliedOpacity = op
+            tv.alpha = op / 100f
+        }
+    }
+
+    private fun computeShouldHideOnMain(
+        root: ViewGroup,
+        cfg: TrafficOverlayConfig,
+        hideIdle: Boolean
+    ): Boolean {
+        val isLandscape = root.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            root.resources.displayMetrics.widthPixels > root.resources.displayMetrics.heightPixels
+        val statusBarHidden = !statusBarWindowVisible ||
+            !remoteStatusBarVisible ||
+            root.visibility != View.VISIBLE ||
+            root.windowVisibility != View.VISIBLE ||
+            root.alpha < 0.05f ||
+            !root.isShown
+        return TrafficLayoutPolicy.shouldHideTrafficView(
+            enabled = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR,
+            screenInteractive = screenInteractive,
+            statusBarHidden = statusBarHidden,
+            hideInLandscape = cfg.hideInLandscape,
+            isLandscape = isLandscape,
+            hideIdle = hideIdle
+        )
     }
 
     private fun insertIntoStatusBarSlot(
@@ -487,7 +627,7 @@ class SystemUiTrafficHook(
             return if (parent is LinearLayout) {
                 LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
                     gravity = Gravity.CENTER_VERTICAL
                     marginStart = marginPx
@@ -496,7 +636,7 @@ class SystemUiTrafficHook(
             } else {
                 ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             }
         }
@@ -593,19 +733,12 @@ class SystemUiTrafficHook(
             tv = speedViewRef?.get() ?: return
         }
 
-        if (!cfg.enabled || cfg.style != TrafficOverlayStyle.STATUS_BAR || hideIdle) {
+        if (computeShouldHideOnMain(root, cfg, hideIdle)) {
             tv.visibility = View.GONE
             return
         }
 
-        val sp = cfg.fontSizeSp.coerceIn(7, 16).toFloat()
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-        tv.typeface = when (cfg.fontStyle) {
-            TrafficFontStyle.CONDENSED_BOLD -> Typeface.create("sans-serif-condensed", Typeface.BOLD)
-            TrafficFontStyle.NORMAL -> Typeface.create("sans-serif", Typeface.NORMAL)
-            TrafficFontStyle.MONOSPACE -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-        tv.alpha = cfg.opacityPercent.coerceIn(25, 100) / 100f
+        applyTypographyAndSizing(tv, cfg)
 
         val baseColor = if (cfg.autoStatusBarColor) {
             clockViewRef?.get()?.currentTextColor ?: Color.WHITE
@@ -695,6 +828,17 @@ class SystemUiTrafficHook(
                         }
                     }
                     lastTopAppName = o.optString("topApp", "")
+                    if (o.has("sbVisible")) {
+                        val remVis = o.optBoolean("sbVisible", true)
+                        if (remoteStatusBarVisible != remVis) {
+                            remoteStatusBarVisible = remVis
+                            if (!remVis) {
+                                mainHandler.post {
+                                    if (!destroyed) speedViewRef?.get()?.visibility = View.GONE
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -729,5 +873,7 @@ class SystemUiTrafficHook(
     companion object {
         private const val TAG = "NoctisSysUI"
         private const val NOCTIS_VIEW_TAG = "noctis_native_sb_traffic"
+        private const val WINDOW_STATUS_BAR = 1
+        private const val WINDOW_STATE_SHOWING = 0
     }
 }
