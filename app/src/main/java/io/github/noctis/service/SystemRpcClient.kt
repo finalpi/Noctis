@@ -746,7 +746,14 @@ object SystemRpcClient {
             packageName = o.optString("pkg", packageName),
             mode = o.optString("mode", filter),
             ok = o.optBoolean("ok", false),
-            detail = o.optString("detail")
+            detail = o.optString("detail"),
+            skipped = o.optBoolean("skipped", false),
+            beforeFilter = o.optString("beforeFilter", ""),
+            afterFilter = o.optString("afterFilter", ""),
+            beforeOatBytes = o.optLong("beforeOatBytes", -1L),
+            afterOatBytes = o.optLong("afterOatBytes", -1L),
+            elapsedMs = o.optLong("elapsedMs", 0L),
+            channel = o.optString("channel", "ART服务")
         )
     }
 

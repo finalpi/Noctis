@@ -1,6 +1,7 @@
 package io.github.noctis.ui
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -12,6 +13,7 @@ import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.ArtCompileMode
+import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.BehaviorInsightHint
 import io.github.noctis.model.BehaviorInsightsEngine
 import io.github.noctis.model.BehaviorInsightsReport
@@ -22,6 +24,7 @@ import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
 import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.model.MemoryGentleTrimResult
+import io.github.noctis.model.MemoryOptPolicy
 import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.OptimizationPresets
@@ -116,8 +119,14 @@ data class ArtCompileProgress(
     val done: Int = 0,
     val total: Int = 0,
     val okCount: Int = 0,
+    val performedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val failedCount: Int = 0,
+    val totalElapsedMs: Long = 0L,
+    val totalOatDeltaBytes: Long = 0L,
     val currentPkg: String = "",
-    val summary: String = ""
+    val summary: String = "",
+    val results: List<ArtCompileResult> = emptyList()
 )
 
 data class MainUiState(
@@ -160,6 +169,9 @@ data class MainUiState(
     val loadingMemOpt: Boolean = false,
     val lastGentleTrimResult: MemoryGentleTrimResult? = null,
     val lastChildCleanResult: ChildProcessCleanResult? = null,
+    val artSelectedMode: ArtCompileMode = ArtCompileMode.SPEED_PROFILE,
+    val artForceCompile: Boolean = true,
+    val artSelectedPackages: Set<String> = emptySet(),
     val artCompileProgress: ArtCompileProgress = ArtCompileProgress(),
     val behaviorInsights: BehaviorInsightsReport? = null,
     val behaviorStorageBytes: Long = 0L,
@@ -173,7 +185,14 @@ data class MainUiState(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = ConfigRepository(application)
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val artPrefs = application.getSharedPreferences("noctis_art_prefs", Context.MODE_PRIVATE)
+    private val _uiState = MutableStateFlow(
+        MainUiState(
+            artSelectedMode = ArtCompileMode.fromFilter(artPrefs.getString("art_mode", ArtCompileMode.SPEED_PROFILE.filter)),
+            artForceCompile = artPrefs.getBoolean("art_force", true),
+            artSelectedPackages = artPrefs.getStringSet("art_selected_pkgs", emptySet()).orEmpty().toSet()
+        )
+    )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private val pendingConfigSaves = Channel<NoctisConfig>(Channel.CONFLATED)
     private var updateInstallJob: Job? = null
@@ -2780,6 +2799,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setArtSelectedMode(mode: ArtCompileMode) {
+        artPrefs.edit().putString("art_mode", mode.filter).apply()
+        _uiState.update { it.copy(artSelectedMode = mode) }
+    }
+
+    fun setArtForceCompile(force: Boolean) {
+        artPrefs.edit().putBoolean("art_force", force).apply()
+        _uiState.update { it.copy(artForceCompile = force) }
+    }
+
+    fun setArtSelectedPackages(packages: Set<String>) {
+        val clean = packages.filter { it.isNotBlank() }.toSet()
+        artPrefs.edit().putStringSet("art_selected_pkgs", clean).apply()
+        _uiState.update { it.copy(artSelectedPackages = clean) }
+    }
+
     fun runArtCompileBatch(packages: List<String>, mode: ArtCompileMode, force: Boolean) {
         val st = _uiState.value
         if (!st.hasBackend) {
@@ -2791,8 +2826,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         artCompileJob?.cancel()
         val ctx = getApplication<Application>()
         artCompileJob = viewModelScope.launch {
+            val batchStartMs = System.currentTimeMillis()
             var okCount = 0
-            var lastError = ""
+            var performedCount = 0
+            var skippedCount = 0
+            var failedCount = 0
+            var totalDeltaBytes = 0L
+            val collected = mutableListOf<ArtCompileResult>()
             _uiState.update {
                 it.copy(
                     artCompileProgress = ArtCompileProgress(
@@ -2800,7 +2840,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         done = 0,
                         total = cleanPkgs.size,
                         okCount = 0,
-                        currentPkg = cleanPkgs.first()
+                        currentPkg = cleanPkgs.first(),
+                        results = emptyList()
                     )
                 )
             }
@@ -2821,18 +2862,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (r?.ok != true && st.rootAvailable) {
                             r = RootAdvancedController.runArtCompileRoot(pkg, mode.filter, force)
                         }
-                        r
+                        r ?: ArtCompileResult(
+                            packageName = pkg,
+                            mode = mode.filter,
+                            ok = false,
+                            detail = "无可用后端"
+                        )
                     }
-                    if (res?.ok == true) {
+                    collected += res
+                    if (res.ok) {
                         okCount++
-                    } else if (!res?.detail.isNullOrBlank()) {
-                        lastError = res.detail
+                        if (res.skipped) skippedCount++ else performedCount++
+                    } else {
+                        failedCount++
+                    }
+                    totalDeltaBytes += res.oatDeltaBytes
+                    _uiState.update {
+                        it.copy(
+                            artCompileProgress = it.artCompileProgress.copy(
+                                done = idx + 1,
+                                okCount = okCount,
+                                performedCount = performedCount,
+                                skippedCount = skippedCount,
+                                failedCount = failedCount,
+                                totalOatDeltaBytes = totalDeltaBytes,
+                                results = collected.toList()
+                            )
+                        )
                     }
                 }
-                val summary = if (okCount < cleanPkgs.size && lastError.isNotBlank()) {
-                    "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} · $lastError"
-                } else {
-                    "ART 编译完成（${mode.filter}）：成功 $okCount / ${cleanPkgs.size} 个应用"
+                val totalElapsedMs = (System.currentTimeMillis() - batchStartMs).coerceAtLeast(0L)
+                val deltaText = MemoryOptPolicy.formatOatDelta(totalDeltaBytes)
+                val elapsedText = MemoryOptPolicy.formatElapsedSec(totalElapsedMs)
+                val summary = buildString {
+                    append("完成（${mode.filter}${if (force) " · 强制" else ""}）：")
+                    append("已编译 $performedCount")
+                    if (skippedCount > 0) append(" · 跳过 $skippedCount")
+                    if (failedCount > 0) append(" · 失败 $failedCount")
+                    append(" · 耗时 $elapsedText")
+                    if (collected.any { it.beforeOatBytes >= 0L && it.afterOatBytes >= 0L }) {
+                        append(" · $deltaText")
+                    }
                 }
                 _uiState.update {
                     it.copy(
@@ -2841,17 +2911,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             done = cleanPkgs.size,
                             total = cleanPkgs.size,
                             okCount = okCount,
-                            summary = summary
+                            performedCount = performedCount,
+                            skippedCount = skippedCount,
+                            failedCount = failedCount,
+                            totalElapsedMs = totalElapsedMs,
+                            totalOatDeltaBytes = totalDeltaBytes,
+                            summary = summary,
+                            results = collected.toList()
                         ),
                         message = summary
                     )
                 }
             } catch (_: CancellationException) {
+                val totalElapsedMs = (System.currentTimeMillis() - batchStartMs).coerceAtLeast(0L)
                 _uiState.update {
                     it.copy(
                         artCompileProgress = it.artCompileProgress.copy(
                             running = false,
-                            summary = "已停止 ART 批量优化（已完成 ${it.artCompileProgress.done}/${cleanPkgs.size}）"
+                            totalElapsedMs = totalElapsedMs,
+                            summary = "已停止 ART 批量优化（已完成 ${collected.size}/${cleanPkgs.size}，已编译 $performedCount）",
+                            results = collected.toList()
                         )
                     )
                 }

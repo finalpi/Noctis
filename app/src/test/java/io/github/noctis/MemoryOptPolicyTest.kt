@@ -78,4 +78,22 @@ class MemoryOptPolicyTest {
         assertEquals("mem_clean_children", NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN)
         assertEquals("mem_dexopt", NoctisRpcProtocol.CMD_MEM_DEXOPT)
     }
+
+    @Test
+    fun artMetricsFormattingAndDumpsysFilterParsingWork() {
+        assertEquals(
+            "speed-profile",
+            MemoryOptPolicy.parseCompilerFilterFromDumpsys("    arm64: [status=speed-profile] [reason=bg-dexopt]")
+        )
+        assertEquals(
+            "verify",
+            MemoryOptPolicy.parseCompilerFilterFromDumpsys("    arm64: [status=verify] [reason=install]")
+        )
+        assertEquals("512 KB", MemoryOptPolicy.formatOatSize(512L * 1024L))
+        assertEquals("24.5 MB", MemoryOptPolicy.formatOatSize((24.5 * 1024 * 1024).toLong()))
+        assertEquals("释放 10.0 MB", MemoryOptPolicy.formatOatDelta(-10L * 1024L * 1024L))
+        assertEquals("增加 4.0 MB", MemoryOptPolicy.formatOatDelta(4L * 1024L * 1024L))
+        assertEquals("体积基本无变化", MemoryOptPolicy.formatOatDelta(1024L))
+        assertEquals("1.5s", MemoryOptPolicy.formatElapsedSec(1500L))
+    }
 }

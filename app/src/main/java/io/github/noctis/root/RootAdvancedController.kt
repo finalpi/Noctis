@@ -585,24 +585,86 @@ object RootAdvancedController {
         )
     }
 
+    private fun probePackageArtMetricsRoot(packageName: String): Pair<String, Long> {
+        if (packageName.isBlank()) return "" to -1L
+        val qPkg = RootShell.quoteArg(packageName)
+        val script = """
+            FILTER=$(dumpsys package $qPkg | grep -m1 'status=' || true)
+            APK=$(pm path $qPkg 2>/dev/null | head -n1 | sed 's/^package://')
+            BYTES=-1
+            if [ -n "${'$'}APK" ]; then
+              OAT_DIR="$(dirname "${'$'}APK")/oat"
+              if [ -d "${'$'}OAT_DIR" ]; then
+                BYTES=$(du -sb "${'$'}OAT_DIR" 2>/dev/null | awk '{print ${'$'}1}')
+                if [ -z "${'$'}BYTES" ]; then
+                  KB=$(du -sk "${'$'}OAT_DIR" 2>/dev/null | awk '{print ${'$'}1}')
+                  if [ -n "${'$'}KB" ]; then BYTES=$((KB * 1024)); fi
+                fi
+              else
+                BYTES=0
+              fi
+            fi
+            echo "NOCTIS_FILTER:${'$'}FILTER"
+            echo "NOCTIS_BYTES:${'$'}BYTES"
+        """.trimIndent()
+        val r = RootShell.exec(script, timeoutSeconds = 8)
+        val lines = r.stdout.lines()
+        val filterRaw = lines.firstOrNull { it.startsWith("NOCTIS_FILTER:") }?.removePrefix("NOCTIS_FILTER:").orEmpty()
+        val bytesRaw = lines.firstOrNull { it.startsWith("NOCTIS_BYTES:") }?.removePrefix("NOCTIS_BYTES:")?.trim().orEmpty()
+        val filter = MemoryOptPolicy.parseCompilerFilterFromDumpsys(filterRaw)
+        val bytes = bytesRaw.toLongOrNull() ?: -1L
+        return filter to bytes
+    }
+
     fun runArtCompileRoot(packageName: String, filter: String, force: Boolean = false): ArtCompileResult {
         val safeFilter = MemoryOptPolicy.sanitizeCompilerFilter(filter)
             ?: return ArtCompileResult(packageName, filter, false, "不支持的编译模式")
-        val cmd = if (safeFilter == "bg-dexopt") {
-            "cmd package bg-dexopt-job"
-        } else {
-            val fFlag = if (force) "-f " else ""
-            "cmd package compile -m $safeFilter $fFlag${RootShell.quoteArg(packageName)}"
+        val startMs = System.currentTimeMillis()
+        if (safeFilter == "bg-dexopt") {
+            val res = RootShell.exec("cmd package bg-dexopt-job", timeoutSeconds = 45)
+            val out = (res.stdout + " " + res.stderr).trim()
+            val ok = res.isSuccess || out.contains("Success", ignoreCase = true)
+            return ArtCompileResult(
+                packageName = packageName,
+                mode = safeFilter,
+                ok = ok,
+                detail = out.take(120).ifBlank { if (ok) "已调度系统 ART 后台整理" else "执行失败" },
+                elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L),
+                channel = "Root"
+            )
         }
+
+        val (beforeFilter, beforeBytes) = probePackageArtMetricsRoot(packageName)
+        val fFlag = if (force) "-f " else ""
+        val compileStartMs = System.currentTimeMillis()
+        val cmd = "cmd package compile -m $safeFilter $fFlag${RootShell.quoteArg(packageName)}"
         val res = RootShell.exec(cmd, timeoutSeconds = 120)
+        val elapsedMs = (System.currentTimeMillis() - compileStartMs).coerceAtLeast(0L)
+        val (afterFilter, afterBytes) = probePackageArtMetricsRoot(packageName)
+
         val out = (res.stdout + " " + res.stderr).trim()
         val ok = (res.isSuccess && !out.contains("Failure", ignoreCase = true)) ||
             out.contains("Success", ignoreCase = true)
+        val likelySkipped = ok && !force && elapsedMs < 400L &&
+            beforeFilter.isNotBlank() && beforeFilter == afterFilter &&
+            beforeBytes >= 0L && beforeBytes == afterBytes
+
         return ArtCompileResult(
             packageName = packageName,
             mode = safeFilter,
             ok = ok,
-            detail = out.take(120).ifBlank { if (ok) "已优化 ($safeFilter)" else "执行失败" }
+            detail = when {
+                !ok -> out.take(120).ifBlank { "执行失败" }
+                likelySkipped -> "已是最新（系统跳过，可开启强制重编）"
+                else -> "已编译 ($safeFilter)"
+            },
+            skipped = likelySkipped,
+            beforeFilter = beforeFilter,
+            afterFilter = afterFilter.ifBlank { if (ok) safeFilter else beforeFilter },
+            beforeOatBytes = beforeBytes,
+            afterOatBytes = afterBytes,
+            elapsedMs = elapsedMs,
+            channel = "Root"
         )
     }
 }

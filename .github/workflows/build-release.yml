@@ -129,9 +129,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 修复 Android 14–17 上「应用编译瘦身（ART）」总是返回「成功 0 / N」的问题：
-            - `SystemBridge.performDexOpt` / `triggerBackgroundDexOpt` 改为从 `LocalManagerRegistry.sManagers` 直接解析 `service-art` APEX 独立 ClassLoader 中的 `ArtManagerLocal`（修复 `ClassNotFoundException`），并使用官方 `"cmdline"` 编译原因与 3/4 参数重载兼容；
-            - `MainViewModel` 在系统 RPC 失败时自动回退至 Root `cmd package compile`（120 秒大应用超时保护），并在界面准确显示真实结果颜色、应用名与失败详情。
+          - 全面升级「应用编译瘦身（ART）」体验与真实反馈：
+            - 新增持久化记忆：退出页面或重启 Noctis 后自动保留上次选择的编译模式（支持 `speed-profile` / `speed` / `space-profile` / `verify` 四档）、**「强制重编（-f）」开关**与已选应用列表；
+            - 新增逐应用实时编译反馈明细：真实展示每个应用的**编译状态（已编译 / 已跳过 / 失败）**、**编译前 → 后模式**、**实际耗时**、**执行通道（ART 服务 / Root）**以及 **`.odex / .vdex` 产物真实体积变化（释放/增加 MB）**。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

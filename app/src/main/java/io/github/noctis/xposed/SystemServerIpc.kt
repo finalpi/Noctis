@@ -678,17 +678,24 @@ class SystemServerIpc(
             return errBundle("missing package name")
         }
         val force = args.getBoolean(NoctisRpcProtocol.KEY_FORCE, false)
-        val (ok, detail) = bridge.performDexOpt(pkg, mode, force)
+        val result = bridge.performDexOptDetailed(pkg, mode, force)
         statusWriter.recordEvent(
             RuntimeStatusWriter.EVENT_SYSTEM,
             if (mode == "bg-dexopt") "art:bg-dexopt" else "art:$pkg",
-            "$mode -> ${if (ok) "OK" else "FAIL"} ($detail)"
+            "$mode -> ${if (result.ok) (if (result.skipped) "SKIP" else "OK") else "FAIL"} (${result.detail})"
         )
         val obj = JSONObject().apply {
             put("pkg", pkg)
             put("mode", mode)
-            put("ok", ok)
-            put("detail", detail)
+            put("ok", result.ok)
+            put("detail", result.detail)
+            put("skipped", result.skipped)
+            put("beforeFilter", result.beforeFilter)
+            put("afterFilter", result.afterFilter)
+            put("beforeOatBytes", result.beforeOatBytes)
+            put("afterOatBytes", result.afterOatBytes)
+            put("elapsedMs", result.elapsedMs)
+            put("channel", result.channel)
         }
         return okJson(obj.toString())
     }

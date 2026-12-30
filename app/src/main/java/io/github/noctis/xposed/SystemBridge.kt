@@ -32,6 +32,7 @@ import android.service.notification.StatusBarNotification
 import android.util.SparseArray
 import android.view.WindowManager
 import android.widget.Toast
+import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.UserPkg
@@ -794,17 +795,67 @@ class SystemBridge(
         }.getOrNull()
     }
 
+    private fun measurePackageOatBytes(pkg: String): Long {
+        if (pkg.isBlank()) return -1L
+        return runCatching {
+            val ctx = resolveSystemContext() ?: return@runCatching -1L
+            val appInfo = ctx.packageManager.getApplicationInfo(pkg, 0)
+            val appDir = File(appInfo.sourceDir).parentFile ?: return@runCatching -1L
+            val oatDir = File(appDir, "oat")
+            if (!oatDir.isDirectory) return@runCatching 0L
+            sumDirBytes(oatDir)
+        }.getOrDefault(-1L)
+    }
+
+    private fun sumDirBytes(dir: File): Long {
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.add(dir)
+        while (stack.isNotEmpty()) {
+            val cur = stack.removeLast()
+            val children = cur.listFiles() ?: continue
+            for (child in children) {
+                if (child.isDirectory) stack.add(child) else total += child.length()
+            }
+        }
+        return total
+    }
+
+    private fun readArtOptimizationFilter(artLocalClass: Class<*>, artLocal: Any, snap: Any, pkg: String): String {
+        return runCatching {
+            val getStatus = artLocalClass.methods.firstOrNull {
+                it.name == "getOptimizationStatus" && it.parameterTypes.size == 2
+            } ?: return@runCatching ""
+            val status = getStatus.invoke(artLocal, snap, pkg) ?: return@runCatching ""
+            val filter = status.javaClass.methods
+                .firstOrNull { it.name == "getCompilerFilter" && it.parameterTypes.isEmpty() }
+                ?.invoke(status) as? String
+            filter?.lowercase().orEmpty()
+        }.getOrDefault("")
+    }
+
     /**
      * Runs ART dex2oat optimization for a single package (or schedules system bg-dexopt)
      * via Android 14-17 ArtManagerLocal first (loaded from its real APEX ClassLoader),
-     * with Android 12-13 IPackageManager.performDexOptMode fallback.
+     * measuring real before/after compiler filter, oat artifact bytes, elapsed time & skipped state.
      */
-    fun performDexOpt(pkg: String, compilerFilter: String, force: Boolean): Pair<Boolean, String> {
+    fun performDexOptDetailed(pkg: String, compilerFilter: String, force: Boolean): ArtCompileResult {
         return withClearedIdentity {
+            val startMs = SystemClock.elapsedRealtime()
             if (compilerFilter == "bg-dexopt") {
-                return@withClearedIdentity triggerBackgroundDexOpt()
+                val (ok, msg) = triggerBackgroundDexOpt()
+                return@withClearedIdentity ArtCompileResult(
+                    packageName = pkg,
+                    mode = compilerFilter,
+                    ok = ok,
+                    detail = msg,
+                    elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L),
+                    channel = "ART服务"
+                )
             }
-            // Path A: Android 14-17 ART Service (ArtManagerLocal + PackageManagerLocal)
+
+            val beforeOat = measurePackageOatBytes(pkg)
+            var beforeFilter = ""
             var artError: String? = null
             val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
             val pmEntry = resolveLocalManager("com.android.server.pm.PackageManagerLocal")
@@ -834,6 +885,7 @@ class SystemBridge(
                     } ?: error("PackageManagerLocal snapshot method not found")
                     val snapshot = snapMethod.invoke(pmLocal) as AutoCloseable
                     snapshot.use { snap ->
+                        beforeFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
                         val dexopt3 = artLocalClass.methods.firstOrNull {
                             it.name == "dexoptPackage" && it.parameterTypes.size == 3
                         }
@@ -848,13 +900,73 @@ class SystemBridge(
                         val finalStatus = result?.javaClass?.methods
                             ?.firstOrNull { it.name == "getFinalStatus" }
                             ?.invoke(result) as? Int
+                        val afterFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
+                        val afterOat = measurePackageOatBytes(pkg)
+                        val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
                         // DexoptResult: 10=SKIPPED, 20=PERFORMED, 30=FAILED, 40=CANCELLED
                         when (finalStatus) {
-                            20 -> true to "已编译 ($compilerFilter)"
-                            10 -> true to "已是最新 ($compilerFilter)"
-                            30 -> false to "ART 编译失败 ($compilerFilter)"
-                            40 -> false to "已取消"
-                            else -> true to "完成 ($compilerFilter)"
+                            20 -> ArtCompileResult(
+                                packageName = pkg,
+                                mode = compilerFilter,
+                                ok = true,
+                                detail = "已编译 ($compilerFilter)",
+                                skipped = false,
+                                beforeFilter = beforeFilter,
+                                afterFilter = afterFilter.ifBlank { compilerFilter },
+                                beforeOatBytes = beforeOat,
+                                afterOatBytes = afterOat,
+                                elapsedMs = elapsed,
+                                channel = "ART服务"
+                            )
+                            10 -> ArtCompileResult(
+                                packageName = pkg,
+                                mode = compilerFilter,
+                                ok = true,
+                                detail = "已是最新（系统跳过，可开启强制重编）",
+                                skipped = true,
+                                beforeFilter = beforeFilter,
+                                afterFilter = afterFilter.ifBlank { beforeFilter },
+                                beforeOatBytes = beforeOat,
+                                afterOatBytes = afterOat,
+                                elapsedMs = elapsed,
+                                channel = "ART服务"
+                            )
+                            30 -> ArtCompileResult(
+                                packageName = pkg,
+                                mode = compilerFilter,
+                                ok = false,
+                                detail = "ART 编译失败 ($compilerFilter)",
+                                beforeFilter = beforeFilter,
+                                afterFilter = afterFilter,
+                                beforeOatBytes = beforeOat,
+                                afterOatBytes = afterOat,
+                                elapsedMs = elapsed,
+                                channel = "ART服务"
+                            )
+                            40 -> ArtCompileResult(
+                                packageName = pkg,
+                                mode = compilerFilter,
+                                ok = false,
+                                detail = "已取消",
+                                beforeFilter = beforeFilter,
+                                afterFilter = afterFilter,
+                                beforeOatBytes = beforeOat,
+                                afterOatBytes = afterOat,
+                                elapsedMs = elapsed,
+                                channel = "ART服务"
+                            )
+                            else -> ArtCompileResult(
+                                packageName = pkg,
+                                mode = compilerFilter,
+                                ok = true,
+                                detail = "完成 ($compilerFilter)",
+                                beforeFilter = beforeFilter,
+                                afterFilter = afterFilter.ifBlank { compilerFilter },
+                                beforeOatBytes = beforeOat,
+                                afterOatBytes = afterOat,
+                                elapsedMs = elapsed,
+                                channel = "ART服务"
+                            )
                         }
                     }
                 }.onFailure { err ->
@@ -867,16 +979,40 @@ class SystemBridge(
 
             // Path B: Android 12-13 (and compatible) IPackageManager.performDexOptMode
             runCatching {
-                val pm = getIPackageManager() ?: return@runCatching false to (artError ?: "PackageManager 不可用")
+                val pm = getIPackageManager() ?: return@runCatching ArtCompileResult(
+                    pkg, compilerFilter, false, artError ?: "PackageManager 不可用",
+                    beforeOatBytes = beforeOat, elapsedMs = SystemClock.elapsedRealtime() - startMs
+                )
                 val m = pm.javaClass.methods.firstOrNull {
                     it.name == "performDexOptMode" && it.parameterTypes.size == 6
-                } ?: return@runCatching false to (artError ?: "系统未暴露 dexopt 接口")
+                } ?: return@runCatching ArtCompileResult(
+                    pkg, compilerFilter, false, artError ?: "系统未暴露 dexopt 接口",
+                    beforeOatBytes = beforeOat, elapsedMs = SystemClock.elapsedRealtime() - startMs
+                )
                 val checkProfiles = compilerFilter.contains("profile")
                 val ok = (m.invoke(pm, pkg, checkProfiles, compilerFilter, force, true, null) as? Boolean) ?: false
-                if (ok) true to "已优化 ($compilerFilter)" else false to "跳过或未变更 ($compilerFilter)"
+                val afterOat = measurePackageOatBytes(pkg)
+                ArtCompileResult(
+                    packageName = pkg,
+                    mode = compilerFilter,
+                    ok = ok,
+                    detail = if (ok) "已优化 ($compilerFilter)" else "跳过或未变更 ($compilerFilter)",
+                    skipped = !ok,
+                    beforeOatBytes = beforeOat,
+                    afterOatBytes = afterOat,
+                    elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L),
+                    channel = "PMS"
+                )
             }.getOrElse { e ->
                 logWarn("performDexOpt failed for $pkg ($compilerFilter)", e)
-                false to (artError ?: e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+                ArtCompileResult(
+                    packageName = pkg,
+                    mode = compilerFilter,
+                    ok = false,
+                    detail = artError ?: e.cause?.message ?: e.message ?: e.javaClass.simpleName,
+                    beforeOatBytes = beforeOat,
+                    elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+                )
             }
         }
     }

@@ -94,8 +94,18 @@ data class ArtCompileResult(
     val packageName: String,
     val mode: String,
     val ok: Boolean,
-    val detail: String = ""
-)
+    val detail: String = "",
+    val skipped: Boolean = false,
+    val beforeFilter: String = "",
+    val afterFilter: String = "",
+    val beforeOatBytes: Long = -1L,
+    val afterOatBytes: Long = -1L,
+    val elapsedMs: Long = 0L,
+    val channel: String = ""
+) {
+    val oatDeltaBytes: Long
+        get() = if (beforeOatBytes >= 0L && afterOatBytes >= 0L) afterOatBytes - beforeOatBytes else 0L
+}
 
 /**
  * Pure policy helpers for Memory Optimizer (safe child-process classification & target filtering).
@@ -167,5 +177,36 @@ object MemoryOptPolicy {
             "speed-profile", "space-profile", "verify", "speed", "quicken", "bg-dexopt" -> cleaned
             else -> null
         }
+    }
+
+    fun formatOatSize(bytes: Long): String {
+        if (bytes < 0L) return "--"
+        if (bytes < 1024L * 1024L) {
+            val kb = bytes / 1024.0
+            return if (kb < 10.0) "%.1f KB".format(kb) else "%d KB".format(kb.toLong())
+        }
+        val mb = bytes / (1024.0 * 1024.0)
+        return "%.1f MB".format(mb)
+    }
+
+    fun formatOatDelta(deltaBytes: Long): String {
+        val absBytes = kotlin.math.abs(deltaBytes)
+        if (absBytes < 16L * 1024L) return "体积基本无变化"
+        val sizeText = formatOatSize(absBytes)
+        return if (deltaBytes < 0L) "释放 $sizeText" else "增加 $sizeText"
+    }
+
+    fun formatElapsedSec(elapsedMs: Long): String {
+        if (elapsedMs <= 0L) return "<0.1s"
+        val sec = elapsedMs / 1000.0
+        return if (sec < 10.0) "%.1fs".format(sec) else "%.0fs".format(sec)
+    }
+
+    /**
+     * Parses the primary APK compiler filter (e.g. `status=speed-profile`) from `dumpsys package <pkg>`.
+     */
+    fun parseCompilerFilterFromDumpsys(raw: String): String {
+        val regex = Regex("""status=([a-zA-Z0-9_-]+)""")
+        return regex.find(raw)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
     }
 }
