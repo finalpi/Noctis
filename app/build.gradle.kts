@@ -40,8 +40,8 @@ android {
         applicationId = "io.github.noctis"
         minSdk = 31
         targetSdk = 36
-        versionCode = 141
-        versionName = "0.1.41"
+        versionCode = 142
+        versionName = "0.1.42"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

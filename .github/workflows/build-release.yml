@@ -129,8 +129,8 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 剪贴板隐私新增「新截图自动写入剪贴板」开关：在 `system_server` 内通过系统 `ContentObserver` 零耗电监听新截图落盘，自动将截图图片 URI 写入系统剪贴板并为白名单应用预授 URI 读取权限，支持任意剪贴板同步工具或其他应用直接使用。
-          - 优化剪贴板隐私文案与提示，全面去特定应用绑定，通用适配各类跨设备同步工具、验证码助手与输入法。
+          - 修复 Android 17 上 `ClipboardService.showAccessNotificationLocked` 返回值类型变为 `boolean` 时，开启「隐藏白名单粘贴提示」会触发 `NullPointerException` 导致白名单应用读取剪贴板失败的问题（现严格按原方法返回类型返回 `false` / `null`）。
+          - 包含 `v0.1.41` 新增的「新截图自动写入剪贴板」与全通用文案优化。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

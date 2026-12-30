@@ -213,7 +213,7 @@ class ClipboardHooks(
                                 uid / 100000
                             }
                             if (PolicyEngine.shouldHideClipboardAccessToast(cfg, UserPkg(userId, pkg))) {
-                                return@registerHook null
+                                return@registerHook defaultEmptyResult(method)
                             }
                             chain.proceed()
                         }
