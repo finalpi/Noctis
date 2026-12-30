@@ -179,4 +179,48 @@ class OptimizationPresetsTest {
         assertEquals("小众应用防打扰", reParsed.template.name)
         assertEquals(setOf(customApp, dualApp), reParsed.template.smartFreeze)
     }
+
+    @Test
+    fun imKeepAlivePresetProtectsMessagingWhileStrippingAdsAndParasiticChildren() {
+        val wechat = UserPkg(0, "com.tencent.mm")
+        val tg = UserPkg(0, "org.telegram.messenger.web")
+        val preset = OptimizationPresets.allPresets().first { it.id == "im_keepalive_clean" }
+        val tpl = preset.buildTemplate(listOf(wechat, tg))
+
+        // Start from a config where WeChat was mistakenly frozen/restricted
+        val start = NoctisConfig(
+            smartFreezePkgs = setOf(wechat),
+            bgRestrictPkgs = setOf(wechat)
+        )
+        val applied = OptimizationPresets.applyTemplate(start, tpl)
+
+        assertTrue(wechat in applied.residentPkgs)
+        assertTrue(tg in applied.residentPkgs)
+        // Must be automatically rescued from freeze & bgRestrict!
+        assertTrue(wechat !in applied.smartFreezePkgs)
+        assertTrue(wechat !in applied.bgRestrictPkgs)
+        // Must still receive non-kill optimizations (anti-shake + ad-jump block + parasitic child clean)
+        assertEquals(SensorOffMode.ON_START, applied.sensorOffModes[wechat])
+        assertTrue(wechat in applied.launchOtherAppRules)
+        assertTrue(applied.memAutoCleanChildOnScreenOff)
+    }
+
+    @Test
+    fun pushPayloadParserUnpacksNestedJsonAndFlagsEncryptedPayloads() {
+        val nestedJsonExtras = mapOf(
+            "payload" to """{"aps":{"alert":{"title":"张三","body":"今晚一起吃饭吗？"},"badge":3}}"""
+        )
+        val parsedNested = io.github.noctis.model.PolicyEngine.parsePushPayload("com.tencent.mobileqq", nestedJsonExtras)
+        assertEquals("张三", parsedNested.title)
+        assertEquals("今晚一起吃饭吗？", parsedNested.content)
+        assertEquals(3, parsedNested.badgeCount)
+        assertTrue(!parsedNested.isEncryptedPayload)
+
+        val encryptedTg = io.github.noctis.model.PolicyEngine.parsePushPayload(
+            "org.telegram.messenger.web",
+            mapOf("p" to "eyJhbGciOiJBMjU2R0NNIn0...")
+        )
+        assertTrue(encryptedTg.isEncryptedPayload)
+        assertTrue(encryptedTg.content.contains("已加密"))
+    }
 }

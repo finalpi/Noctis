@@ -108,6 +108,59 @@ data class ArtCompileResult(
 }
 
 /**
+ * Live per-package ART optimization status inspected from ArtManagerLocal / dumpsys dexopt.
+ */
+data class ArtAppStatus(
+    val packageName: String,
+    val compilerFilter: String = "",
+    val oatBytes: Long = -1L
+) {
+    val isOptimized: Boolean
+        get() = compilerFilter in setOf("speed-profile", "speed", "everything", "space-profile", "space")
+
+    val statusLabel: String
+        get() = when (compilerFilter.lowercase()) {
+            "speed", "everything" -> "全量已加速"
+            "speed-profile" -> "热点已加速"
+            "space-profile", "space" -> "已瘦身"
+            "verify", "extract", "quicken", "assume-verified", "run-from-apk", "" -> "未优化"
+            else -> compilerFilter
+        }
+}
+
+enum class ZramTuningPreset(
+    val label: String,
+    val subtitle: String,
+    val swappiness: Int,
+    val pageCluster: Int,
+    val watermarkScaleFactor: Int
+) {
+    BALANCED("均衡流畅", "推荐 · 减少预读、适度压缩", 80, 0, 25),
+    KEEP_ALIVE("多后台保活", "积极压入 ZRAM · 减少重载", 100, 0, 35),
+    DEFAULT("系统保守", "恢复温和默认参数", 60, 3, 10)
+}
+
+data class SystemTuningSnapshot(
+    val zramAlgorithm: String = "",
+    val swappiness: Int = -1,
+    val pageCluster: Int = -1,
+    val watermarkScaleFactor: Int = -1,
+    val freezerSetting: String = "default", // enabled / disabled / default
+    val cgroupFreezerSupported: Boolean = false,
+    val dataFreeMb: Long = 0L,
+    val dataTotalMb: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
+data class StorageMaintenanceResult(
+    val action: String,
+    val ok: Boolean,
+    val freedMb: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val detail: String = ""
+)
+
+/**
  * Pure policy helpers for Memory Optimizer (safe child-process classification & target filtering).
  */
 object MemoryOptPolicy {
@@ -208,5 +261,62 @@ object MemoryOptPolicy {
     fun parseCompilerFilterFromDumpsys(raw: String): String {
         val regex = Regex("""status=([a-zA-Z0-9_-]+)""")
         return regex.find(raw)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+    }
+
+    /**
+     * Parses ALL package compiler filters from a single `dumpsys package dexopt` dump.
+     */
+    fun parseAllDexoptStatuses(raw: String): Map<String, String> {
+        val result = LinkedHashMap<String, String>(256)
+        var currentPkg: String? = null
+        val pkgRegex = Regex("""^\s*\[([a-zA-Z0-9._-]+)]\s*$""")
+        val altPkgRegex = Regex("""^\s*Package\s+\[([a-zA-Z0-9._-]+)]""")
+        val statusRegex = Regex("""status=([a-zA-Z0-9_-]+)""")
+        for (line in raw.lineSequence()) {
+            val m1 = pkgRegex.find(line) ?: altPkgRegex.find(line)
+            if (m1 != null) {
+                currentPkg = m1.groupValues[1]
+                continue
+            }
+            val pkg = currentPkg ?: continue
+            if (pkg in result) continue
+            val sm = statusRegex.find(line)
+            if (sm != null) {
+                result[pkg] = sm.groupValues[1].lowercase()
+            }
+        }
+        return result
+    }
+
+    /**
+     * Parses `du -sk` output on app oat directories into a packageName -> bytes map.
+     * Supports both Android 11+ randomized dirs (`/data/app/~~hash==/com.pkg-hash==/oat`)
+     * and legacy dirs (`/data/app/com.pkg-1/oat`).
+     */
+    fun parseOatDirSizesKb(raw: String): Map<String, Long> {
+        val result = LinkedHashMap<String, Long>(256)
+        val pkgDirRegex = Regex("""/([a-zA-Z][a-zA-Z0-9_]*(?:\.[a-zA-Z0-9_]+)+)-[^/]+/oat/?$""")
+        for (line in raw.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            val parts = trimmed.split(Regex("""\s+"""), limit = 2)
+            if (parts.size < 2) continue
+            val kb = parts[0].toLongOrNull() ?: continue
+            val path = parts[1]
+            val pkg = pkgDirRegex.find(path)?.groupValues?.getOrNull(1) ?: continue
+            val bytes = kb * 1024L
+            val prev = result[pkg] ?: 0L
+            result[pkg] = maxOf(prev, bytes)
+        }
+        return result
+    }
+
+    /**
+     * Parses the active ZRAM compression algorithm (bracketed token like `[lz4]` or `[zstd]`)
+     * from `/sys/block/zram0/comp_algorithm`.
+     */
+    fun parseActiveZramAlgorithm(raw: String): String {
+        val bracketed = Regex("""\[([a-zA-Z0-9_-]+)]""").find(raw)?.groupValues?.getOrNull(1)
+        return (bracketed ?: raw.trim().substringBefore(' ')).trim()
     }
 }

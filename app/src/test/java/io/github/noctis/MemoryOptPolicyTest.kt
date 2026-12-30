@@ -95,5 +95,26 @@ class MemoryOptPolicyTest {
         assertEquals("增加 4.0 MB", MemoryOptPolicy.formatOatDelta(4L * 1024L * 1024L))
         assertEquals("体积基本无变化", MemoryOptPolicy.formatOatDelta(1024L))
         assertEquals("1.5s", MemoryOptPolicy.formatElapsedSec(1500L))
+
+        val dexDump = """
+            [com.tencent.mm]
+              arm64: [status=speed-profile] [reason=bg-dexopt]
+            [com.taobao.taobao]
+              arm64: [status=verify] [reason=install]
+        """.trimIndent()
+        val parsedDex = MemoryOptPolicy.parseAllDexoptStatuses(dexDump)
+        assertEquals("speed-profile", parsedDex["com.tencent.mm"])
+        assertEquals("verify", parsedDex["com.taobao.taobao"])
+
+        val duOut = """
+            68400	/data/app/~~abc123==/com.tencent.mm-xyz==/oat
+            1200	/data/app/~~def456==/com.taobao.taobao-uvw==/oat
+        """.trimIndent()
+        val parsedSizes = MemoryOptPolicy.parseOatDirSizesKb(duOut)
+        assertEquals(68400L * 1024L, parsedSizes["com.tencent.mm"])
+        assertEquals(1200L * 1024L, parsedSizes["com.taobao.taobao"])
+
+        assertEquals("lz4", MemoryOptPolicy.parseActiveZramAlgorithm("lzo lzo-rle [lz4] zstd"))
+        assertEquals("zstd", MemoryOptPolicy.parseActiveZramAlgorithm("[zstd] lz4"))
     }
 }

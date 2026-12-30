@@ -88,6 +88,7 @@ object NoctisRpcProtocol {
     const val CMD_MEM_GENTLE_TRIM = "mem_gentle_trim"
     const val CMD_MEM_CLEAN_CHILDREN = "mem_clean_children"
     const val CMD_MEM_DEXOPT = "mem_dexopt"
+    const val CMD_MEM_ART_STATUS = "mem_art_status"
     const val CMD_DRAIN_TELEMETRY = "drain_telemetry"
     const val CMD_TRAFFIC_SNAPSHOT = "traffic_snapshot"
     const val CMD_REPORT_SYSTEMUI_TRAFFIC = "report_systemui_traffic"

@@ -40,6 +40,7 @@ data class OptimizationTemplate(
     val imRelayShowContent: Boolean? = null,
     val imRelaySkipIfRunning: Boolean? = null,
     val imRelayWakeOnCall: Boolean? = null,
+    val memAutoCleanChildOnScreenOff: Boolean? = null,
     val smartFreeze: Set<UserPkg> = emptySet(),
     val bgRestrict: Set<UserPkg> = emptySet(),
     val startBlock: Set<UserPkg> = emptySet(),
@@ -183,6 +184,19 @@ object OptimizationPresets {
             "com.umetrip.android.msky.app"
         )
 
+    private val CORE_MESSAGING_IM: Set<String> = setOf(
+        "com.tencent.mm",
+        "com.tencent.mobileqq",
+        "com.tencent.tim",
+        "com.tencent.wework",
+        "com.alibaba.android.rimet",
+        "com.ss.android.lark",
+        "org.telegram.messenger",
+        "org.telegram.messenger.web",
+        "com.whatsapp",
+        "com.discord"
+    )
+
     private val BLOAT_TAME_CANDIDATES: Set<String> =
         CN_SHOPPING_LIFESTYLE + CN_MEDIA_CONTENT
 
@@ -254,10 +268,34 @@ object OptimizationPresets {
             }
         ),
         OptimizationPreset(
+            id = "im_keepalive_clean",
+            title = "社交 IM 保活瘦身（推荐收消息）",
+            subtitle = "优先保留主进程后台及时收消息（加入常驻、移出冻结/强停），仅屏蔽开屏摇一摇、拦截广告互跳，并开启锁屏自动清理小程序/WebView 寄生子进程",
+            tags = listOf("保活收消息", "清寄生子进程", "防摇一摇"),
+            defaultActions = linkedSetOf(
+                TemplateRuleAction.RESIDENT,
+                TemplateRuleAction.SENSOR_OFF_ON_START,
+                TemplateRuleAction.LAUNCH_OTHER_ASK
+            ),
+            buildTemplate = { installed ->
+                val matched = installed.filter { it.packageName in CORE_MESSAGING_IM }.toSet()
+                OptimizationTemplate(
+                    name = "社交 IM 保活瘦身（推荐收消息）",
+                    mode = "merge",
+                    sensorOffEnabled = matched.isNotEmpty(),
+                    launchOtherAppEnabled = matched.isNotEmpty(),
+                    memAutoCleanChildOnScreenOff = true,
+                    resident = matched,
+                    sensorOffOnStart = matched,
+                    launchOtherAsk = matched
+                )
+            }
+        ),
+        OptimizationPreset(
             id = "domestic_im_delegate",
-            title = "国内 IM 省电 + 推送代收（实验性）",
-            subtitle = "实验性功能（可能漏推或丢消息）：为微信/QQ/钉钉/飞书等开启免唤醒推送代收，熄屏挂起省电、来电自动唤醒",
-            tags = listOf("实验性", "推送代收", "免唤醒"),
+            title = "副号 IM 挂起 + 推送代收（实验性）",
+            subtitle = "仅适合低频/副号（主力收消息请用上方「社交 IM 保活瘦身」）：熄屏挂起并由 Noctis 截获推送代发通知；端到端加密消息可能无法显示正文",
+            tags = listOf("仅副号", "实验性", "推送代收"),
             defaultActions = linkedSetOf(
                 TemplateRuleAction.SMART_FREEZE,
                 TemplateRuleAction.IM_RELAY
@@ -266,7 +304,7 @@ object OptimizationPresets {
             buildTemplate = { installed ->
                 val matched = installed.filter { it.packageName in DomesticImPresets.IM_PACKAGES }.toSet()
                 OptimizationTemplate(
-                    name = "国内 IM 极客省电 + 推送代收",
+                    name = "副号 IM 挂起 + 推送代收",
                     mode = "merge",
                     freezeMethod = FreezeMethod.SUSPEND,
                     smartFreezeScreenOffEnabled = true,
@@ -493,33 +531,36 @@ object OptimizationPresets {
         val replace = tpl.mode.equals("replace", ignoreCase = true)
         val resident = if (replace) tpl.resident else current.residentPkgs + tpl.resident
 
-        fun sanitize(set: Set<UserPkg>): Set<UserPkg> =
+        fun sanitizeBgKill(set: Set<UserPkg>): Set<UserPkg> =
             set.filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) || it in resident }.toSet()
 
-        val nextSmartFreeze = sanitize(if (replace) tpl.smartFreeze else current.smartFreezePkgs + tpl.smartFreeze)
+        fun sanitizeNonKill(set: Set<UserPkg>): Set<UserPkg> =
+            set.filterNot { PolicyEngine.isProtectedCorePackage(it.packageName) }.toSet()
+
+        val nextSmartFreeze = sanitizeBgKill(if (replace) tpl.smartFreeze else current.smartFreezePkgs + tpl.smartFreeze)
         val nextEnableOnLaunch = if (replace) {
             nextSmartFreeze
         } else {
-            current.enableOnLaunchPkgs + sanitize(tpl.smartFreeze)
+            (current.enableOnLaunchPkgs - resident) + sanitizeBgKill(tpl.smartFreeze)
         }
-        val nextBgRestrict = sanitize(if (replace) tpl.bgRestrict else current.bgRestrictPkgs + tpl.bgRestrict)
-        val nextStartBlock = sanitize(if (replace) tpl.startBlock else current.startBlockPkgs + tpl.startBlock)
-        val nextTaskClean = sanitize(if (replace) tpl.taskClean else current.taskRemovalCleanPkgs + tpl.taskClean)
-        val nextStandby = sanitize(if (replace) tpl.smartStandby else current.smartStandbyPkgs + tpl.smartStandby)
-        val nextTaskBlur = if (replace) tpl.taskBlur else current.taskBlurPkgs + tpl.taskBlur
-        val nextAppLock = if (replace) tpl.appLock else current.appLockPkgs + tpl.appLock
-        val nextImRelay = if (replace) tpl.imRelay else current.imRelayPkgs + tpl.imRelay
+        val nextBgRestrict = sanitizeBgKill(if (replace) tpl.bgRestrict else current.bgRestrictPkgs + tpl.bgRestrict)
+        val nextStartBlock = sanitizeBgKill(if (replace) tpl.startBlock else current.startBlockPkgs + tpl.startBlock)
+        val nextTaskClean = sanitizeBgKill(if (replace) tpl.taskClean else current.taskRemovalCleanPkgs + tpl.taskClean)
+        val nextStandby = sanitizeBgKill(if (replace) tpl.smartStandby else current.smartStandbyPkgs + tpl.smartStandby)
+        val nextTaskBlur = sanitizeNonKill(if (replace) tpl.taskBlur else current.taskBlurPkgs + tpl.taskBlur)
+        val nextAppLock = sanitizeNonKill(if (replace) tpl.appLock else current.appLockPkgs + tpl.appLock)
+        val nextImRelay = sanitizeBgKill(if (replace) tpl.imRelay else current.imRelayPkgs + tpl.imRelay)
 
         val nextSensors = if (replace) linkedMapOf() else current.sensorOffModes.toMutableMap()
-        sanitize(tpl.sensorOffOnStart).forEach { nextSensors[it] = SensorOffMode.ON_START }
-        sanitize(tpl.sensorOffAlways).forEach { nextSensors[it] = SensorOffMode.ALWAYS }
+        sanitizeNonKill(tpl.sensorOffOnStart).forEach { nextSensors[it] = SensorOffMode.ON_START }
+        sanitizeNonKill(tpl.sensorOffAlways).forEach { nextSensors[it] = SensorOffMode.ALWAYS }
 
         val nextLaunchOther = if (replace) linkedMapOf() else current.launchOtherAppRules.toMutableMap()
-        sanitize(tpl.launchOtherAsk).forEach { up ->
+        sanitizeNonKill(tpl.launchOtherAsk).forEach { up ->
             val existingTargets = nextLaunchOther[up]?.allowedTargets.orEmpty()
             nextLaunchOther[up] = LaunchOtherAppRule(LaunchOtherAppMode.ASK, existingTargets)
         }
-        sanitize(tpl.launchOtherBlock).forEach { up ->
+        sanitizeNonKill(tpl.launchOtherBlock).forEach { up ->
             nextLaunchOther[up] = LaunchOtherAppRule(LaunchOtherAppMode.BLOCK_ALL, emptySet())
         }
 
@@ -577,7 +618,8 @@ object OptimizationPresets {
             imRelayShowContent = tpl.imRelayShowContent ?: current.imRelayShowContent,
             imRelaySkipIfRunning = tpl.imRelaySkipIfRunning ?: current.imRelaySkipIfRunning,
             imRelayWakeOnCall = tpl.imRelayWakeOnCall ?: current.imRelayWakeOnCall,
-            imRelayPkgs = nextImRelay
+            imRelayPkgs = nextImRelay,
+            memAutoCleanChildOnScreenOff = tpl.memAutoCleanChildOnScreenOff ?: current.memAutoCleanChildOnScreenOff
         )
     }
 

@@ -79,6 +79,12 @@ class SystemServerEngine(
     /** Deduplicates dual RecentTasks$Callbacks + ATMS.removeTask triggers for the same task removal */
     private val recentTaskRemovalDedup = ConcurrentHashMap<String, Long>()
 
+    /** Tracks last real notification posted by an IM app to prevent duplicate delegated notifications */
+    private val lastRealImNotificationMs = ConcurrentHashMap<UserPkg, Long>()
+
+    /** Deduplicates identical push delegate broadcasts arriving back-to-back */
+    private val recentPushDelegateDedup = ConcurrentHashMap<String, Long>()
+
     @Volatile
     private var nmsInstance: Any? = null
 
@@ -143,6 +149,10 @@ class SystemServerEngine(
         onNmsCaptured = { nms -> if (nmsInstance == null) nmsInstance = nms },
         onWakeLockObserved = { pkg -> telemetry.recordWakeLockActivity(pkg) },
         onAlarmObserved = { pkg -> telemetry.recordAlarmWakeup(pkg) },
+        onImRealNotification = { target ->
+            lastRealImNotificationMs[target] = SystemClock.elapsedRealtime()
+            dispatchClearDelegatedPush(target)
+        },
         registerHook = ::registerHook
     )
 
@@ -1338,9 +1348,14 @@ class SystemServerEngine(
 
             for (clsName in candidateClasses) {
                 val clazz = runCatching { Class.forName(clsName, false, classLoader) }.getOrNull() ?: continue
-                val methods = clazz.declaredMethods.filter { m ->
-                    (m.name == "broadcastIntentLocked" || m.name == "broadcastIntentLockedTraced") &&
-                        m.parameterTypes.any { it == Intent::class.java }
+                // Hook ONLY broadcastIntentLockedTraced if present (avoids double-hooking outer + inner wrapper!)
+                val tracedMethods = clazz.declaredMethods.filter { m ->
+                    m.name == "broadcastIntentLockedTraced" && m.parameterTypes.any { it == Intent::class.java }
+                }
+                val methods = tracedMethods.ifEmpty {
+                    clazz.declaredMethods.filter { m ->
+                        m.name == "broadcastIntentLocked" && m.parameterTypes.any { it == Intent::class.java }
+                    }
                 }
                 if (methods.isEmpty()) continue
                 if (matchedClassLabel.isEmpty()) matchedClassLabel = clsName.substringAfterLast('.')
@@ -1365,8 +1380,13 @@ class SystemServerEngine(
                             cfg.imRelayPkgs.firstOrNull { it.packageName == targetPkg }
                         } ?: return@registerHook chain.proceed()
 
-                        // Skip delegation if target IM app is already running/foreground (zero duplicate notifications)
-                        if (cfg.imRelaySkipIfRunning && isTargetAppRunning(target)) {
+                        // Skip delegation if target IM app is running, already has an active notification,
+                        // or just posted a real notification within 15s (zero duplicate notifications!)
+                        val nowElapsed = SystemClock.elapsedRealtime()
+                        val recentRealNotif = (nowElapsed - (lastRealImNotificationMs[target] ?: 0L)) in 0L..15_000L
+                        val hasActiveRealNotif = target in liveActiveNotifications()
+                        if (cfg.imRelaySkipIfRunning && (isTargetAppRunning(target) || recentRealNotif || hasActiveRealNotif)) {
+                            dispatchClearDelegatedPush(target)
                             statusWriter.recordEvent(
                                 RuntimeStatusWriter.EVENT_IM_RELAY,
                                 target.toKey(),
@@ -1380,6 +1400,15 @@ class SystemServerEngine(
                         val shouldWakeApp = cfg.imRelayWakeAppOnPush || (cfg.imRelayWakeOnCall && parsed.isCallSignal)
 
                         if (!shouldWakeApp) {
+                            // Deduplicate identical push broadcasts arriving within 1.5s
+                            val dedupKey = "${target.toKey()}|${parsed.title}|${parsed.content}"
+                            val prevTs = recentPushDelegateDedup[dedupKey] ?: 0L
+                            if (nowElapsed - prevTs in 0L..1500L) {
+                                return@registerHook 0
+                            }
+                            recentPushDelegateDedup[dedupKey] = nowElapsed
+                            if (recentPushDelegateDedup.size > 64) recentPushDelegateDedup.clear()
+
                             // Zero-wake experimental delegation: post native notification via Noctis, do NOT wake frozen IM app!
                             if (cfg.imRelayKeepNotification || cfg.notificationRecorderEnabled) {
                                 statusWriter.recordNotification(targetPkg, target.userId, parsed.title, parsed.content)
@@ -1438,17 +1467,34 @@ class SystemServerEngine(
 
     private fun extractIntentExtrasSafely(intent: Intent): Map<String, String> {
         val out = linkedMapOf<String, String>()
-        runCatching {
-            val bundle = intent.extras ?: return out
+        fun flattenBundle(bundle: android.os.Bundle, depth: Int) {
+            if (depth > 3) return
             for (key in bundle.keySet()) {
-                val value = runCatching {
+                val raw = runCatching {
                     @Suppress("DEPRECATION")
-                    bundle.get(key)?.toString()
-                }.getOrNull()
-                if (!value.isNullOrBlank()) {
-                    out[key] = value.take(240)
+                    bundle.get(key)
+                }.getOrNull() ?: continue
+                when (raw) {
+                    is android.os.Bundle -> flattenBundle(raw, depth + 1)
+                    is ByteArray -> {
+                        if (raw.isNotEmpty() && raw.size <= 4096) {
+                            val text = runCatching { String(raw, Charsets.UTF_8) }.getOrNull()?.trim()
+                            if (!text.isNullOrBlank() && text.count { it.code in 0..8 || it.code in 14..31 } == 0) {
+                                out[key] = text.take(2048)
+                            }
+                        }
+                    }
+                    is CharSequence -> {
+                        val s = raw.toString().trim()
+                        if (s.isNotEmpty()) out[key] = s.take(2048)
+                    }
+                    is Number, is Boolean -> out[key] = raw.toString()
                 }
             }
+        }
+        runCatching {
+            val bundle = intent.extras ?: return out
+            flattenBundle(bundle, 0)
         }
         return out
     }

@@ -219,6 +219,7 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_MEM_GENTLE_TRIM -> handleGentleMemoryTrim()
             NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN -> handleCleanParasiticChildren(args)
             NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
+            NoctisRpcProtocol.CMD_MEM_ART_STATUS -> handleArtStatus(args)
             NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
             NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT -> okJson(onTrafficSnapshot())
             NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE,
@@ -698,6 +699,23 @@ class SystemServerIpc(
             put("channel", result.channel)
         }
         return okJson(obj.toString())
+    }
+
+    private fun handleArtStatus(args: Bundle): Bundle {
+        val raw = args.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()
+        val pkgs = mutableListOf<String>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { pkgs += it }
+            }
+        }
+        val map = bridge.probeArtStatuses(pkgs.distinct().take(400))
+        val out = JSONObject()
+        map.forEach { (pkg, st) ->
+            out.put(pkg, JSONObject().put("filter", st.compilerFilter).put("bytes", st.oatBytes))
+        }
+        return okJson(out.toString())
     }
 
     private fun handleDrainTelemetry(args: Bundle): Bundle {

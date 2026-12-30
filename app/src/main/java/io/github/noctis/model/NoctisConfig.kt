@@ -386,7 +386,8 @@ object PolicyEngine {
         val title: String,
         val content: String,
         val badgeCount: Int = 1,
-        val isCallSignal: Boolean = false
+        val isCallSignal: Boolean = false,
+        val isEncryptedPayload: Boolean = false
     )
 
     fun isPushDelegateBroadcastAction(action: String?): Boolean {
@@ -395,14 +396,63 @@ object PolicyEngine {
     }
 
     /**
-     * Parses FCM / GCM / Vendor Push broadcast extras (especially WeChat `alert` / `from` / `badge`,
-     * QQ, and standard Firebase `gcm.notification.*` payloads) without waking up the target app.
+     * Parses FCM / GCM / Vendor Push broadcast extras (flattening nested JSON payloads like
+     * `aps.alert.body`, `data.content`, `payload`, `mipush_payload`, `gcm.notification.*`,
+     * and WeChat `alert` / `from` / `badge`) without waking up the target app.
      */
     fun parsePushPayload(pkg: String, extras: Map<String, String>): ParsedPushMessage {
+        val flat = linkedMapOf<String, String>()
+
+        fun putIfReadable(key: String, rawValue: String) {
+            val v = rawValue.trim()
+            if (v.isEmpty()) return
+            // Skip raw Java object toString artifacts like "[B@3a8f12" or "Bundle[...]"
+            if (v.startsWith("[B@") || v.startsWith("Bundle[")) return
+            val lowerKey = key.lowercase()
+            if (lowerKey !in flat) flat[lowerKey] = v
+        }
+
+        fun flattenJson(obj: org.json.JSONObject, depth: Int) {
+            if (depth > 3) return
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.opt(k) ?: continue
+                when (v) {
+                    is org.json.JSONObject -> flattenJson(v, depth + 1)
+                    is String -> {
+                        val trimmed = v.trim()
+                        if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                            val parsedSub = runCatching { org.json.JSONObject(trimmed) }.getOrNull()
+                            if (parsedSub != null) {
+                                flattenJson(parsedSub, depth + 1)
+                                continue
+                            }
+                        }
+                        putIfReadable(k, trimmed)
+                    }
+                    is Number, is Boolean -> putIfReadable(k, v.toString())
+                }
+            }
+        }
+
+        // 1. Insert direct top-level values and recursively unpack embedded JSON objects
+        for ((k, raw) in extras) {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+                val parsed = runCatching { org.json.JSONObject(trimmed) }.getOrNull()
+                if (parsed != null) {
+                    flattenJson(parsed, 0)
+                    continue
+                }
+            }
+            putIfReadable(k, trimmed)
+        }
+
         fun firstNonBlank(vararg keys: String): String {
             for (k in keys) {
-                val v = extras[k]?.trim()
-                if (!v.isNullOrEmpty()) return v
+                val v = flat[k.lowercase()]?.trim()
+                if (!v.isNullOrEmpty() && !v.startsWith("{")) return v
             }
             return ""
         }
@@ -412,48 +462,84 @@ object PolicyEngine {
             "gcm.notification.body",
             "body",
             "content",
+            "msg_content",
+            "message_body",
+            "push_content",
+            "notify_content",
             "msg",
             "message",
             "summary",
             "ticker",
             "desc",
-            "text"
+            "description",
+            "text",
+            "sub_title",
+            "subtitle"
         )
         val rawTitle = firstNonBlank(
             "gcm.notification.title",
             "title",
+            "push_title",
+            "notify_title",
             "sender",
+            "sender_name",
+            "sendername",
             "from_name",
-            "nickname"
+            "fromname",
+            "nickname",
+            "nick",
+            "user_name"
         )
-        val badge = firstNonBlank("badge", "unread", "count").toIntOrNull()?.coerceIn(1, 99) ?: 1
+        val badge = firstNonBlank("badge", "unread", "count", "msg_count").toIntOrNull()?.coerceIn(1, 99) ?: 1
 
         val defaultAppTitle = DomesticImPresets.IM_PACKAGES[pkg] ?: pkg.substringAfterLast('.')
         var title = rawTitle.ifBlank { defaultAppTitle }
         var content = rawAlert
 
-        // WeChat FCM payload often encodes "Sender: Message" inside `alert`
-        if (pkg == "com.tencent.mm" && rawTitle.isBlank() && rawAlert.isNotBlank()) {
+        // WeChat / domestic IM payloads often encode "Sender: Message" inside `alert`
+        if (rawTitle.isBlank() && rawAlert.isNotBlank()) {
             val colonIdx = rawAlert.indexOf(':').takeIf { it in 1..24 }
                 ?: rawAlert.indexOf('：').takeIf { it in 1..24 }
             if (colonIdx != null) {
-                title = "$defaultAppTitle · ${rawAlert.substring(0, colonIdx).trim()}"
-                content = rawAlert.substring(colonIdx + 1).trim().ifBlank { rawAlert }
+                val prefix = rawAlert.substring(0, colonIdx).trim()
+                val rest = rawAlert.substring(colonIdx + 1).trim()
+                if (prefix.isNotEmpty() && rest.isNotEmpty() && !prefix.contains("http", ignoreCase = true)) {
+                    title = if (pkg == "com.tencent.mm") "$defaultAppTitle · $prefix" else prefix
+                    content = rest
+                }
             }
         }
 
+        val hasEncryptedHint = content.isBlank() && (
+            "p" in flat ||
+                "enc" in flat ||
+                "encrypted" in flat ||
+                "cipher" in flat ||
+                "ciphertext" in flat ||
+                "loc_key" in flat ||
+                "rawdata" in flat ||
+                "push_data" in flat ||
+                pkg.startsWith("org.telegram.") ||
+                pkg == "com.whatsapp"
+            )
+
         if (content.isBlank()) {
-            content = if (badge > 1) "收到 $badge 条新消息" else "收到一条新消息"
+            content = when {
+                hasEncryptedHint -> "收到新消息（推送正文已加密，点开查看或改用保活/唤醒模式）"
+                badge > 1 -> "收到 $badge 条新消息"
+                else -> "收到一条新消息"
+            }
         }
 
-        val combinedLower = (rawTitle + " " + rawAlert + " " + extras["msgtype"].orEmpty() + " " + extras["type"].orEmpty()).lowercase()
+        val combinedLower = (rawTitle + " " + rawAlert + " " + flat["msgtype"].orEmpty() + " " + flat["type"].orEmpty()).lowercase()
         val isCall = CALL_SIGNAL_KEYWORDS.any { it in combinedLower }
 
         return ParsedPushMessage(
             title = title.take(64),
             content = content.take(200),
             badgeCount = badge,
-            isCallSignal = isCall
+            isCallSignal = isCall,
+            isEncryptedPayload = hasEncryptedHint
         )
     }
 

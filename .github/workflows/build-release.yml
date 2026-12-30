@@ -129,12 +129,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 修复状态栏双行流量显示下半行被裁切问题：
-            - 关闭 \`isFallbackLineSpacing\` 并移除 \`includeFontPadding\`，彻底消除 \`↑\` / \`↓\` 符号回退字体导致的行高膨胀；
-            - 状态栏网速切换为按 \`dp\` 渲染（不受系统字体缩放撑爆），改为 \`WRAP_CONTENT\` 垂直居中排版，并结合父容器实际像素高度动态限幅（\`TrafficLayoutPolicy\`），确保双行上下网速在竖屏与横屏状态栏中均完整居中、零裁切。
-          - 新增全屏/沉浸隐藏状态栏自动隐藏流量显示：
-            - 在 \`SystemUI\`（\`CommandQueue.setWindowState\` + 根视图可见性/透明度 + 补齐 \`hideInLandscape\` 横屏隐藏）与 \`system_server\`（\`DisplayPolicy.updateSystemBarAttributes\` + \`StatusBarManagerService.setWindowState\`）双侧同步监听状态栏显示状态；
-            - 无论使用状态栏原生嵌入模式还是系统悬浮窗模式，全屏看视频、玩游戏或任意应用隐藏系统状态栏时，流量显示均会立即跟随隐藏。
+          - 重构「应用编译瘦身（ART）」为直观三步流：**① 选择应用（列表与已选区实时显示每个 App 是否已优化与 \`.odex\` 产物大小，支持按「未优化 / 已优化 / 大产物」筛选）→ ② 选择优化模式与强制重编（-f）→ ③ 一键开始并实时刷新各应用状态与空间变化**。
+          - 新增「系统底层调优（ZRAM · Freezer · 存储）」卡片：支持查看 ZRAM 压缩算法与实时虚拟内存参数并一键切换预设（均衡流畅 / 多后台保活 / 系统保守）、管理原生内核 \`cached_apps_freezer\`、以及一键执行系统级安全清缓存（\`pm trim-caches\`，展示真实释放 MB）与闪存 TRIM（\`sm fstrim\`）。
+          - 优化 IM 推荐模板与推送代收：新增主推模板「社交 IM 保活瘦身（推荐收消息）」（常驻保活不杀后台、仅清小程序/WebView 寄生子进程与屏蔽开屏摇一摇/互跳广告）；修复推送代收与原应用重复弹通知（原应用发真通知时自动撤销代收通知、消除双 Hook）；补全嵌套 Bundle / UTF-8 字节流 / JSON 推送正文解析，并对端到端加密推送给出清晰提示。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

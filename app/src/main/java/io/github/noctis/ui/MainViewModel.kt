@@ -12,6 +12,7 @@ import io.github.noctis.config.ConfigRepository
 import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.model.AppLockMethod
+import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileMode
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.BehaviorInsightHint
@@ -37,12 +38,15 @@ import io.github.noctis.model.PrivacyCheatEntry
 import io.github.noctis.model.ProfileRule
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensorOffMode
+import io.github.noctis.model.StorageMaintenanceResult
+import io.github.noctis.model.SystemTuningSnapshot
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import io.github.noctis.model.VirtualGalleryPolicy
 import io.github.noctis.model.VirtualGalleryTempItem
+import io.github.noctis.model.ZramTuningPreset
 import io.github.noctis.proxy.InstalledProxyApp
 import io.github.noctis.proxy.ProxyAppManager
 import io.github.noctis.proxy.ProxyBadgePosition
@@ -172,7 +176,11 @@ data class MainUiState(
     val artSelectedMode: ArtCompileMode = ArtCompileMode.SPEED_PROFILE,
     val artForceCompile: Boolean = true,
     val artSelectedPackages: Set<String> = emptySet(),
+    val artAppStatuses: Map<String, ArtAppStatus> = emptyMap(),
+    val loadingArtStatuses: Boolean = false,
     val artCompileProgress: ArtCompileProgress = ArtCompileProgress(),
+    val systemTuning: SystemTuningSnapshot = SystemTuningSnapshot(),
+    val lastStorageMaintenance: StorageMaintenanceResult? = null,
     val behaviorInsights: BehaviorInsightsReport? = null,
     val behaviorStorageBytes: Long = 0L,
     val loadingInsights: Boolean = false,
@@ -2695,23 +2703,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshMemoryOptSnapshot() {
         val st = _uiState.value
-        if (!st.hasBackend) return
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(loadingMemOpt = true) }
-            val snap = withContext(Dispatchers.IO) {
-                if (st.lspEngineActive) {
+            val (snap, tuning) = withContext(Dispatchers.IO) {
+                val s = if (st.lspEngineActive) {
                     SystemRpcClient.fetchMemoryOptSnapshot(ctx)
                 } else if (st.rootAvailable) {
                     RootAdvancedController.fetchMemoryOptSnapshotRoot(st.config)
                 } else {
                     null
                 }
+                val t = RootAdvancedController.readSystemTuningSnapshot(st.rootAvailable)
+                s to t
             }
             _uiState.update {
                 it.copy(
                     loadingMemOpt = false,
-                    memOptSnapshot = snap ?: it.memOptSnapshot
+                    memOptSnapshot = snap ?: it.memOptSnapshot,
+                    systemTuning = tuning
+                )
+            }
+        }
+        refreshArtStatuses()
+    }
+
+    fun refreshArtStatuses(extraPackages: Collection<String> = emptyList()) {
+        val st = _uiState.value
+        if (!st.hasBackend) return
+        val pkgs = (st.apps.filter { it.userPkg.userId == 0 }.map { it.userPkg.packageName } +
+            st.artSelectedPackages + extraPackages)
+            .distinct()
+            .filter { it.isNotBlank() }
+        if (pkgs.isEmpty()) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingArtStatuses = true) }
+            val statuses = withContext(Dispatchers.IO) {
+                var map = if (st.lspEngineActive) {
+                    SystemRpcClient.fetchArtStatuses(ctx, pkgs)
+                } else null
+                if ((map == null || map.isEmpty()) && st.rootAvailable) {
+                    map = RootAdvancedController.probeArtStatusesRoot(pkgs)
+                }
+                map.orEmpty()
+            }
+            _uiState.update { cur ->
+                cur.copy(
+                    loadingArtStatuses = false,
+                    artAppStatuses = if (statuses.isNotEmpty()) cur.artAppStatuses + statuses else cur.artAppStatuses
+                )
+            }
+        }
+    }
+
+    fun applyZramTuningPreset(preset: ZramTuningPreset) {
+        val st = _uiState.value
+        if (!st.rootAvailable) {
+            _uiState.update { it.copy(message = "内核 ZRAM/虚拟内存参数调节需要 Root 权限") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val (res, tuning) = withContext(Dispatchers.IO) {
+                val r = RootAdvancedController.applyZramTuningPresetRoot(preset)
+                val t = RootAdvancedController.readSystemTuningSnapshot(true)
+                r to t
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    systemTuning = tuning,
+                    message = res.second
+                )
+            }
+        }
+    }
+
+    fun setCachedAppsFreezer(enabled: Boolean) {
+        val st = _uiState.value
+        if (!st.rootAvailable) {
+            _uiState.update { it.copy(message = "设置原生 Freezer 需要 Root 权限") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true) }
+            val (res, tuning) = withContext(Dispatchers.IO) {
+                val r = RootAdvancedController.setCachedAppsFreezerRoot(enabled)
+                val t = RootAdvancedController.readSystemTuningSnapshot(true)
+                r to t
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    systemTuning = tuning,
+                    message = res.second
+                )
+            }
+        }
+    }
+
+    fun runTrimCaches() {
+        val st = _uiState.value
+        if (!st.rootAvailable) {
+            _uiState.update { it.copy(message = "系统级缓存回收（pm trim-caches）需要 Root 权限") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在安全回收全部应用缓存（不删数据）...") }
+            val (res, tuning) = withContext(Dispatchers.IO) {
+                val r = RootAdvancedController.runTrimCachesRoot()
+                val t = RootAdvancedController.readSystemTuningSnapshot(true)
+                r to t
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    systemTuning = tuning,
+                    lastStorageMaintenance = res,
+                    message = res.detail
+                )
+            }
+        }
+    }
+
+    fun runFsTrim() {
+        val st = _uiState.value
+        if (!st.rootAvailable) {
+            _uiState.update { it.copy(message = "闪存 TRIM 整理（sm fstrim）需要 Root 权限") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(busy = true, message = "正在执行闪存 TRIM 整理...") }
+            val (res, tuning) = withContext(Dispatchers.IO) {
+                val r = RootAdvancedController.runFsTrimRoot()
+                val t = RootAdvancedController.readSystemTuningSnapshot(true)
+                r to t
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    systemTuning = tuning,
+                    lastStorageMaintenance = res,
+                    message = res.detail
                 )
             }
         }
@@ -2877,9 +3011,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         failedCount++
                     }
                     totalDeltaBytes += res.oatDeltaBytes
-                    _uiState.update {
-                        it.copy(
-                            artCompileProgress = it.artCompileProgress.copy(
+                    val updatedStatus = if (res.afterFilter.isNotBlank() || res.afterOatBytes >= 0L) {
+                        ArtAppStatus(
+                            packageName = pkg,
+                            compilerFilter = res.afterFilter.ifBlank { res.beforeFilter },
+                            oatBytes = if (res.afterOatBytes >= 0L) res.afterOatBytes else res.beforeOatBytes
+                        )
+                    } else null
+                    _uiState.update { cur ->
+                        cur.copy(
+                            artAppStatuses = if (updatedStatus != null) {
+                                cur.artAppStatuses + (pkg to updatedStatus)
+                            } else cur.artAppStatuses,
+                            artCompileProgress = cur.artCompileProgress.copy(
                                 done = idx + 1,
                                 okCount = okCount,
                                 performedCount = performedCount,

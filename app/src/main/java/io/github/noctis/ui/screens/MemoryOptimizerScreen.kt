@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,25 +30,30 @@ import androidx.compose.material.icons.outlined.Compress
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,17 +65,19 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileMode
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.MemoryOptPolicy
 import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.UserPkg
+import io.github.noctis.model.ZramTuningPreset
+import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.ui.AppIconImage
 import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.NoctisFirstTimeGuide
-import io.github.noctis.ui.NoctisMultiAppPickerSheet
 import io.github.noctis.ui.RouteHelpRegistry
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
@@ -78,9 +86,11 @@ import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
 import io.github.noctis.ui.theme.NoctisUniformTagGrid
+import io.github.noctis.ui.theme.UniformChipItem
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun MemoryOptimizerScreen(
     state: MainUiState,
@@ -93,11 +103,15 @@ fun MemoryOptimizerScreen(
     val trimRes = state.lastGentleTrimResult
     val childRes = state.lastChildCleanResult
     val dex = state.artCompileProgress
+    val artStatuses = state.artAppStatuses
+    val tuning = state.systemTuning
+    val storageRes = state.lastStorageMaintenance
 
     val selectedArtMode = state.artSelectedMode
     val forceRecompile = state.artForceCompile
     val rememberedPkgs = state.artSelectedPackages
     var showAppPicker by remember { mutableStateOf(false) }
+    var expandSelectedApps by remember { mutableStateOf(false) }
     val appLabelByPkg = remember(state.apps) {
         state.apps.associate { it.userPkg.packageName to it.label }
     }
@@ -427,24 +441,138 @@ fun MemoryOptimizerScreen(
             }
         }
 
-        // 4. Persistent ART Optimization with Force Toggle & Real Per-App Metrics
+        // 4. Intuitive 3-Step ART Optimization: ① Pick Apps (with live status) -> ② Pick Mode & Force -> ③ Run & Live Feedback
         item {
             NoctisSectionHeader("应用编译瘦身（ART）")
         }
         item {
             val modeOptions = listOf(
-                Triple(ArtCompileMode.SPEED_PROFILE, "常用加速", "按热点编译 · 推荐主力"),
-                Triple(ArtCompileMode.SPEED, "全量提速", "全量机器码 · 更新后提速最明显"),
+                Triple(ArtCompileMode.SPEED_PROFILE, "常用加速", "按热点编译 · 推荐主力应用"),
+                Triple(ArtCompileMode.SPEED, "全量提速", "全量机器码 · 刚更新的大应用提速最明显"),
                 Triple(ArtCompileMode.SPACE_PROFILE, "低频瘦身", "紧凑编译 · 适合低频与冻结应用"),
                 Triple(ArtCompileMode.VERIFY, "极致省空间", "清除机器码 · 释放最多闪存占用")
             )
             val activeOption = modeOptions.firstOrNull { it.first == selectedArtMode } ?: modeOptions.first()
+            val sortedSelectedPkgs = remember(rememberedPkgs, appLabelByPkg) {
+                rememberedPkgs.sortedBy { (appLabelByPkg[it] ?: it).lowercase() }
+            }
+
             NoctisCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // 2x2 equal-width mode selector (persisted across re-entries!)
+                    // STEP 1: Pick Apps + Live Optimization Status Inspection
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "① 选择应用（${rememberedPkgs.size}）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (state.loadingArtStatuses) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp)
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (cfg.smartFreezePkgs.isNotEmpty()) {
+                                TextButton(
+                                    onClick = {
+                                        val freezeSet = cfg.smartFreezePkgs.map { it.packageName }.toSet()
+                                        vm.setArtSelectedPackages(freezeSet)
+                                        vm.refreshArtStatuses(freezeSet)
+                                    },
+                                    enabled = !dex.running,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("选冻结名单", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (rememberedPkgs.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { vm.setArtSelectedPackages(emptySet()) },
+                                    enabled = !dex.running,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text("清空", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                                }
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    if (artStatuses.isEmpty()) vm.refreshArtStatuses()
+                                    showAppPicker = true
+                                },
+                                enabled = !dex.running,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (rememberedPkgs.isEmpty()) "选择应用" else "增减应用", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+
+                    if (sortedSelectedPkgs.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(cs.surfaceVariant.copy(alpha = 0.4f))
+                                .clickable(enabled = !dex.running) {
+                                    if (artStatuses.isEmpty()) vm.refreshArtStatuses()
+                                    showAppPicker = true
+                                }
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                        ) {
+                            Text(
+                                text = "点击「选择应用」—— 列表内直接标出每个 App 是否已优化与编译产物大小",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        val visiblePkgs = if (expandSelectedApps) sortedSelectedPkgs else sortedSelectedPkgs.take(5)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            visiblePkgs.forEach { pkg ->
+                                val st = artStatuses[pkg]
+                                val label = appLabelByPkg[pkg] ?: pkg
+                                SelectedArtAppStatusRow(
+                                    packageName = pkg,
+                                    appLabel = label,
+                                    status = st,
+                                    onRemove = if (!dex.running) {
+                                        { vm.setArtSelectedPackages(rememberedPkgs - pkg) }
+                                    } else null
+                                )
+                            }
+                            if (sortedSelectedPkgs.size > 5) {
+                                TextButton(
+                                    onClick = { expandSelectedApps = !expandSelectedApps },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        if (expandSelectedApps) "收起列表" else "展开全部 ${sortedSelectedPkgs.size} 个已选应用",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    NoctisDivider()
+
+                    // STEP 2: Choose Target Mode + Force Switch
+                    Text(
+                        text = "② 选择优化模式",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                     modeOptions.chunked(2).forEach { pair ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -507,9 +635,6 @@ fun MemoryOptimizerScreen(
                         color = cs.onSurfaceVariant
                     )
 
-                    NoctisDivider()
-
-                    // Explicit Force Recompile (-f) switch (persisted!)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -517,7 +642,7 @@ fun MemoryOptimizerScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("强制重编（-f）", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Text(
-                                "开启后忽略系统缓存判断强制执行 dex2oat，避免 0.1 秒直接跳过",
+                                "开启后忽略系统缓存强制重新执行 dex2oat，避免 0.1 秒直接跳过",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant
                             )
@@ -529,50 +654,40 @@ fun MemoryOptimizerScreen(
                         )
                     }
 
-                    // Persisted selected apps preview bar
-                    if (rememberedPkgs.isNotEmpty()) {
-                        val previewNames = remember(rememberedPkgs, appLabelByPkg) {
-                            val labels = rememberedPkgs.sorted().map { appLabelByPkg[it] ?: it }
-                            if (labels.size <= 3) labels.joinToString("、")
-                            else labels.take(3).joinToString("、") + " 等 ${labels.size} 个"
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(cs.surfaceVariant.copy(alpha = 0.45f))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    NoctisDivider()
+
+                    // STEP 3: Execute + Live Per-App Feedback
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                if (rememberedPkgs.isEmpty()) {
+                                    if (artStatuses.isEmpty()) vm.refreshArtStatuses()
+                                    showAppPicker = true
+                                } else {
+                                    vm.runArtCompileBatch(sortedSelectedPkgs, selectedArtMode, force = forceRecompile)
+                                }
+                            },
+                            enabled = !dex.running && state.hasBackend,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "已选应用（${rememberedPkgs.size}）",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = cs.onSurface
-                                )
-                                Text(
-                                    previewNames,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            TextButton(
-                                onClick = { showAppPicker = true },
-                                enabled = !dex.running,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("修改", style = MaterialTheme.typography.labelMedium)
-                            }
-                            TextButton(
-                                onClick = { vm.setArtSelectedPackages(emptySet()) },
-                                enabled = !dex.running,
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("清空", style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
-                            }
+                            Text(
+                                if (rememberedPkgs.isEmpty()) "请先在第 ① 步选择应用"
+                                else "③ 开始${activeOption.second} (${rememberedPkgs.size})",
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { vm.runBackgroundDexOpt() },
+                            enabled = !dex.running && state.hasBackend,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text("空闲整理", maxLines = 1)
                         }
                     }
 
@@ -618,7 +733,6 @@ fun MemoryOptimizerScreen(
                         )
                     }
 
-                    // Live & persisted per-app compile metrics feedback!
                     if (dex.results.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             dex.results.take(12).forEach { item ->
@@ -636,63 +750,148 @@ fun MemoryOptimizerScreen(
                             }
                         }
                     }
+                }
+            }
+        }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                if (rememberedPkgs.isEmpty()) {
-                                    showAppPicker = true
-                                } else {
-                                    vm.runArtCompileBatch(rememberedPkgs.toList(), selectedArtMode, force = forceRecompile)
-                                }
-                            },
-                            enabled = !dex.running && state.hasBackend,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
+        // 5. System Kernel & Storage Tuning (ZRAM sysctl + Native cgroup Freezer + pm trim-caches + sm fstrim)
+        item {
+            NoctisSectionHeader("系统底层调优（ZRAM · Freezer · 存储）")
+        }
+        item {
+            NoctisCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // ZRAM / VM tuning
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                if (rememberedPkgs.isEmpty()) "选应用优化" else "开始编译 (${rememberedPkgs.size})",
-                                maxLines = 1
-                            )
+                            Text("ZRAM 与虚拟内存参数", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            if (tuning.zramAlgorithm.isNotBlank()) {
+                                NoctisPillBadge("算法 ${tuning.zramAlgorithm}", ext.frost)
+                            }
                         }
-                        FilledTonalButton(
-                            onClick = {
-                                val freezePkgs = cfg.smartFreezePkgs.map { it.packageName }.distinct()
-                                if (freezePkgs.isEmpty()) {
-                                    vm.postMessage("智能冻结名单为空，请先用「选应用优化」")
-                                } else {
-                                    vm.runArtCompileBatch(freezePkgs, selectedArtMode, force = forceRecompile)
-                                }
+                        val vmInfo = buildString {
+                            append("swappiness=")
+                            append(if (tuning.swappiness >= 0) tuning.swappiness else "--")
+                            append(" · page-cluster=")
+                            append(if (tuning.pageCluster >= 0) tuning.pageCluster else "--")
+                            if (tuning.watermarkScaleFactor >= 0) {
+                                append(" · watermark=${tuning.watermarkScaleFactor}")
+                            }
+                        }
+                        Text(
+                            text = "当前内核值：$vmInfo（重启自动还原，无变砖风险）",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = cs.onSurfaceVariant
+                        )
+                        NoctisUniformChipGrid(
+                            items = ZramTuningPreset.entries.map { preset ->
+                                val active = tuning.swappiness == preset.swappiness && tuning.pageCluster == preset.pageCluster
+                                UniformChipItem(
+                                    label = preset.label,
+                                    selected = active,
+                                    onClick = { vm.applyZramTuningPreset(preset) }
+                                )
                             },
-                            enabled = !dex.running && state.hasBackend,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("编译冻结名单", maxLines = 1)
-                        }
+                            columns = 3
+                        )
                     }
 
+                    NoctisDivider()
+
+                    // Native cgroup v2 Freezer
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = { showAppPicker = true },
-                            enabled = !dex.running,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Text("选择应用", style = MaterialTheme.typography.labelMedium)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("原生内核 Freezer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                val (frzText, frzColor) = when (tuning.freezerSetting) {
+                                    "enabled" -> "已强制启用" to ext.emerald
+                                    "disabled" -> "已关闭" to ext.rose
+                                    else -> "系统默认" to ext.frost
+                                }
+                                NoctisPillBadge(frzText, frzColor)
+                            }
+                            Text(
+                                text = if (tuning.cgroupFreezerSupported) {
+                                    "内核支持 cgroup 冻结缓存进程，切回秒开且几乎零耗电"
+                                } else {
+                                    "设置 cached_apps_freezer 全局开关"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
                         }
-                        TextButton(
-                            onClick = { vm.runBackgroundDexOpt() },
-                            enabled = !dex.running && state.hasBackend,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Switch(
+                            checked = tuning.freezerSetting == "enabled",
+                            enabled = !state.busy && state.rootAvailable,
+                            onCheckedChange = { vm.setCachedAppsFreezer(it) }
+                        )
+                    }
+
+                    NoctisDivider()
+
+                    // Safe System Cache Trim & Flash TRIM
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("触发系统空闲整理", style = MaterialTheme.typography.labelMedium)
+                            Text("存储缓存与闪存整理", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            if (tuning.dataTotalMb > 0L) {
+                                val freeGb = tuning.dataFreeMb / 1024.0
+                                val totalGb = tuning.dataTotalMb / 1024.0
+                                Text(
+                                    text = "可用 %.1f / %.0f GB".format(freeGb, totalGb),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { vm.runTrimCaches() },
+                                enabled = !state.busy && state.rootAvailable,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("安全清缓存", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { vm.runFsTrim() },
+                                enabled = !state.busy && state.rootAvailable,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Storage, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("闪存 TRIM", maxLines = 1)
+                            }
+                        }
+                        if (storageRes != null) {
+                            Text(
+                                text = storageRes.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (storageRes.ok) ext.emerald else ext.rose
+                            )
                         }
                     }
                 }
@@ -701,32 +900,308 @@ fun MemoryOptimizerScreen(
     }
 
     if (showAppPicker) {
-        val modeName = when (selectedArtMode) {
-            ArtCompileMode.SPEED_PROFILE -> "常用加速"
-            ArtCompileMode.SPEED -> "全量提速"
-            ArtCompileMode.SPACE_PROFILE -> "低频瘦身"
-            ArtCompileMode.VERIFY -> "极致省空间"
-        }
-        val initialSet = remember(rememberedPkgs) {
-            rememberedPkgs.map { UserPkg(0, it) }.toSet()
-        }
-        NoctisMultiAppPickerSheet(
-            title = "选择要「$modeName」的应用",
+        ArtAppStatusPickerSheet(
             apps = state.apps,
-            initialSelected = initialSet,
-            onlyUserZero = true,
-            allowEmptyConfirm = false,
-            confirmLabel = { n -> "保存并开始编译 ($n)" },
+            statuses = artStatuses,
+            loadingStatuses = state.loadingArtStatuses,
+            initialSelected = rememberedPkgs,
+            freezePkgs = cfg.smartFreezePkgs.map { it.packageName }.toSet(),
+            onRefreshStatuses = { vm.refreshArtStatuses() },
             onDismiss = { showAppPicker = false },
             onConfirm = { picked ->
                 showAppPicker = false
-                val pkgs = picked.map { it.packageName }.distinct()
-                if (pkgs.isNotEmpty()) {
-                    vm.setArtSelectedPackages(pkgs.toSet())
-                    vm.runArtCompileBatch(pkgs, selectedArtMode, force = forceRecompile)
-                }
+                vm.setArtSelectedPackages(picked)
+                vm.refreshArtStatuses(picked)
             }
         )
+    }
+}
+
+@Composable
+private fun SelectedArtAppStatusRow(
+    packageName: String,
+    appLabel: String,
+    status: ArtAppStatus?,
+    onRemove: (() -> Unit)?
+) {
+    val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
+    val (badgeText, badgeColor) = artStatusBadge(status, ext)
+    val subText = buildString {
+        if (status != null && status.compilerFilter.isNotBlank()) {
+            append(status.compilerFilter)
+        } else {
+            append("等待检测")
+        }
+        if (status != null && status.oatBytes >= 0L) {
+            append(" · 产物 ${MemoryOptPolicy.formatOatSize(status.oatBytes)}")
+        }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(cs.surfaceVariant.copy(alpha = 0.42f))
+            .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppIconImage(packageName, appLabel, false, size = 32.dp)
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = appLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                NoctisPillBadge(badgeText, badgeColor)
+            }
+            Text(
+                text = subText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onRemove != null) {
+            IconButton(onClick = onRemove, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Outlined.Close, contentDescription = "移除", tint = cs.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            }
+        }
+    }
+}
+
+private fun artStatusBadge(
+    status: ArtAppStatus?,
+    ext: io.github.noctis.ui.theme.NoctisExtendedColors
+): Pair<String, Color> {
+    if (status == null) return "检测中" to ext.frost
+    return when (status.compilerFilter.lowercase()) {
+        "speed", "everything" -> "全量已加速" to ext.emerald
+        "speed-profile" -> "热点已加速" to ext.frost
+        "space-profile", "space" -> "已瘦身" to ext.frost
+        "verify", "extract", "quicken", "assume-verified", "run-from-apk", "" -> "未优化" to ext.amber
+        else -> status.statusLabel to ext.frost
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArtAppStatusPickerSheet(
+    apps: List<ManagedAppInfo>,
+    statuses: Map<String, ArtAppStatus>,
+    loadingStatuses: Boolean,
+    initialSelected: Set<String>,
+    freezePkgs: Set<String>,
+    onRefreshStatuses: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (Set<String>) -> Unit
+) {
+    val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
+    var query by remember { mutableStateOf("") }
+    var filterTab by remember { mutableIntStateOf(0) } // 0=全部 1=未优化 2=已优化 3=大体积
+    var showSystem by remember { mutableStateOf(false) }
+
+    val userZeroApps = remember(apps) {
+        apps.filter { it.userPkg.userId == 0 }.distinctBy { it.userPkg.packageName }
+    }
+
+    val filtered = remember(userZeroApps, statuses, selected, query, filterTab, showSystem) {
+        val q = query.trim().lowercase()
+        userZeroApps
+            .asSequence()
+            .filter { app ->
+                val pkg = app.userPkg.packageName
+                val st = statuses[pkg]
+                val passSystem = showSystem || !app.isSystem || pkg in selected
+                val passQuery = q.isEmpty() || app.label.lowercase().contains(q) || pkg.lowercase().contains(q)
+                val passFilter = when (filterTab) {
+                    1 -> st == null || !st.isOptimized
+                    2 -> st != null && st.isOptimized
+                    3 -> (st?.oatBytes ?: 0L) >= 20L * 1024L * 1024L
+                    else -> true
+                }
+                passSystem && passQuery && passFilter
+            }
+            .sortedWith(
+                compareByDescending<ManagedAppInfo> { it.userPkg.packageName in selected }
+                    .thenByDescending { if (filterTab == 3) (statuses[it.userPkg.packageName]?.oatBytes ?: 0L) else 0L }
+                    .thenBy { it.label.lowercase() }
+            )
+            .toList()
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("选择要优化的应用", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (loadingStatuses) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    } else {
+                        IconButton(onClick = onRefreshStatuses, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = "刷新编译状态", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            NoctisSearchBar(
+                query = query,
+                onQueryChange = { query = it },
+                placeholder = "搜索应用名或包名（已选 ${selected.size}）"
+            )
+
+            NoctisUniformChipGrid(
+                items = listOf(
+                    UniformChipItem("全部", selected = filterTab == 0) { filterTab = 0 },
+                    UniformChipItem("未优化", selected = filterTab == 1, accent = ext.amber) { filterTab = 1 },
+                    UniformChipItem("已优化", selected = filterTab == 2, accent = ext.emerald) { filterTab = 2 },
+                    UniformChipItem("大产物≥20M", selected = filterTab == 3) { filterTab = 3 }
+                ),
+                columns = 4,
+                itemHeight = 32.dp
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = showSystem,
+                        onClick = { showSystem = !showSystem },
+                        label = { Text("含系统应用", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    if (freezePkgs.isNotEmpty()) {
+                        FilterChip(
+                            selected = freezePkgs.all { it in selected },
+                            onClick = {
+                                selected = if (freezePkgs.all { it in selected }) selected - freezePkgs else selected + freezePkgs
+                            },
+                            label = { Text("冻结名单", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                if (selected.isNotEmpty()) {
+                    TextButton(
+                        onClick = { selected = emptySet() },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("全清", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(filtered, key = { it.userPkg.packageName }) { app ->
+                    val pkg = app.userPkg.packageName
+                    val checked = pkg in selected
+                    val st = statuses[pkg]
+                    val (badgeText, badgeColor) = artStatusBadge(st, ext)
+                    NoctisCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = 14.dp,
+                        containerColor = if (checked) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
+                        onClick = {
+                            selected = if (checked) selected - pkg else selected + pkg
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AppIconImage(pkg, app.label, app.isFrozen, size = 36.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = app.label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    NoctisPillBadge(badgeText, badgeColor)
+                                }
+                                val detail = buildString {
+                                    if (st != null && st.oatBytes >= 0L) {
+                                        append("产物 ${MemoryOptPolicy.formatOatSize(st.oatBytes)} · ")
+                                    }
+                                    append(pkg)
+                                }
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = cs.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Checkbox(checked = checked, onCheckedChange = null)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("取消")
+                }
+                Button(
+                    onClick = { onConfirm(selected) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("确认选择 (${selected.size})")
+                }
+            }
+        }
     }
 }
 

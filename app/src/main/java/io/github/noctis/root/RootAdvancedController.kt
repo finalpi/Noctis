@@ -3,7 +3,10 @@ package io.github.noctis.root
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Environment
+import android.os.StatFs
 import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.MemoryGentleTrimResult
@@ -12,7 +15,11 @@ import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.StorageMaintenanceResult
+import io.github.noctis.model.SystemTuningSnapshot
 import io.github.noctis.model.UserPkg
+import io.github.noctis.model.ZramTuningPreset
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -665,6 +672,164 @@ object RootAdvancedController {
             afterOatBytes = afterBytes,
             elapsedMs = elapsedMs,
             channel = "Root"
+        )
+    }
+
+    /**
+     * Batch-probes ALL installed packages' compiler filter and oat size in ONE fast Root shell call.
+     */
+    fun probeArtStatusesRoot(packages: List<String>): Map<String, ArtAppStatus> {
+        if (packages.isEmpty()) return emptyMap()
+        val script = """
+            echo "===DEXOPT==="
+            dumpsys package dexopt 2>/dev/null || true
+            echo "===OATDU==="
+            du -sk /data/app/*/*/oat /data/app/*/oat 2>/dev/null || true
+        """.trimIndent()
+        val res = RootShell.exec(script, timeoutSeconds = 12)
+        val stdout = res.stdout
+        val dexSection = stdout.substringAfter("===DEXOPT===", "").substringBefore("===OATDU===")
+        val duSection = stdout.substringAfter("===OATDU===", "")
+        val filters = MemoryOptPolicy.parseAllDexoptStatuses(dexSection)
+        val sizes = MemoryOptPolicy.parseOatDirSizesKb(duSection)
+        val out = LinkedHashMap<String, ArtAppStatus>(packages.size)
+        for (pkg in packages) {
+            out[pkg] = ArtAppStatus(
+                packageName = pkg,
+                compilerFilter = filters[pkg].orEmpty(),
+                oatBytes = sizes[pkg] ?: 0L
+            )
+        }
+        return out
+    }
+
+    private fun readDataStorageMb(): Pair<Long, Long> {
+        return runCatching {
+            val sf = StatFs(Environment.getDataDirectory().path)
+            val freeMb = sf.availableBytes / (1024L * 1024L)
+            val totalMb = sf.totalBytes / (1024L * 1024L)
+            freeMb to totalMb
+        }.getOrDefault(0L to 0L)
+    }
+
+    fun readSystemTuningSnapshot(rootAvailable: Boolean): SystemTuningSnapshot {
+        val (freeMb, totalMb) = readDataStorageMb()
+        if (!rootAvailable) {
+            val swappiness = runCatching { File("/proc/sys/vm/swappiness").readText().trim().toInt() }.getOrDefault(-1)
+            val pageCluster = runCatching { File("/proc/sys/vm/page-cluster").readText().trim().toInt() }.getOrDefault(-1)
+            val watermark = runCatching { File("/proc/sys/vm/watermark_scale_factor").readText().trim().toInt() }.getOrDefault(-1)
+            val zramAlgo = runCatching {
+                MemoryOptPolicy.parseActiveZramAlgorithm(File("/sys/block/zram0/comp_algorithm").readText())
+            }.getOrDefault("")
+            return SystemTuningSnapshot(
+                zramAlgorithm = zramAlgo,
+                swappiness = swappiness,
+                pageCluster = pageCluster,
+                watermarkScaleFactor = watermark,
+                freezerSetting = "default",
+                cgroupFreezerSupported = File("/sys/fs/cgroup/uid_0/cgroup.freeze").exists(),
+                dataFreeMb = freeMb,
+                dataTotalMb = totalMb,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+
+        val script = """
+            echo "ALGO:$(cat /sys/block/zram0/comp_algorithm 2>/dev/null || true)"
+            echo "SWAP:$(cat /proc/sys/vm/swappiness 2>/dev/null || echo -1)"
+            echo "CLUST:$(cat /proc/sys/vm/page-cluster 2>/dev/null || echo -1)"
+            echo "WMARK:$(cat /proc/sys/vm/watermark_scale_factor 2>/dev/null || echo -1)"
+            echo "FRZ:$(settings get global cached_apps_freezer 2>/dev/null || echo default)"
+            if [ -e /sys/fs/cgroup/uid_0/cgroup.freeze ] || [ -e /sys/fs/cgroup/cgroup.procs ]; then
+              echo "CG:1"
+            else
+              echo "CG:0"
+            fi
+        """.trimIndent()
+        val r = RootShell.exec(script, timeoutSeconds = 6)
+        val map = r.stdout.lines().mapNotNull { line ->
+            val idx = line.indexOf(':')
+            if (idx > 0) line.substring(0, idx) to line.substring(idx + 1).trim() else null
+        }.toMap()
+        val rawFrz = map["FRZ"].orEmpty().lowercase()
+        val normFrz = when {
+            rawFrz == "enabled" -> "enabled"
+            rawFrz == "disabled" -> "disabled"
+            else -> "default"
+        }
+        return SystemTuningSnapshot(
+            zramAlgorithm = MemoryOptPolicy.parseActiveZramAlgorithm(map["ALGO"].orEmpty()),
+            swappiness = map["SWAP"]?.toIntOrNull() ?: -1,
+            pageCluster = map["CLUST"]?.toIntOrNull() ?: -1,
+            watermarkScaleFactor = map["WMARK"]?.toIntOrNull() ?: -1,
+            freezerSetting = normFrz,
+            cgroupFreezerSupported = map["CG"] == "1",
+            dataFreeMb = freeMb,
+            dataTotalMb = totalMb,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun applyZramTuningPresetRoot(preset: ZramTuningPreset): Pair<Boolean, String> {
+        val script = """
+            echo ${preset.swappiness} > /proc/sys/vm/swappiness
+            echo ${preset.pageCluster} > /proc/sys/vm/page-cluster
+            if [ -w /proc/sys/vm/watermark_scale_factor ]; then
+              echo ${preset.watermarkScaleFactor} > /proc/sys/vm/watermark_scale_factor
+            fi
+        """.trimIndent()
+        val res = RootShell.exec(script, timeoutSeconds = 6)
+        return if (res.isSuccess) {
+            true to "已应用「${preset.label}」（swappiness=${preset.swappiness}, page-cluster=${preset.pageCluster}）"
+        } else {
+            false to (res.stderr.ifBlank { "写入内核虚拟内存参数失败" })
+        }
+    }
+
+    fun setCachedAppsFreezerRoot(enabled: Boolean): Pair<Boolean, String> {
+        val value = if (enabled) "enabled" else "default"
+        val res = RootShell.exec("settings put global cached_apps_freezer $value", timeoutSeconds = 6)
+        return if (res.isSuccess) {
+            true to if (enabled) "已开启系统原生 Freezer（重开应用或重启后全面生效）" else "已恢复系统默认 Freezer 策略"
+        } else {
+            false to (res.stderr.ifBlank { "设置 Freezer 失败" })
+        }
+    }
+
+    fun runTrimCachesRoot(): StorageMaintenanceResult {
+        val (beforeFreeMb, _) = readDataStorageMb()
+        val start = System.currentTimeMillis()
+        val res = RootShell.exec("pm trim-caches 999G", timeoutSeconds = 30)
+        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+        val (afterFreeMb, _) = readDataStorageMb()
+        val freedMb = (afterFreeMb - beforeFreeMb).coerceAtLeast(0L)
+        return StorageMaintenanceResult(
+            action = "trim-caches",
+            ok = res.isSuccess,
+            freedMb = freedMb,
+            elapsedMs = elapsed,
+            detail = if (res.isSuccess) {
+                if (freedMb > 0L) "安全回收系统缓存 ${freedMb} MB（不删账号与聊天记录）"
+                else "已完成系统缓存回收（当前已较干净）"
+            } else {
+                res.stderr.ifBlank { "缓存回收失败" }
+            }
+        )
+    }
+
+    fun runFsTrimRoot(): StorageMaintenanceResult {
+        val start = System.currentTimeMillis()
+        val res = RootShell.exec("sm fstrim", timeoutSeconds = 60)
+        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(0L)
+        return StorageMaintenanceResult(
+            action = "fstrim",
+            ok = res.isSuccess,
+            elapsedMs = elapsed,
+            detail = if (res.isSuccess) {
+                "闪存 TRIM 整理完成（耗时 ${MemoryOptPolicy.formatElapsedSec(elapsed)}）"
+            } else {
+                res.stderr.ifBlank { "触发 sm fstrim 失败" }
+            }
         )
     }
 }

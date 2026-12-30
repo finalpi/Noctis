@@ -31,6 +31,7 @@ class ExtensionHooks(
     private val onNmsCaptured: (Any) -> Unit,
     private val onWakeLockObserved: (String) -> Unit = {},
     private val onAlarmObserved: (String) -> Unit = {},
+    private val onImRealNotification: (UserPkg) -> Unit = {},
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     fun installAll() {
@@ -259,6 +260,9 @@ class ExtensionHooks(
                         val cfg = configProvider()
                         if (cfg.lightOnNotificationEnabled && (cfg.lightOnNotificationPkgs.isEmpty() || up in cfg.lightOnNotificationPkgs)) {
                             bridge.wakeUpScreen(contextProvider(), "Noctis:notification:$pkg")
+                        }
+                        if (cfg.imRelayEnabled && up in cfg.imRelayPkgs && pkg != io.github.noctis.model.PolicyEngine.SELF_PACKAGE) {
+                            onImRealNotification(up)
                         }
                         val recordForImRelay = cfg.imRelayEnabled && cfg.imRelayKeepNotification && up in cfg.imRelayPkgs
                         if ((cfg.notificationRecorderEnabled || recordForImRelay) && notif != null) {

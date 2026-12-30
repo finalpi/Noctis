@@ -9,6 +9,7 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.LegacyImportResult
 import io.github.noctis.config.NoctisRpcProtocol
 import io.github.noctis.model.AppTrafficItem
+import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.FreezeMethod
@@ -755,6 +756,28 @@ object SystemRpcClient {
             elapsedMs = o.optLong("elapsedMs", 0L),
             channel = o.optString("channel", "ART服务")
         )
+    }
+
+    fun fetchArtStatuses(context: Context, packages: List<String>): Map<String, ArtAppStatus>? {
+        if (packages.isEmpty()) return emptyMap()
+        val arr = JSONArray()
+        packages.distinct().take(400).forEach { arr.put(it) }
+        val args = Bundle().apply { putString(NoctisRpcProtocol.KEY_JSON, arr.toString()) }
+        val res = call(context, NoctisRpcProtocol.CMD_MEM_ART_STATUS, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        val out = LinkedHashMap<String, ArtAppStatus>(o.length())
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val pkg = keys.next()
+            val item = o.optJSONObject(pkg) ?: continue
+            out[pkg] = ArtAppStatus(
+                packageName = pkg,
+                compilerFilter = item.optString("filter", ""),
+                oatBytes = item.optLong("bytes", -1L)
+            )
+        }
+        return out
     }
 
     fun drainTelemetryDelta(context: Context, clearOnly: Boolean = false): String? {

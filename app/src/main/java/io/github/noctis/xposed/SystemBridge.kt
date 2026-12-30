@@ -32,6 +32,7 @@ import android.service.notification.StatusBarNotification
 import android.util.SparseArray
 import android.view.WindowManager
 import android.widget.Toast
+import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
@@ -832,6 +833,41 @@ class SystemBridge(
                 ?.invoke(status) as? String
             filter?.lowercase().orEmpty()
         }.getOrDefault("")
+    }
+
+    /**
+     * Batch-probes live ART compiler filter + oat artifact size for the requested packages
+     * inside ONE PackageManagerLocal snapshot (~50-100ms for 150 apps).
+     */
+    fun probeArtStatuses(packages: List<String>): Map<String, ArtAppStatus> {
+        if (packages.isEmpty()) return emptyMap()
+        return withClearedIdentity {
+            val out = LinkedHashMap<String, ArtAppStatus>(packages.size)
+            val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
+            val pmEntry = resolveLocalManager("com.android.server.pm.PackageManagerLocal")
+            if (artEntry != null && pmEntry != null) {
+                val (artLocalClass, artLocal) = artEntry
+                val (pmLocalClass, pmLocal) = pmEntry
+                runCatching {
+                    val snapMethod = pmLocalClass.methods.firstOrNull {
+                        it.name == "withFilteredSnapshot" && it.parameterTypes.isEmpty()
+                    } ?: pmLocalClass.methods.firstOrNull {
+                        it.name == "withUnfilteredSnapshot" && it.parameterTypes.isEmpty()
+                    }
+                    val snapshot = snapMethod?.invoke(pmLocal) as? AutoCloseable
+                    snapshot?.use { snap ->
+                        for (pkg in packages) {
+                            val filter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
+                            val bytes = measurePackageOatBytes(pkg)
+                            out[pkg] = ArtAppStatus(pkg, filter, bytes)
+                        }
+                    }
+                }.onFailure { err ->
+                    logWarn("probeArtStatuses failed", err.cause ?: err)
+                }
+            }
+            out
+        }
     }
 
     /**
