@@ -77,7 +77,7 @@ import io.github.noctis.ui.FeatureRoute
 import io.github.noctis.ui.MainUiState
 import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.theme.CardLaunchOrigin
-import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisCard
@@ -408,9 +408,8 @@ private fun ToolboxTileCard(
     modifier: Modifier = Modifier
 ) {
     val reportLaunchOrigin = LocalCardLaunchReporter.current
-    val activeExpandingKey = LocalActiveExpandingCardKey.current
+    val activeExpandingKeyState = LocalActiveExpandingCardKeyState.current
     val tileKey = "tool_${tile.title}"
-    val isAirborne = activeExpandingKey == tileKey
     var tileBounds by remember { mutableStateOf<Rect?>(null) }
 
     NoctisCard(
@@ -420,7 +419,7 @@ private fun ToolboxTileCard(
                 tileBounds = coords.boundsInRoot()
             }
             .graphicsLayer {
-                alpha = if (isAirborne) 0f else 1f
+                alpha = if (activeExpandingKeyState.value == tileKey) 0f else 1f
             },
         cornerRadius = 15.dp,
         onClick = {

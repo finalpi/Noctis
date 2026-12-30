@@ -3,7 +3,7 @@ package io.github.noctis.ui.screens
 import android.content.Intent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.EaseInOutSine
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -12,6 +12,7 @@ import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.State
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -124,7 +125,7 @@ import io.github.noctis.ui.theme.AuroraGlassCard
 import io.github.noctis.ui.theme.FlagshipOrbitalGauge
 import io.github.noctis.ui.theme.LiveTelemetrySparkline
 import io.github.noctis.ui.theme.CardLaunchOrigin
-import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
@@ -158,7 +159,7 @@ fun HomeGridScreen(
     val haptic = LocalHapticFeedback.current
     val ext = LocalNoctisColors.current
     val reportLaunchOrigin = LocalCardLaunchReporter.current
-    val activeExpandingKey = LocalActiveExpandingCardKey.current
+    val activeExpandingKeyState = LocalActiveExpandingCardKeyState.current
     val cfg = state.config
     val lanState by LanConfigServer.state.collectAsState()
 
@@ -169,16 +170,15 @@ fun HomeGridScreen(
     var isPullRefreshing by remember { mutableStateOf(false) }
     var longPressWidget by remember { mutableStateOf<HomeWidgetId?>(null) }
 
-    // Per-card nonlinear 3D flip trigger counters
+    // Per-card subtle tap feedback counters
     var boostFlipSeed by remember { mutableIntStateOf(0) }
     var freezeFlipSeed by remember { mutableIntStateOf(0) }
-    var editToggleSeed by remember { mutableIntStateOf(0) }
 
-    // Local live order buffer so drag-and-drop swaps are instant 60fps without waiting on disk IO
+    // Local live order buffer so drag-and-drop swaps are instant 120fps without waiting on disk IO
     var liveOrder by remember { mutableStateOf(HomeWidgetId.sanitize(cfg.homeWidgets)) }
     var draggingId by remember { mutableStateOf<HomeWidgetId?>(null) }
-    var dragOffsetX by remember { mutableFloatStateOf(0f) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val dragOffsetXState = remember { mutableFloatStateOf(0f) }
+    val dragOffsetYState = remember { mutableFloatStateOf(0f) }
     var pointerRootPos by remember { mutableStateOf(Offset.Zero) }
     val itemBounds = remember { mutableStateMapOf<HomeWidgetId, Rect>() }
 
@@ -193,10 +193,9 @@ fun HomeGridScreen(
             longPressWidget = null
         } else {
             draggingId = null
-            dragOffsetX = 0f
-            dragOffsetY = 0f
+            dragOffsetXState.floatValue = 0f
+            dragOffsetYState.floatValue = 0f
         }
-        editToggleSeed++
     }
 
     val renderedWidgets = remember(liveOrder, cfg.homeWideWidgets) {
@@ -206,17 +205,35 @@ fun HomeGridScreen(
         HomeWidgetId.entries.filterNot { it in liveOrder }
     }
 
-    // Shared continuous wobble phase for all cards in edit mode
-    val wobbleTransition = rememberInfiniteTransition(label = "edit_wobble")
-    val wobbleAngle by wobbleTransition.animateFloat(
-        initialValue = -1.25f,
-        targetValue = 1.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 155, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "edit_wobble_deg"
-    )
+    // Organic iOS-style edit-mode micro-wobble:
+    // - ONLY instantiated while editMode == true (0% CPU/GPU & 0 recompositions in normal mode!)
+    // - Two slightly incommensurate smooth sine waves read ONLY inside graphicsLayer (0 recompositions!)
+    val wobbleWaveA: State<Float>?
+    val wobbleWaveB: State<Float>?
+    if (editMode) {
+        val wobbleTransition = rememberInfiniteTransition(label = "edit_wobble")
+        wobbleWaveA = wobbleTransition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 118, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "edit_wobble_a"
+        )
+        wobbleWaveB = wobbleTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = -1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 133, easing = EaseInOutSine),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "edit_wobble_b"
+        )
+    } else {
+        wobbleWaveA = null
+        wobbleWaveB = null
+    }
 
     val cpuHistory = remember { mutableStateListOf<Float>() }
     val ov = state.systemOverview
@@ -316,8 +333,8 @@ fun HomeGridScreen(
         updated.add(toIdx, item)
         liveOrder = updated
         if (oldRect != null) {
-            dragOffsetX += (oldRect.center.x - targetRect.center.x)
-            dragOffsetY += (oldRect.center.y - targetRect.center.y)
+            dragOffsetXState.floatValue += (oldRect.center.x - targetRect.center.x)
+            dragOffsetYState.floatValue += (oldRect.center.y - targetRect.center.y)
         }
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
@@ -348,21 +365,20 @@ fun HomeGridScreen(
             ) { index, slot ->
                 val widgetId = slot.id
                 val cardKey = "home_${widgetId.name}"
-                val isAirborne = activeExpandingKey == cardKey
                 val isDragging = draggingId == widgetId
                 val pulseSeed = when (widgetId) {
-                    HomeWidgetId.QUICK_BOOST -> boostFlipSeed + editToggleSeed
-                    HomeWidgetId.QUICK_FREEZE -> freezeFlipSeed + editToggleSeed
-                    else -> editToggleSeed
+                    HomeWidgetId.QUICK_BOOST -> boostFlipSeed
+                    HomeWidgetId.QUICK_FREEZE -> freezeFlipSeed
+                    else -> 0
                 }
-                val itemWobble = if (editMode && !isDragging) {
-                    if (index % 2 == 0) wobbleAngle else -wobbleAngle
-                } else 0f
+                val wobbleAmpDeg = if (slot.isFullWidth) 0.28f else 0.56f
+                val wobbleWave = if (index % 2 == 0) wobbleWaveA else wobbleWaveB
+                val wobbleSign = if ((index / 2) % 2 == 0) 1f else -1f
 
-                val dragScale by animateFloatAsState(
+                val dragScaleState = animateFloatAsState(
                     targetValue = when {
-                        isDragging -> 1.045f
-                        editMode -> 0.975f
+                        isDragging -> 1.04f
+                        editMode -> 0.98f
                         else -> 1f
                     },
                     animationSpec = NoctisMotion.pressSpring(),
@@ -377,19 +393,21 @@ fun HomeGridScreen(
                     .then(
                         if (!isDragging) {
                             Modifier.animateItem(
-                                fadeInSpec = tween(220, easing = NoctisMotion.NonlinearEasing),
-                                fadeOutSpec = tween(180, easing = NoctisMotion.NonlinearEasing),
+                                fadeInSpec = tween(200, easing = NoctisMotion.NonlinearEasing),
+                                fadeOutSpec = tween(160, easing = NoctisMotion.NonlinearEasing),
                                 placementSpec = NoctisMotion.pressSpring()
                             )
                         } else Modifier
                     )
                     .graphicsLayer {
-                        translationX = if (isDragging) dragOffsetX else 0f
-                        translationY = if (isDragging) dragOffsetY else 0f
-                        rotationZ = itemWobble
-                        scaleX = dragScale
-                        scaleY = dragScale
-                        alpha = if (isAirborne) 0f else 1f
+                        val wave = if (editMode && !isDragging) (wobbleWave?.value ?: 0f) * wobbleSign else 0f
+                        translationX = if (isDragging) dragOffsetXState.floatValue else 0f
+                        translationY = if (isDragging) dragOffsetYState.floatValue else wave * 0.45f * density
+                        rotationZ = wave * wobbleAmpDeg
+                        val sc = dragScaleState.value
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = if (activeExpandingKeyState.value == cardKey) 0f else 1f
                     }
                     .then(
                         if (editMode) {
@@ -398,8 +416,8 @@ fun HomeGridScreen(
                                     onDragStart = { localOffset ->
                                         val rect = itemBounds[widgetId]
                                         draggingId = widgetId
-                                        dragOffsetX = 0f
-                                        dragOffsetY = 0f
+                                        dragOffsetXState.floatValue = 0f
+                                        dragOffsetYState.floatValue = 0f
                                         pointerRootPos = if (rect != null) {
                                             Offset(rect.left + localOffset.x, rect.top + localOffset.y)
                                         } else Offset.Zero
@@ -407,22 +425,22 @@ fun HomeGridScreen(
                                     },
                                     onDrag = { change, dragAmount ->
                                         change.consume()
-                                        dragOffsetX += dragAmount.x
-                                        dragOffsetY += dragAmount.y
+                                        dragOffsetXState.floatValue += dragAmount.x
+                                        dragOffsetYState.floatValue += dragAmount.y
                                         pointerRootPos += dragAmount
                                         trySwapDraggedWithHitTarget(widgetId, pointerRootPos)
                                     },
                                     onDragEnd = {
                                         val committed = liveOrder
                                         draggingId = null
-                                        dragOffsetX = 0f
-                                        dragOffsetY = 0f
+                                        dragOffsetXState.floatValue = 0f
+                                        dragOffsetYState.floatValue = 0f
                                         vm.updateHomeWidgets(committed)
                                     },
                                     onDragCancel = {
                                         draggingId = null
-                                        dragOffsetX = 0f
-                                        dragOffsetY = 0f
+                                        dragOffsetXState.floatValue = 0f
+                                        dragOffsetYState.floatValue = 0f
                                         liveOrder = HomeWidgetId.sanitize(cfg.homeWidgets)
                                     }
                                 )
@@ -1161,7 +1179,8 @@ private fun RenderHomeWidgetCard(
 
         HomeWidgetId.QUICK_FREEZE -> {
             val hasTargets = activeFreezeCount > 0
-            val crystalAngle = if (hasTargets || state.busy) {
+            // Pass State<Float>? so crystal rotation runs 100% in GPU graphicsLayer (0 recompositions/sec!)
+            val crystalAngleState: State<Float>? = if (hasTargets || state.busy) {
                 val infinite = rememberInfiniteTransition(label = "frost_crystal")
                 infinite.animateFloat(
                     initialValue = 0f,
@@ -1171,8 +1190,8 @@ private fun RenderHomeWidgetCard(
                         repeatMode = RepeatMode.Restart
                     ),
                     label = "frost_spin"
-                ).value
-            } else 0f
+                )
+            } else null
             val tintColor by animateColorAsState(
                 targetValue = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
                 animationSpec = tween(260),
@@ -1187,7 +1206,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (hasTargets) ext.frost else MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.AcUnit,
                 iconTint = tintColor,
-                iconRotation = crystalAngle,
+                iconRotationState = crystalAngleState,
                 primaryProgress = freezeRatio,
                 primaryBarColor = ext.frost,
                 enabled = !editMode && !state.busy,
@@ -1608,7 +1627,7 @@ private fun AdaptiveDashboardCard(
     primaryBarColor: Color,
     enabled: Boolean,
     secondaryProgress: Float = 0f,
-    iconRotation: Float = 0f,
+    iconRotationState: State<Float>? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1643,7 +1662,7 @@ private fun AdaptiveDashboardCard(
                         tint = iconTint,
                         modifier = Modifier
                             .size(22.dp)
-                            .graphicsLayer { rotationZ = iconRotation }
+                            .graphicsLayer { rotationZ = iconRotationState?.value ?: 0f }
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1724,7 +1743,7 @@ private fun AdaptiveDashboardCard(
                             tint = iconTint,
                             modifier = Modifier
                                 .size(19.dp)
-                                .graphicsLayer { rotationZ = iconRotation }
+                                .graphicsLayer { rotationZ = iconRotationState?.value ?: 0f }
                         )
                     }
                     Text(

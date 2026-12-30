@@ -65,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -136,16 +137,17 @@ data class CardLaunchOrigin(
 val LocalCardLaunchReporter = compositionLocalOf<((CardLaunchOrigin) -> Unit)?> { null }
 
 /**
- * Key of the card currently airborne in a shared-element container expand/collapse transition.
- * The source card hides itself while airborne so it genuinely detaches from the grid while
- * all other cards remain visible underneath.
+ * State holder of the card key currently airborne in a shared-element transition.
+ * Read ONLY inside [Modifier.graphicsLayer] so hiding/showing the card causes ZERO recompositions!
  */
-val LocalActiveExpandingCardKey = compositionLocalOf<String?> { null }
+val LocalActiveExpandingCardKeyState = compositionLocalOf<State<String?>> {
+    mutableStateOf(null)
+}
 
 /**
  * Per-page staggered reveal coordinator ("错峰出现"):
- * Cards mounted during the initial open window (~550ms) automatically cascade in with
- * smooth nonlinear rise + scale + fade, while items scrolled in later appear instantaneously.
+ * Cards mounted during the initial open window (~420ms) automatically cascade in via
+ * pure GPU graphicsLayer Animatable (ZERO per-frame recompositions!).
  */
 class NoctisStaggerCoordinator(val sessionId: Int) {
     private val openedAtMs: Long = SystemClock.uptimeMillis()
@@ -153,10 +155,10 @@ class NoctisStaggerCoordinator(val sessionId: Int) {
 
     fun claimSlotIfActive(): Int {
         val elapsed = SystemClock.uptimeMillis() - openedAtMs
-        if (elapsed > 560L) return -1
+        if (elapsed > 440L) return -1
         val slot = nextSlot
         nextSlot++
-        return if (slot <= 7) slot else -1
+        return if (slot <= 5) slot else -1
     }
 }
 
@@ -218,25 +220,24 @@ fun NoctisCard(
     }
 
     val revealModifier = if (staggerSlot >= 0) {
-        var visible by remember(stagger?.sessionId) { mutableStateOf(false) }
+        val anim = remember(stagger?.sessionId) { Animatable(0f) }
         LaunchedEffect(stagger?.sessionId) {
-            delay(50L + staggerSlot * 44L)
-            visible = true
+            if (staggerSlot > 0) delay(staggerSlot * 28L)
+            anim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = NoctisMotion.STAGGER_ITEM_MS,
+                    easing = NoctisMotion.NonlinearEasing
+                )
+            )
         }
-        val progress by animateFloatAsState(
-            targetValue = if (visible) 1f else 0f,
-            animationSpec = tween(
-                durationMillis = NoctisMotion.STAGGER_ITEM_MS,
-                easing = NoctisMotion.NonlinearEasing
-            ),
-            label = "card_stagger_reveal"
-        )
         Modifier.graphicsLayer {
-            val s = 0.945f + 0.055f * progress
+            val p = anim.value
+            val s = 0.96f + 0.04f * p
             scaleX = s
             scaleY = s
-            translationY = (1f - progress) * 26f * density
-            alpha = progress.coerceIn(0f, 1f)
+            translationY = (1f - p) * 18f * density
+            alpha = p.coerceIn(0f, 1f)
         }
     } else {
         Modifier
@@ -790,22 +791,28 @@ fun NoctisEmptyState(
  */
 object NoctisMotion {
     /** Fast launch with silky nonlinear deceleration */
-    val NonlinearEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    val NonlinearEasing = CubicBezierEasing(0.20f, 1f, 0.32f, 1f)
     /** Pronounced nonlinear curve for card reveals */
     val FlipEasing = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
-    const val TAB_SLIDE_MS = 240
-    const val CARD_FLIP_MS = 360
-    const val CARD_COLLAPSE_MS = 260
-    const val STAGGER_ITEM_MS = 320
+    const val TAB_SLIDE_MS = 220
+    const val CARD_FLIP_MS = 300
+    const val STAGGER_ITEM_MS = 250
 
     fun <T> pressSpring() = spring<T>(
-        dampingRatio = 0.78f,
-        stiffness = 420f
+        dampingRatio = 0.80f,
+        stiffness = 460f
     )
 
+    /** Snappy, silky iOS/HyperOS-style spring for card container expand (~300ms settle) */
     fun <T> expandSpring() = spring<T>(
-        dampingRatio = 0.86f,
-        stiffness = 290f
+        dampingRatio = 0.88f,
+        stiffness = 460f
+    )
+
+    /** Crisp magnetic return spring for collapse back into card slot (~220ms settle) */
+    fun <T> collapseSpring() = spring<T>(
+        dampingRatio = 0.92f,
+        stiffness = 580f
     )
 }
 
@@ -862,43 +869,41 @@ fun NoctisFlipCardEntrance(
     flipPulse: Int = 0,
     content: @Composable () -> Unit
 ) {
-    var revealed by remember { mutableStateOf(false) }
+    val openAnim = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        if (index > 0) delay((index.coerceAtMost(8)) * 34L)
-        revealed = true
+        if (index > 0) delay((index.coerceAtMost(6)) * 24L)
+        openAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = NoctisMotion.CARD_FLIP_MS, easing = NoctisMotion.FlipEasing)
+        )
     }
-
-    val openProgress by animateFloatAsState(
-        targetValue = if (revealed) 1f else 0f,
-        animationSpec = tween(durationMillis = NoctisMotion.CARD_FLIP_MS, easing = NoctisMotion.FlipEasing),
-        label = "card_flip_open"
-    )
 
     val impulseRotY = remember { Animatable(0f) }
     LaunchedEffect(flipPulse) {
         if (flipPulse > 0) {
             impulseRotY.snapTo(0f)
             impulseRotY.animateTo(
-                targetValue = 16f,
-                animationSpec = tween(durationMillis = 120, easing = NoctisMotion.NonlinearEasing)
+                targetValue = 12f,
+                animationSpec = tween(durationMillis = 100, easing = NoctisMotion.NonlinearEasing)
             )
             impulseRotY.animateTo(
                 targetValue = 0f,
-                animationSpec = spring(dampingRatio = 0.62f, stiffness = 360f)
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 420f)
             )
         }
     }
 
     Box(
         modifier = modifier.graphicsLayer {
+            val p = openAnim.value
             cameraDistance = 16f * density
-            rotationX = (1f - openProgress) * -8f
+            rotationX = (1f - p) * -6f
             rotationY = impulseRotY.value
-            val s = 0.94f + 0.06f * openProgress
+            val s = 0.955f + 0.045f * p
             scaleX = s
             scaleY = s
-            translationY = (1f - openProgress) * 20f
-            alpha = openProgress.coerceIn(0f, 1f)
+            translationY = (1f - p) * 14f * density
+            alpha = p.coerceIn(0f, 1f)
         }
     ) {
         content()

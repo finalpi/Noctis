@@ -100,14 +100,23 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -118,13 +127,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp as lerpFloat
 import io.github.noctis.BuildConfig
 import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.ui.theme.CardLaunchOrigin
-import io.github.noctis.ui.theme.LocalActiveExpandingCardKey
+import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
 import io.github.noctis.ui.theme.LocalNoctisStagger
 import io.github.noctis.ui.theme.NoctisMotion
@@ -278,6 +286,9 @@ private fun NoctisRoot(
     var expandJob by remember { mutableStateOf<Job?>(null) }
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
     var pendingOrigin by remember { mutableStateOf<Pair<CardLaunchOrigin, Long>?>(null) }
+    val airborneCardKeyState = remember { mutableStateOf<String?>(null) }
+    var overlayContentReady by remember { mutableStateOf(false) }
+    var overlaySettled by remember { mutableStateOf(false) }
 
     var showHomeSettings by remember { mutableStateOf(false) }
     var homeEditMode by remember { mutableStateOf(false) }
@@ -305,6 +316,9 @@ private fun NoctisRoot(
             expandJob?.cancel()
             overlayStack.clear()
             activeOverlaySnapshot = null
+            airborneCardKeyState.value = null
+            overlayContentReady = false
+            overlaySettled = false
             scope.launch { expandAnim.snapTo(0f) }
         }
         if (primaryRoute != route) {
@@ -331,13 +345,26 @@ private fun NoctisRoot(
             )
             overlayStack.add(entry)
             activeOverlaySnapshot = entry
+            airborneCardKeyState.value = origin?.key
+            overlayContentReady = false
+            overlaySettled = false
             expandJob?.cancel()
             expandJob = scope.launch {
                 expandAnim.snapTo(0f)
+                // Let Frame 0 render the lightweight GPU shared card shell at 120fps before mounting heavy screen content!
+                launch {
+                    withFrameNanos { }
+                    if (overlayStack.firstOrNull()?.id == entry.id) {
+                        overlayContentReady = true
+                    }
+                }
                 expandAnim.animateTo(
                     targetValue = 1f,
                     animationSpec = NoctisMotion.expandSpring()
                 )
+                if (overlayStack.isNotEmpty()) {
+                    overlaySettled = true
+                }
             }
         } else if (overlayStack.lastOrNull()?.route != route) {
             overlayTransitionKind = NavTransitionKind.PUSH
@@ -366,17 +393,17 @@ private fun NoctisRoot(
             overlayStack.size == 1 -> {
                 val closing = overlayStack.removeAt(overlayStack.lastIndex)
                 activeOverlaySnapshot = closing
+                overlaySettled = false
                 expandJob?.cancel()
                 expandJob = scope.launch {
                     expandAnim.animateTo(
                         targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = NoctisMotion.CARD_COLLAPSE_MS,
-                            easing = NoctisMotion.NonlinearEasing
-                        )
+                        animationSpec = NoctisMotion.collapseSpring()
                     )
                     if (overlayStack.isEmpty()) {
                         activeOverlaySnapshot = null
+                        airborneCardKeyState.value = null
+                        overlayContentReady = false
                     }
                 }
             }
@@ -405,27 +432,29 @@ private fun NoctisRoot(
 
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val expandProgress = expandAnim.value.coerceIn(0f, 1f)
     val ext = LocalNoctisColors.current
-    val activeRootOverlay = overlayStack.firstOrNull() ?: activeOverlaySnapshot
-    val airborneCardKey = if (expandProgress > 0.005f) activeRootOverlay?.origin?.key else null
+    val cardSurfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
+    val pageBgColor = MaterialTheme.colorScheme.background
+    val cardBorderColor = ext.cardBorder
+    val clipPath = remember { Path() }
 
     CompositionLocalProvider(
         LocalCardLaunchReporter provides { origin ->
             pendingOrigin = origin to SystemClock.uptimeMillis()
         },
-        LocalActiveExpandingCardKey provides airborneCardKey
+        LocalActiveExpandingCardKeyState provides airborneCardKeyState
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
+                .background(pageBgColor)
                 .onGloballyPositioned { coords ->
                     rootBounds = coords.boundsInRoot()
                 }
         ) {
             // =========================================================================
-            // LAYER 1: Underlying Primary Tab Layer (stays VISIBLE & gently recedes!)
+            // LAYER 1: Underlying Primary Tab Layer (ZERO per-frame recomposition!)
+            // All scale + depth dim run 100% in GPU graphicsLayer / drawWithContent!
             // =========================================================================
             val primaryGuide = remember(primaryRoute) { RouteHelpRegistry.guideFor(primaryRoute) }
             val showPrimaryTip = remember(primaryGuide?.key, guideDismissVersion) {
@@ -436,10 +465,17 @@ private fun NoctisRoot(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val baseScale = 1f - 0.048f * expandProgress
+                        val p = expandAnim.value.coerceIn(0f, 1f)
+                        val baseScale = 1f - 0.042f * p
                         scaleX = baseScale
                         scaleY = baseScale
-                        alpha = 1f - 0.14f * expandProgress
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val p = expandAnim.value.coerceIn(0f, 1f)
+                        if (p > 0.004f) {
+                            drawRect(Color.Black.copy(alpha = 0.42f * p))
+                        }
                     }
             ) {
                 Scaffold(
@@ -551,94 +587,106 @@ private fun NoctisRoot(
                 }
             }
 
-            // Subtle depth dim scrim over the underlying cards while the tapped card expands
-            if (expandProgress > 0.005f) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.44f * expandProgress))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {}
-                        )
-                )
-            }
-
             // =========================================================================
-            // LAYER 2: Expanding / Collapsing Card Container Transform Layer!
+            // LAYER 2: Pure GPU Draw-Phase Shared-Element Card Expand / Collapse Layer!
+            // Fixed fillMaxSize() layout -> ZERO recompositions & ZERO relayouts per frame!
             // =========================================================================
             val rootOverlay = overlayStack.firstOrNull() ?: activeOverlaySnapshot
             val topOverlay = overlayStack.lastOrNull() ?: activeOverlaySnapshot
 
-            if (rootOverlay != null && topOverlay != null && (overlayStack.isNotEmpty() || expandProgress > 0.004f)) {
+            if (rootOverlay != null && topOverlay != null) {
                 val rootW = rootBounds.width.coerceAtLeast(1f)
                 val rootH = rootBounds.height.coerceAtLeast(1f)
-                val localOrigin = rootOverlay.origin?.rect
-                    ?.translate(-rootBounds.left, -rootBounds.top)
-                    ?.takeIf { it.width > 8f && it.height > 8f }
-                    ?: Rect(
-                        left = rootW * 0.08f,
-                        top = rootH * 0.22f,
-                        right = rootW * 0.92f,
-                        bottom = rootH * 0.62f
-                    )
-                val originCornerDp = rootOverlay.origin?.cornerRadius ?: 22.dp
-
-                val curL = lerpFloat(localOrigin.left, 0f, expandProgress)
-                val curT = lerpFloat(localOrigin.top, 0f, expandProgress)
-                val curW = lerpFloat(localOrigin.width, rootW, expandProgress).coerceAtLeast(1f)
-                val curH = lerpFloat(localOrigin.height, rootH, expandProgress).coerceAtLeast(1f)
-                val curCorner = lerpFloat(originCornerDp.value, 0f, expandProgress).dp
-
-                val liftElevation = (18f * sin(expandProgress * PI).toFloat()).coerceAtLeast(0f).dp
-                val borderAlpha = ((1f - expandProgress) * 0.9f).coerceIn(0f, 1f)
-                val bgBlend = ((expandProgress - 0.08f) / 0.44f).coerceIn(0f, 1f)
-                val shellColor = lerp(
-                    MaterialTheme.colorScheme.surfaceContainerLow,
-                    MaterialTheme.colorScheme.background,
-                    bgBlend
-                )
-                val innerAlpha = ((expandProgress - 0.14f) / 0.40f).coerceIn(0f, 1f)
-                val topBarTitleAlpha = if (rootOverlay.origin != null && overlayStack.size <= 1) {
-                    ((expandProgress - 0.56f) / 0.34f).coerceIn(0f, 1f)
-                } else 1f
-                val sharedHeaderAlpha = (1f - ((expandProgress - 0.58f) / 0.30f).coerceIn(0f, 1f))
-                val sharedIconAlpha = (1f - ((expandProgress - 0.22f) / 0.42f).coerceIn(0f, 1f))
-                val sharedSubtitleAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
-
-                val curWDp = with(density) { curW.toDp() }
-                val curHDp = with(density) { curH.toDp() }
-                val fullWDp = with(density) { rootW.toDp() }
-                val fullHDp = with(density) { rootH.toDp() }
+                val localOrigin = remember(rootOverlay.id, rootBounds) {
+                    rootOverlay.origin?.rect
+                        ?.translate(-rootBounds.left, -rootBounds.top)
+                        ?.takeIf { it.width > 8f && it.height > 8f }
+                        ?: Rect(
+                            left = rootW * 0.08f,
+                            top = rootH * 0.22f,
+                            right = rootW * 0.92f,
+                            bottom = rootH * 0.62f
+                        )
+                }
+                val originCornerPx = with(density) { (rootOverlay.origin?.cornerRadius ?: 20.dp).toPx() }
+                val statusBarTopPx = with(density) { statusBarTop.toPx() }
 
                 val overlayGuide = remember(topOverlay.route) { RouteHelpRegistry.guideFor(topOverlay.route) }
                 val showOverlayTip = remember(overlayGuide?.key, guideDismissVersion) {
                     overlayGuide != null && !RouteHelpRegistry.isDismissed(context, overlayGuide.key)
                 }
+                val hasSharedHeader = rootOverlay.origin != null && rootOverlay.origin.title.isNotBlank() && overlayStack.size <= 1
 
-                Surface(
+                Box(
                     modifier = Modifier
-                        .offset { IntOffset(curL.roundToInt(), curT.roundToInt()) }
-                        .size(width = curWDp, height = curHDp),
-                    shape = RoundedCornerShape(curCorner),
-                    color = shellColor,
-                    shadowElevation = liftElevation,
-                    border = if (borderAlpha > 0.02f) {
-                        BorderStroke(0.75.dp, ext.cardBorder.copy(alpha = borderAlpha))
-                    } else null
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .drawWithContent {
+                            val p = expandAnim.value.coerceIn(0f, 1f)
+                            if (p <= 0.002f && overlayStack.isEmpty()) return@drawWithContent
+                            val w = size.width
+                            val h = size.height
+                            val curL = lerpFloat(localOrigin.left, 0f, p)
+                            val curT = lerpFloat(localOrigin.top, 0f, p)
+                            val curW = lerpFloat(localOrigin.width, w, p).coerceAtLeast(1f)
+                            val curH = lerpFloat(localOrigin.height, h, p).coerceAtLeast(1f)
+                            val curR = lerpFloat(originCornerPx, 0f, p)
+
+                            // Soft GPU elevation halo during flight (zero hardware shadow outline re-bake!)
+                            val haloAlpha = (0.28f * sin(p * PI).toFloat()).coerceIn(0f, 0.28f)
+                            if (haloAlpha > 0.01f) {
+                                val pad = 8.dp.toPx()
+                                drawRoundRect(
+                                    color = Color.Black.copy(alpha = haloAlpha),
+                                    topLeft = Offset(curL - pad * 0.35f, curT + pad * 0.45f),
+                                    size = Size(curW + pad * 0.7f, curH + pad * 0.7f),
+                                    cornerRadius = CornerRadius(curR + pad * 0.4f, curR + pad * 0.4f)
+                                )
+                            }
+
+                            clipPath.rewind()
+                            clipPath.addRoundRect(
+                                RoundRect(
+                                    left = curL,
+                                    top = curT,
+                                    right = curL + curW,
+                                    bottom = curT + curH,
+                                    cornerRadius = CornerRadius(curR, curR)
+                                )
+                            )
+
+                            val bgBlend = ((p - 0.06f) / 0.40f).coerceIn(0f, 1f)
+                            val shellColor = lerp(cardSurfaceColor, pageBgColor, bgBlend)
+
+                            clipPath(clipPath) {
+                                drawRect(color = shellColor)
+                                this@drawWithContent.drawContent()
+                            }
+
+                            val borderAlpha = ((1f - p) * 0.9f).coerceIn(0f, 1f)
+                            if (borderAlpha > 0.02f) {
+                                drawRoundRect(
+                                    color = cardBorderColor.copy(alpha = borderAlpha),
+                                    topLeft = Offset(curL, curT),
+                                    size = Size(curW, curH),
+                                    cornerRadius = CornerRadius(curR, curR),
+                                    style = Stroke(width = 0.75.dp.toPx())
+                                )
+                            }
+                        }
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
+                    if (overlayContentReady) {
                         Box(
                             modifier = Modifier
-                                .requiredSize(width = fullWDp, height = fullHDp)
+                                .fillMaxSize()
                                 .graphicsLayer {
-                                    alpha = innerAlpha
+                                    val p = expandAnim.value.coerceIn(0f, 1f)
+                                    alpha = ((p - 0.14f) / 0.36f).coerceIn(0f, 1f)
+                                    translationY = (1f - p) * 18.dp.toPx()
                                 }
                         ) {
                             Scaffold(
@@ -668,7 +716,11 @@ private fun NoctisRoot(
                                             activeHelpGuide = g
                                         },
                                         onBack = { popBack() },
-                                        titleAlpha = topBarTitleAlpha
+                                        titleAlphaProvider = {
+                                            if (hasSharedHeader) {
+                                                ((expandAnim.value.coerceIn(0f, 1f) - 0.56f) / 0.32f).coerceIn(0f, 1f)
+                                            } else 1f
+                                        }
                                     )
                                 }
                             ) { subPadding ->
@@ -723,7 +775,7 @@ private fun NoctisRoot(
                                         }
 
                                         AnimatedVisibility(
-                                            visible = expandProgress > 0.85f && overlayGuide != null && showOverlayTip && activeHelpGuide == null && !state.loading,
+                                            visible = overlaySettled && overlayGuide != null && showOverlayTip && activeHelpGuide == null && !state.loading,
                                             enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
                                             exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
                                             modifier = Modifier
@@ -749,67 +801,82 @@ private fun NoctisRoot(
                                 }
                             }
                         }
+                    }
 
-                        // Shared Element Flight Layer: tapped card's icon & title smoothly morph
-                        // from the card's interior directly into the destination TopAppBar title!
-                        val sharedOrigin = rootOverlay.origin
-                        if (sharedOrigin != null && sharedOrigin.title.isNotBlank() && sharedHeaderAlpha > 0.01f && overlayStack.size <= 1) {
-                            val titleX = lerpFloat(14f, 68f, expandProgress).dp
-                            val titleY = lerpFloat(14f, statusBarTop.value + 19f, expandProgress).dp
-                            val titleScale = lerpFloat(1.0f, 1.12f, expandProgress)
-                            val resolvedTint = if (sharedOrigin.iconTint == Color.Unspecified) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                sharedOrigin.iconTint
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .offset(x = titleX, y = titleY)
-                                    .graphicsLayer {
-                                        alpha = sharedHeaderAlpha
-                                        scaleX = titleScale
-                                        scaleY = titleScale
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                if (sharedOrigin.icon != null && sharedIconAlpha > 0.01f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size((34f * (0.72f + 0.28f * sharedIconAlpha)).dp)
-                                            .graphicsLayer { alpha = sharedIconAlpha }
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = sharedOrigin.icon,
-                                            contentDescription = null,
-                                            tint = resolvedTint,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = sharedOrigin.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                    // Pure GPU Shared Element Flight Header (ZERO per-frame recomposition or layout!)
+                    val sharedOrigin = rootOverlay.origin
+                    if (hasSharedHeader && sharedOrigin != null) {
+                        val resolvedTint = if (sharedOrigin.iconTint == Color.Unspecified) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            sharedOrigin.iconTint
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .graphicsLayer {
+                                    val p = expandAnim.value.coerceIn(0f, 1f)
+                                    val headerAlpha = (1f - ((p - 0.56f) / 0.28f).coerceIn(0f, 1f))
+                                    alpha = headerAlpha
+                                    val startX = localOrigin.left + 14.dp.toPx()
+                                    val startY = localOrigin.top + 14.dp.toPx()
+                                    val endX = 68.dp.toPx()
+                                    val endY = statusBarTopPx + 18.dp.toPx()
+                                    translationX = lerpFloat(startX, endX, p)
+                                    translationY = lerpFloat(startY, endY, p)
+                                    val sc = lerpFloat(1.0f, 1.10f, p)
+                                    scaleX = sc
+                                    scaleY = sc
+                                    transformOrigin = TransformOrigin(0f, 0f)
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (sharedOrigin.icon != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .graphicsLayer {
+                                            val p = expandAnim.value.coerceIn(0f, 1f)
+                                            val iconA = (1f - ((p - 0.20f) / 0.40f).coerceIn(0f, 1f))
+                                            alpha = iconA
+                                            val s = 0.78f + 0.22f * iconA
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = sharedOrigin.icon,
+                                        contentDescription = null,
+                                        tint = resolvedTint,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    if (sharedOrigin.subtitle.isNotBlank() && sharedSubtitleAlpha > 0.01f) {
-                                        Text(
-                                            text = sharedOrigin.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.graphicsLayer { alpha = sharedSubtitleAlpha }
-                                        )
-                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = sharedOrigin.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (sharedOrigin.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = sharedOrigin.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.graphicsLayer {
+                                            val p = expandAnim.value.coerceIn(0f, 1f)
+                                            alpha = (1f - p * 2.6f).coerceIn(0f, 1f)
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -1045,7 +1112,7 @@ private fun NoctisTopBar(
     showTipDot: Boolean,
     onOpenHelp: (RouteGuide) -> Unit,
     onBack: () -> Unit,
-    titleAlpha: Float = 1f
+    titleAlphaProvider: () -> Float = { 1f }
 ) {
     val haptic = LocalHapticFeedback.current
     TopAppBar(
@@ -1136,7 +1203,7 @@ private fun NoctisTopBar(
                 }
                 FeatureRoute.SMART_FREEZE -> {
                     Row(
-                        modifier = Modifier.graphicsLayer { alpha = titleAlpha },
+                        modifier = Modifier.graphicsLayer { alpha = titleAlphaProvider() },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
@@ -1169,7 +1236,7 @@ private fun NoctisTopBar(
                         text = route.title,
                         style = if (isPrimaryScreen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        modifier = Modifier.graphicsLayer { alpha = titleAlpha }
+                        modifier = Modifier.graphicsLayer { alpha = titleAlphaProvider() }
                     )
                 }
             }
