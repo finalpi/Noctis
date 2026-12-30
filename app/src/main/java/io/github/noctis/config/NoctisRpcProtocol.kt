@@ -41,8 +41,6 @@ object NoctisRpcProtocol {
     const val KEY_APK_SIZE = "apk_size"
     const val KEY_RELAUNCH = "relaunch"
     const val KEY_FORCE = "force"
-    const val KEY_SKIP_IF_FOREGROUND = "skip_fg"
-    const val KEY_PRESERVE_FREEZE = "keep_freeze"
 
     // RPC commands
     const val CMD_PING = "ping"
@@ -84,8 +82,6 @@ object NoctisRpcProtocol {
     const val CMD_INSTALL_PROXY_APK = "install_proxy_apk"
     const val CMD_UNINSTALL_PROXY_APK = "uninstall_proxy_apk"
     const val CMD_INSTALL_SELF_UPDATE = "install_self_update"
-    const val CMD_INSTALL_TRACKED_UPDATE = "install_tracked_update"
-    const val CMD_GET_FOREGROUND_PKG = "get_foreground_pkg"
     const val CMD_IM_RELAY_PULSE_NOW = "im_relay_pulse_now"
     const val CMD_REPORT_MEDIA_HOOK = "report_media_hook"
     const val CMD_MEM_SNAPSHOT = "mem_snapshot"

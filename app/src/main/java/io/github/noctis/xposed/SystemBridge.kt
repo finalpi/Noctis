@@ -1097,45 +1097,16 @@ class SystemBridge(
         callingUserId: Int,
         relaunch: Boolean
     ): Pair<Boolean, String> {
-        if (expectedPkg != PolicyEngine.SELF_PACKAGE) {
-            runCatching { pfd.close() }
-            return false to "refusing non-self package update: $expectedPkg"
-        }
-        return installApkFromFd(
-            context = context,
-            pfd = pfd,
-            expectedSizeBytes = expectedSizeBytes,
-            expectedPkg = expectedPkg,
-            callingUserId = callingUserId,
-            relaunch = relaunch,
-            maxBytes = 64L * 1024L * 1024L,
-            completionToast = "Noctis 已静默更新完成"
-        )
-    }
-
-    /**
-     * Generalized silent APK install inside system_server via a Binder-passed read-only ParcelFileDescriptor.
-     * Caller MUST enforce package authorization before invoking this method.
-     */
-    fun installApkFromFd(
-        context: Context?,
-        pfd: ParcelFileDescriptor,
-        expectedSizeBytes: Long,
-        expectedPkg: String,
-        callingUserId: Int,
-        relaunch: Boolean,
-        maxBytes: Long = 512L * 1024L * 1024L,
-        completionToast: String? = null
-    ): Pair<Boolean, String> {
         var fdOwnedByStream = false
         try {
             val ctx = context ?: return false to "systemContext unavailable"
-            if (expectedPkg.isBlank() || PolicyEngine.isProtectedCorePackage(expectedPkg)) {
-                return false to "refusing protected package update: $expectedPkg"
+            if (expectedPkg != PolicyEngine.SELF_PACKAGE) {
+                return false to "refusing non-self package update: $expectedPkg"
             }
+            val maxBytes = 64L * 1024L * 1024L
             val minBytes = 100_000L
             return withClearedIdentity {
-                val action = "io.github.noctis.INTERNAL_APK_UPDATE_${System.nanoTime()}"
+                val action = "io.github.noctis.INTERNAL_SELF_UPDATE_${System.nanoTime()}"
                 val latch = CountDownLatch(1)
                 val resultRef = AtomicReference<Pair<Boolean, String>>(false to "install timeout")
                 val receiver = object : BroadcastReceiver() {
@@ -1145,9 +1116,7 @@ class SystemBridge(
                         val msg = intent?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
                         if (status == PackageInstaller.STATUS_SUCCESS) {
                             resultRef.set(true to "OK")
-                            if (!completionToast.isNullOrBlank()) {
-                                showSystemToast(ctx, completionToast)
-                            }
+                            showSystemToast(ctx, "Noctis 已静默更新完成")
                             if (relaunch) {
                                 mainHandler.postDelayed({
                                     launchAppAsUser(ctx, expectedPkg, callingUserId)
@@ -1192,7 +1161,7 @@ class SystemBridge(
                                 if (n == 0) continue
                                 totalWritten += n
                                 if (totalWritten > maxBytes) {
-                                    error("apk exceeds ${maxBytes / (1024 * 1024)}MB limit")
+                                    error("self-update apk exceeds 64MB limit")
                                 }
                                 out.write(buf, 0, n)
                             }
@@ -1203,7 +1172,7 @@ class SystemBridge(
                     if (totalWritten < minBytes) {
                         session.abandon()
                         session = null
-                        return@withClearedIdentity false to "invalid apk size: $totalWritten"
+                        return@withClearedIdentity false to "invalid self-update apk size: $totalWritten"
                     }
 
                     val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -1217,11 +1186,11 @@ class SystemBridge(
                     session.close()
                     session = null
 
-                    latch.await(120, TimeUnit.SECONDS)
+                    latch.await(45, TimeUnit.SECONDS)
                     resultRef.get()
                 } catch (t: Throwable) {
                     runCatching { session?.abandon() }
-                    logWarn("installApkFromFd failed ($expectedPkg)", t)
+                    logWarn("installSelfUpdateFromFd failed", t)
                     false to (t.message ?: t.javaClass.simpleName)
                 } finally {
                     runCatching { ctx.unregisterReceiver(receiver) }

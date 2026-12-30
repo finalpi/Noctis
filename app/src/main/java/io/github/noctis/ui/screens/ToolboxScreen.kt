@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
@@ -283,20 +282,6 @@ fun ToolboxScreen(
                     keywords = "hook 状态 诊断 ipc logs",
                     icon = Icons.AutoMirrored.Outlined.Article
                 ) { onNavigate(FeatureRoute.LOGS) },
-                ToolTile(
-                    title = "GitHub 自动更新",
-                    subtitle = run {
-                        val gh = cfg.githubAutoUpdate
-                        val count = gh.effectiveSources().count { it.enabled }
-                        if (gh.enabled) {
-                            "$count 个源 · ${if (gh.wifiOnly) "仅 Wi-Fi" else "不限网"} · ${gh.intervalHours}h"
-                        } else {
-                            "$count 个源 · 网页免 API 静默更新"
-                        }
-                    },
-                    keywords = "github 自动更新 release 静默 定时 扫描 正则 obtainium update auto",
-                    icon = Icons.Outlined.CloudSync
-                ) { onNavigate(FeatureRoute.GITHUB_AUTO_UPDATE) },
                 ToolTile(
                     title = "检查更新",
                     subtitle = when {

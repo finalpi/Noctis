@@ -20,9 +20,6 @@ import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
-import io.github.noctis.model.GithubAutoUpdateConfig
-import io.github.noctis.model.GithubUpdateSource
-import io.github.noctis.model.GithubUpdateStatus
 import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.model.MemoryGentleTrimResult
 import io.github.noctis.model.MemoryOptSnapshot
@@ -64,10 +61,6 @@ import io.github.noctis.root.RunningServiceEntry
 import io.github.noctis.root.SystemOverviewStats
 import io.github.noctis.BuildConfig
 import io.github.noctis.service.AppUpdateInfo
-import io.github.noctis.service.GithubAutoUpdateEngine
-import io.github.noctis.service.GithubAutoUpdateScheduler
-import io.github.noctis.service.GithubUpdaterLocalStoreSnapshot
-import io.github.noctis.service.GithubUpdaterStateStore
 import io.github.noctis.service.LanConfigForegroundService
 import io.github.noctis.service.LanConfigServer
 import io.github.noctis.service.ShortcutHelper
@@ -172,7 +165,6 @@ data class MainUiState(
     val behaviorStorageBytes: Long = 0L,
     val loadingInsights: Boolean = false,
     val trafficSnapshot: TrafficSnapshot? = null,
-    val githubUpdaterStore: GithubUpdaterLocalStoreSnapshot = GithubUpdaterLocalStoreSnapshot(),
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -256,8 +248,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         RootProcessController.loadProcessSnapshot(apps)
                     } else null
                     val overview = procSnap?.overview ?: SystemOverviewStats()
-                    val ghStore = GithubUpdaterStateStore.read(ctx)
-                    GithubAutoUpdateScheduler.syncSchedule(ctx, cfg.githubAutoUpdate)
                     LoadedBundle(
                         lsp = lsp,
                         ping = ping,
@@ -269,8 +259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         users = users,
                         overview = overview,
                         runningApps = procSnap?.runningApps.orEmpty(),
-                        cachedApps = procSnap?.cachedApps.orEmpty(),
-                        ghStore = ghStore
+                        cachedApps = procSnap?.cachedApps.orEmpty()
                     )
                 }
             }
@@ -290,8 +279,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         memTotalMb = loaded.overview.memTotalMb,
                         systemOverview = loaded.overview,
                         runningApps = loaded.runningApps,
-                        cachedApps = loaded.cachedApps,
-                        githubUpdaterStore = loaded.ghStore
+                        cachedApps = loaded.cachedApps
                     )
                 }
             }.onFailure { err ->
@@ -316,8 +304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val users: List<AndroidUserRecord>,
         val overview: SystemOverviewStats,
         val runningApps: List<RunningAppGroup>,
-        val cachedApps: List<RunningAppGroup>,
-        val ghStore: GithubUpdaterLocalStoreSnapshot
+        val cachedApps: List<RunningAppGroup>
     )
 
     // --- Process Management (system_server Binder IPC first, Root fallback) ---
@@ -2408,135 +2395,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportConfigJson(): String = ConfigCodec.encodeConfig(_uiState.value.config)
-
-    // --- GitHub App Auto-Updater ---
-
-    fun updateGithubAutoUpdate(transform: (GithubAutoUpdateConfig) -> GithubAutoUpdateConfig) {
-        val ctx = getApplication<Application>()
-        updateConfig { cur ->
-            val updated = transform(cur.githubAutoUpdate)
-            GithubAutoUpdateScheduler.syncSchedule(ctx, updated)
-            cur.copy(githubAutoUpdate = updated)
-        }
-    }
-
-    fun upsertGithubUpdateSource(source: GithubUpdateSource, runImmediately: Boolean = false) {
-        val ctx = getApplication<Application>()
-        val updatedFullConfig = _uiState.updateAndGet { st ->
-            val gh = st.config.githubAutoUpdate
-            val list = gh.sources.toMutableList()
-            val idx = list.indexOfFirst { it.id == source.id || it.packageName == source.packageName }
-            if (idx >= 0) {
-                list[idx] = source
-            } else {
-                list += source
-            }
-            val nextGh = gh.copy(sources = list)
-            GithubAutoUpdateScheduler.syncSchedule(ctx, nextGh)
-            st.copy(
-                config = st.config.copy(
-                    githubAutoUpdate = nextGh,
-                    updatedAtMs = System.currentTimeMillis()
-                ),
-                message = if (runImmediately) "已保存并开始静默更新：${source.repo}" else "已保存 GitHub 更新源：${source.repo}"
-            )
-        }.config
-
-        if (runImmediately) {
-            viewModelScope.launch {
-                // Flush config synchronously BEFORE calling system_server silent install so target authorization is live
-                withContext(Dispatchers.IO) {
-                    runCatching { repo.save(updatedFullConfig, mirrorToSystemViaRoot = _uiState.value.rootAvailable) }
-                }
-                val outcome = GithubAutoUpdateEngine.checkAndUpdateSingle(
-                    context = ctx,
-                    source = source,
-                    noctisConfig = updatedFullConfig,
-                    forceInstall = true
-                )
-                val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.read(ctx) }
-                val label = GithubAutoUpdateEngine.resolveAppLabel(ctx, source)
-                val msg = when (outcome.status) {
-                    GithubUpdateStatus.UPDATED -> "$label ${outcome.statusMessage}"
-                    else -> "$label：${outcome.statusMessage}"
-                }
-                _uiState.update { it.copy(githubUpdaterStore = snap, message = msg) }
-            }
-        } else {
-            pendingConfigSaves.trySend(updatedFullConfig)
-        }
-    }
-
-    fun removeGithubUpdateSource(sourceId: String) {
-        updateGithubAutoUpdate { gh ->
-            gh.copy(sources = gh.sources.filterNot { it.id == sourceId })
-        }
-        _uiState.update { it.copy(message = "已移除该 GitHub 更新源") }
-    }
-
-    fun refreshGithubUpdaterStore() {
-        val ctx = getApplication<Application>()
-        viewModelScope.launch {
-            val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.read(ctx) }
-            _uiState.update { it.copy(githubUpdaterStore = snap) }
-        }
-    }
-
-    fun clearGithubUpdateHistory() {
-        val ctx = getApplication<Application>()
-        viewModelScope.launch {
-            val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.clearHistory(ctx) }
-            _uiState.update { it.copy(githubUpdaterStore = snap, message = "已清空自动更新记录") }
-        }
-    }
-
-    fun runGithubAutoUpdateAll() {
-        val ctx = getApplication<Application>()
-        val cfg = _uiState.value.config
-        viewModelScope.launch {
-            val summary = GithubAutoUpdateEngine.runAllSources(
-                context = ctx,
-                noctisConfig = cfg,
-                manualTrigger = true
-            )
-            val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.read(ctx) }
-            val msg = if (summary.skippedReason.isNotBlank()) {
-                summary.skippedReason
-            } else {
-                buildString {
-                    append("已扫描 ${summary.checkedCount} 个源")
-                    if (summary.updatedCount > 0) append("，静默更新 ${summary.updatedCount} 个")
-                    if (summary.availableCount > 0) append("，发现新版本 ${summary.availableCount} 个")
-                    if (summary.deferredCount > 0) append("，前台延后 ${summary.deferredCount} 个")
-                    if (summary.errorCount > 0) append("，异常 ${summary.errorCount} 个")
-                    if (summary.updatedCount == 0 && summary.availableCount == 0 && summary.deferredCount == 0 && summary.errorCount == 0) {
-                        append("，全部已是最新")
-                    }
-                }
-            }
-            _uiState.update { it.copy(githubUpdaterStore = snap, message = msg) }
-        }
-    }
-
-    fun runGithubAutoUpdateSingle(source: GithubUpdateSource, forceInstall: Boolean = false) {
-        val ctx = getApplication<Application>()
-        val cfg = _uiState.value.config
-        viewModelScope.launch {
-            val outcome = GithubAutoUpdateEngine.checkAndUpdateSingle(
-                context = ctx,
-                source = source,
-                noctisConfig = cfg,
-                forceInstall = forceInstall
-            )
-            val snap = withContext(Dispatchers.IO) { GithubUpdaterStateStore.read(ctx) }
-            val label = GithubAutoUpdateEngine.resolveAppLabel(ctx, source)
-            val msg = when (outcome.status) {
-                GithubUpdateStatus.UPDATED -> "$label ${outcome.statusMessage}"
-                else -> "$label：${outcome.statusMessage}"
-            }
-            _uiState.update { it.copy(githubUpdaterStore = snap, message = msg) }
-        }
-    }
 
     @Volatile
     private var lastLocalTrafficEditMs: Long = 0L

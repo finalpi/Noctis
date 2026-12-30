@@ -647,39 +647,6 @@ object SystemRpcClient {
         }
     }
 
-    fun getForegroundPackage(context: Context): String? {
-        val res = call(context, NoctisRpcProtocol.CMD_GET_FOREGROUND_PKG) ?: return null
-        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
-        return res.getString(NoctisRpcProtocol.KEY_PKG)?.takeIf { it.isNotBlank() }
-    }
-
-    fun installTrackedUpdateSilently(
-        context: Context,
-        apkFile: File,
-        targetPackageName: String,
-        relaunch: Boolean = false,
-        skipIfForeground: Boolean = true,
-        preserveFreeze: Boolean = true
-    ): Pair<Boolean, String>? {
-        if (!apkFile.isFile) return false to "APK 文件不存在"
-        val pfd = runCatching {
-            ParcelFileDescriptor.open(apkFile, ParcelFileDescriptor.MODE_READ_ONLY)
-        }.getOrElse { return false to "无法读取 APK 文件: ${it.message}" }
-        return pfd.use { fd ->
-            val args = Bundle().apply {
-                putParcelable(NoctisRpcProtocol.KEY_APK_FD, fd)
-                putString(NoctisRpcProtocol.KEY_PKG, targetPackageName)
-                putLong(NoctisRpcProtocol.KEY_APK_SIZE, apkFile.length())
-                putBoolean(NoctisRpcProtocol.KEY_RELAUNCH, relaunch)
-                putBoolean(NoctisRpcProtocol.KEY_SKIP_IF_FOREGROUND, skipIfForeground)
-                putBoolean(NoctisRpcProtocol.KEY_PRESERVE_FREEZE, preserveFreeze)
-            }
-            val res = call(context, NoctisRpcProtocol.CMD_INSTALL_TRACKED_UPDATE, args) ?: return@use null
-            val ok = res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
-            ok to res.getString(NoctisRpcProtocol.KEY_ERROR).orEmpty()
-        }
-    }
-
     fun triggerImRelayPulseNow(context: Context): Int? {
         val res = call(context, NoctisRpcProtocol.CMD_IM_RELAY_PULSE_NOW) ?: return null
         if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null

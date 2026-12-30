@@ -51,7 +51,6 @@ enum class FeatureRoute(val title: String) {
     AUDIO_FOCUS_HISTORY("音频焦点历史"),
 
     // 系统与诊断
-    GITHUB_AUTO_UPDATE("GitHub 自动更新"),
     MEMORY_OPTIMIZER("内存深度优化"),
     LAN_SYNC("局域网配置与 AI 接口"),
     BEHAVIOR_INSIGHTS("行为洞察与习惯统计"),

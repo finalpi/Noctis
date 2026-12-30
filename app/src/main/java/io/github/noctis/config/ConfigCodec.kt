@@ -6,8 +6,6 @@ import io.github.noctis.model.BlurMode
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
-import io.github.noctis.model.GithubAutoUpdateConfig
-import io.github.noctis.model.GithubUpdateSource
 import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.LaunchOtherAppMode
@@ -323,34 +321,6 @@ object ConfigCodec {
 
         obj.put("homeWidgets", JSONArray(HomeWidgetId.sanitize(config.homeWidgets).map { it.name }))
         obj.put("homeWideWidgets", JSONArray(config.homeWideWidgets.map { it.name }.sorted()))
-
-        val gh = config.githubAutoUpdate
-        val ghSourcesArr = JSONArray()
-        gh.sources.forEach { src ->
-            ghSourcesArr.put(
-                JSONObject()
-                    .put("id", src.id)
-                    .put("pkg", src.packageName)
-                    .put("repo", src.repo)
-                    .put("enabled", src.enabled)
-                    .put("autoInstall", src.autoInstall)
-                    .put("includePrerelease", src.includePrerelease)
-                    .put("assetRegex", src.assetRegex)
-                    .put("displayName", src.displayName)
-            )
-        }
-        obj.put(
-            "githubAutoUpdate",
-            JSONObject()
-                .put("enabled", gh.enabled)
-                .put("wifiOnly", gh.wifiOnly)
-                .put("intervalHours", gh.intervalHours.coerceIn(GithubAutoUpdateConfig.MIN_INTERVAL_HOURS, GithubAutoUpdateConfig.MAX_INTERVAL_HOURS))
-                .put("skipForeground", gh.skipForeground)
-                .put("preserveFreezeState", gh.preserveFreezeState)
-                .put("includeSelfUpdate", gh.includeSelfUpdate)
-                .put("sources", ghSourcesArr)
-        )
-
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -704,37 +674,6 @@ object ConfigCodec {
                         }
                     }
                 },
-                githubAutoUpdate = obj.optJSONObject("githubAutoUpdate")?.let { ghObj ->
-                    val sources = mutableListOf<GithubUpdateSource>()
-                    ghObj.optJSONArray("sources")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val s = arr.optJSONObject(i) ?: continue
-                            val pkg = s.optString("pkg", "").trim()
-                            val repo = s.optString("repo", "").trim()
-                            if (pkg.isBlank() || repo.isBlank()) continue
-                            sources += GithubUpdateSource(
-                                id = s.optString("id", "").ifBlank { "src_${pkg.hashCode()}" },
-                                packageName = pkg,
-                                repo = repo,
-                                enabled = s.optBoolean("enabled", true),
-                                autoInstall = s.optBoolean("autoInstall", true),
-                                includePrerelease = s.optBoolean("includePrerelease", false),
-                                assetRegex = s.optString("assetRegex", ""),
-                                displayName = s.optString("displayName", "")
-                            )
-                        }
-                    }
-                    GithubAutoUpdateConfig(
-                        enabled = ghObj.optBoolean("enabled", false),
-                        wifiOnly = ghObj.optBoolean("wifiOnly", true),
-                        intervalHours = ghObj.optInt("intervalHours", 12)
-                            .coerceIn(GithubAutoUpdateConfig.MIN_INTERVAL_HOURS, GithubAutoUpdateConfig.MAX_INTERVAL_HOURS),
-                        skipForeground = ghObj.optBoolean("skipForeground", true),
-                        preserveFreezeState = ghObj.optBoolean("preserveFreezeState", true),
-                        includeSelfUpdate = ghObj.optBoolean("includeSelfUpdate", true),
-                        sources = sources
-                    )
-                } ?: GithubAutoUpdateConfig(),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {
