@@ -27,10 +27,19 @@ object ProxyApkBuilder {
 
     fun isProxyPackage(packageName: String): Boolean = packageName.startsWith(PROXY_PKG_PREFIX)
 
-    /** Default distinguishable launcher label for a proxy app (e.g. "微信代理" / "微信代理(双开)"). */
-    fun defaultProxyLabel(appLabel: String, userId: Int): String {
+    /**
+     * Default launcher label for a proxy app.
+     * By default preserves the clean original app name (e.g. "微信" / "微信(双开)");
+     * pass [appendProxySuffix] = true to append "代理" (e.g. "微信代理" / "微信代理(双开)").
+     */
+    fun defaultProxyLabel(
+        appLabel: String,
+        userId: Int,
+        appendProxySuffix: Boolean = false
+    ): String {
         val base = appLabel.trim()
-        return if (userId != 0) "${base}代理(双开)" else "${base}代理"
+        val suffix = if (appendProxySuffix) "代理" else ""
+        return if (userId != 0) "$base$suffix(双开)" else "$base$suffix"
     }
 
     /** Deterministic valid Android package name for a target UserPkg. */

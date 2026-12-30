@@ -140,6 +140,7 @@ fun FreezeScreen(
     var actionSheetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var proxyTargetApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
     var proxyBadgePos by remember { mutableStateOf(ProxyBadgePosition.BOTTOM_RIGHT) }
+    var appendProxySuffix by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.loading, state.busy) {
         if (!state.loading && !state.busy && isPullRefreshing) {
@@ -779,9 +780,9 @@ fun FreezeScreen(
     // Single-App Proxy Create / Rename / Update BottomSheet (Noctis Logo Badge + 4-Corner Live Picker)
     proxyTargetApp?.let { app ->
         val existing = proxyByTarget[app.userPkg]
-        val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
+        val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId, appendProxySuffix)
         var customLabel by remember(app.userPkg) {
-            mutableStateOf(existing?.label?.takeUnless { it == app.label } ?: defaultLabel)
+            mutableStateOf(existing?.label ?: defaultLabel)
         }
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -824,11 +825,23 @@ fun FreezeScreen(
                 OutlinedTextField(
                     value = customLabel,
                     onValueChange = { customLabel = it },
-                    label = { Text("代理图标名称（如 $defaultLabel）") },
+                    label = { Text("代理图标名称（默认 $defaultLabel）") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 14.dp) {
+                    NoctisSwitchRow(
+                        title = "名称追加「代理」后缀",
+                        subtitle = "默认保留原应用名称，开启后自动加「代理」",
+                        checked = appendProxySuffix,
+                        onCheckedChange = { checked ->
+                            appendProxySuffix = checked
+                            customLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId, checked)
+                        }
+                    )
+                }
 
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                     Column(
@@ -1052,6 +1065,13 @@ fun FreezeScreen(
                             selectedIndex = ProxyBadgePosition.entries.indexOf(proxyBadgePos).coerceAtLeast(0),
                             onSelect = { idx -> proxyBadgePos = ProxyBadgePosition.entries[idx] }
                         )
+                        NoctisDivider()
+                        NoctisSwitchRow(
+                            title = "名称追加「代理」后缀",
+                            subtitle = "默认保留原应用名，开启后自动加「代理」",
+                            checked = appendProxySuffix,
+                            onCheckedChange = { appendProxySuffix = it }
+                        )
                     }
                 }
 
@@ -1067,7 +1087,7 @@ fun FreezeScreen(
                     ) {
                         items(freezeApps, key = { "px_${it.userPkg.toKey()}" }) { app ->
                             val existing = proxyByTarget[app.userPkg]
-                            val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
+                            val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId, appendProxySuffix)
                             val checked = app.userPkg in selectedTargets
                             NoctisCard(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1105,7 +1125,12 @@ fun FreezeScreen(
                                             if (existing != null) NoctisPillBadge("已创建", ext.emerald)
                                         }
                                         Text(
-                                            if (existing != null) "当前：${existing.label}" else "将创建：$defaultLabel",
+                                            when {
+                                                existing != null && existing.label != defaultLabel ->
+                                                    "当前：${existing.label} → 更新为：$defaultLabel"
+                                                existing != null -> "当前：${existing.label}"
+                                                else -> "将创建：$defaultLabel"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1146,8 +1171,7 @@ fun FreezeScreen(
                             val batchItems = freezeApps
                                 .filter { it.userPkg in selectedTargets }
                                 .map { app ->
-                                    val lbl = proxyByTarget[app.userPkg]?.label
-                                        ?: ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId)
+                                    val lbl = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId, appendProxySuffix)
                                     app.userPkg to lbl
                                 }
                             showProxyManagerSheet = false

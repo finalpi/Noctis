@@ -32,8 +32,10 @@ class ProxyApkBuilderTest {
         assertTrue(hashed.length <= 95)
         assertTrue(ProxyApkBuilder.isProxyPackage(hashed))
         assertFalse(ProxyApkBuilder.isProxyPackage("com.tencent.mm"))
-        assertEquals("微信代理", ProxyApkBuilder.defaultProxyLabel("微信", 0))
-        assertEquals("微信代理(双开)", ProxyApkBuilder.defaultProxyLabel("微信", 999))
+        assertEquals("微信", ProxyApkBuilder.defaultProxyLabel("微信", 0))
+        assertEquals("微信(双开)", ProxyApkBuilder.defaultProxyLabel("微信", 999))
+        assertEquals("微信代理", ProxyApkBuilder.defaultProxyLabel("微信", 0, appendProxySuffix = true))
+        assertEquals("微信代理(双开)", ProxyApkBuilder.defaultProxyLabel("微信", 999, appendProxySuffix = true))
     }
 
     @Test
