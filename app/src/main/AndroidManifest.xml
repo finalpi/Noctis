@@ -171,6 +171,12 @@
         </receiver>
 
         <provider
+            android:name=".service.ClipboardScreenshotStagingProvider"
+            android:authorities="io.github.noctis.clipboard.staging"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+
+        <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="io.github.noctis.fileprovider"
             android:exported="false"

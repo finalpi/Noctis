@@ -8,6 +8,7 @@ import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.UserPkg
+import io.github.noctis.service.ClipboardScreenshotStagingProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -185,6 +186,30 @@ class ClipboardPolicyTest {
                 dateModifiedSec = now - 60,
                 nowSec = now
             )
+        )
+    }
+
+    @Test
+    fun stagedScreenshotMimeAndFileNameFollowSourceFormat() {
+        assertEquals(
+            "image/png",
+            ClipboardScreenshotStagingProvider.normalizeMimeType("image/png", "Screenshot_1.png")
+        )
+        assertEquals(
+            "image/jpeg",
+            ClipboardScreenshotStagingProvider.normalizeMimeType("image/jpg", "Screenshot_1.jpg")
+        )
+        assertEquals(
+            "image/webp",
+            ClipboardScreenshotStagingProvider.normalizeMimeType(null, "Screenshot_1.webp")
+        )
+        assertEquals(
+            "screenshot_25305.png",
+            ClipboardScreenshotStagingProvider.resolveStagedFileName(25305L, "Screenshot_20261230.png", "image/png")
+        )
+        assertEquals(
+            "screenshot_25306.jpg",
+            ClipboardScreenshotStagingProvider.resolveStagedFileName(25306L, "Screenshot_20261230.jpg", "image/jpeg")
         )
     }
 }

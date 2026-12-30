@@ -6,10 +6,10 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.provider.MediaStore
@@ -21,6 +21,7 @@ import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.SensitiveOps
 import io.github.noctis.model.UserPkg
+import io.github.noctis.service.ClipboardScreenshotStagingProvider
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicLong
@@ -518,7 +519,7 @@ class ClipboardHooks(
                         lastAutoCopiedScreenshotId.set(id)
                     }
                     val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-                    writeScreenshotClipToClipboard(ctx, cfg, uri, mimeType)
+                    writeScreenshotClipToClipboard(ctx, cfg, id, uri, displayName, mimeType)
                     break
                 }
             }
@@ -533,25 +534,32 @@ class ClipboardHooks(
     private fun writeScreenshotClipToClipboard(
         ctx: Context,
         cfg: NoctisConfig,
-        uri: Uri,
+        mediaId: Long,
+        mediaUri: Uri,
+        displayName: String?,
         mimeType: String
     ) {
-        // Pre-grant READ URI permission to whitelisted packages so sync/helper apps
-        // without storage permissions can stream the screenshot immediately.
-        cfg.clipboardWhitelistPkgs.forEach { up ->
-            runCatching {
-                ctx.grantUriPermission(up.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+        val staged = stageScreenshotViaNoctisProvider(ctx, cfg, mediaId, mediaUri, displayName, mimeType)
+        val clipUri = staged?.first ?: mediaUri
+        val clipMime = staged?.second ?: mimeType
+
+        val noctisUid = if (staged != null) {
+            runCatching { ctx.packageManager.getPackageUid(PolicyEngine.SELF_PACKAGE, 0) }
+                .getOrDefault(-1)
+        } else {
+            -1
         }
+        val ownerUid = if (noctisUid >= 10000) noctisUid else Process.SYSTEM_UID
+        val sourcePkg = if (noctisUid >= 10000) PolicyEngine.SELF_PACKAGE else "android"
 
         val clip = ClipData(
-            ClipDescription("Screenshot", arrayOf(mimeType)),
-            ClipData.Item(uri)
+            ClipDescription("Screenshot", arrayOf(clipMime)),
+            ClipData.Item(clipUri)
         )
         var written = false
         val svc = clipboardServiceInstance
         if (svc != null) {
-            written = writeClipViaServiceReflection(svc, clip, "android")
+            written = writeClipViaServiceReflection(svc, clip, ownerUid, sourcePkg)
         }
         if (!written) {
             val cm = ctx.getSystemService(ClipboardManager::class.java)
@@ -565,9 +573,54 @@ class ClipboardHooks(
                 pkg = PolicyEngine.SELF_PACKAGE,
                 userId = 0,
                 action = "auto_copy",
-                outcome = "screenshot_copied",
+                outcome = if (staged != null) "screenshot_copied" else "screenshot_copied_fallback",
                 logRecord = cfg.clipboardAuditEnabled
             )
+        }
+    }
+
+    private fun stageScreenshotViaNoctisProvider(
+        ctx: Context,
+        cfg: NoctisConfig,
+        mediaId: Long,
+        mediaUri: Uri,
+        displayName: String?,
+        mimeType: String
+    ): Pair<Uri, String>? {
+        val stagingUri = Uri.parse("content://${ClipboardScreenshotStagingProvider.AUTHORITY}")
+        val whitelistPkgs = ArrayList<String>().apply {
+            cfg.clipboardWhitelistPkgs
+                .filter { it.userId == 0 }
+                .mapTo(this) { it.packageName }
+        }
+        val pfd = runCatching {
+            ctx.contentResolver.openFileDescriptor(mediaUri, "r")
+        }.getOrNull()
+        return try {
+            val extras = Bundle(6).apply {
+                if (pfd != null) putParcelable(ClipboardScreenshotStagingProvider.EXTRA_FD, pfd)
+                putLong(ClipboardScreenshotStagingProvider.EXTRA_MEDIA_ID, mediaId)
+                putString(ClipboardScreenshotStagingProvider.EXTRA_DISPLAY_NAME, displayName)
+                putString(ClipboardScreenshotStagingProvider.EXTRA_MIME_TYPE, mimeType)
+                putString(ClipboardScreenshotStagingProvider.EXTRA_MEDIA_URI, mediaUri.toString())
+                putStringArrayList(ClipboardScreenshotStagingProvider.EXTRA_WHITELIST_PKGS, whitelistPkgs)
+            }
+            val result = ctx.contentResolver.call(
+                stagingUri,
+                ClipboardScreenshotStagingProvider.METHOD_STAGE,
+                null,
+                extras
+            ) ?: return null
+            val uriStr = result.getString(ClipboardScreenshotStagingProvider.RESULT_URI)
+                ?.takeIf { it.isNotBlank() } ?: return null
+            val resolvedMime = result.getString(ClipboardScreenshotStagingProvider.RESULT_MIME_TYPE)
+                ?.takeIf { it.isNotBlank() } ?: mimeType
+            Uri.parse(uriStr) to resolvedMime
+        } catch (t: Throwable) {
+            xposed.log(Log.WARN, TAG, "Staging screenshot via Noctis FileProvider failed; falling back", t)
+            null
+        } finally {
+            runCatching { pfd?.close() }
         }
     }
 
@@ -631,28 +684,64 @@ class ClipboardHooks(
     }
 
     private fun clearViaServiceReflection(svc: Any): Boolean =
-        writeClipViaServiceReflection(svc, null, null)
+        writeClipViaServiceReflection(svc, null, Process.SYSTEM_UID, null)
 
-    private fun writeClipViaServiceReflection(svc: Any, clip: ClipData?, sourcePkg: String?): Boolean {
+    private fun writeClipViaServiceReflection(
+        svc: Any,
+        clip: ClipData?,
+        ownerUid: Int,
+        sourcePkg: String?
+    ): Boolean {
         return runCatching {
             val clazz = svc.javaClass
             val lock = bridge.readField(svc, "mLock") ?: svc
             val getClip = clazz.declaredMethods.firstOrNull { m ->
                 m.name == "getClipboardLocked" && (m.parameterTypes.size == 1 || m.parameterTypes.size == 2)
             }?.apply { isAccessible = true }
-            val setLocked = clazz.declaredMethods.firstOrNull { m ->
-                m.name == "setPrimaryClipInternalLocked" && m.parameterTypes.size in 3..4
+
+            val setMethods = clazz.declaredMethods.filter { it.name == "setPrimaryClipInternalLocked" }
+            // Disambiguate overloads explicitly: Android 14-17 has BOTH
+            //   (Clipboard, ClipData, int uid, String sourcePackage)
+            //   (ClipData, int uid, int deviceId, String sourcePackage)
+            val setWithClipObj4 = setMethods.firstOrNull { m ->
+                val p = m.parameterTypes
+                p.size == 4 &&
+                    p[1] == ClipData::class.java &&
+                    p[2] == Int::class.javaPrimitiveType &&
+                    p[3] == String::class.java
             }?.apply { isAccessible = true }
-            if (getClip != null && setLocked != null) {
+            val setWithClipObj3 = setMethods.firstOrNull { m ->
+                val p = m.parameterTypes
+                p.size == 3 &&
+                    p[1] == ClipData::class.java &&
+                    p[2] == Int::class.javaPrimitiveType
+            }?.apply { isAccessible = true }
+            val setDirect4 = setMethods.firstOrNull { m ->
+                val p = m.parameterTypes
+                p.size == 4 &&
+                    p[0] == ClipData::class.java &&
+                    p[1] == Int::class.javaPrimitiveType &&
+                    p[2] == Int::class.javaPrimitiveType &&
+                    p[3] == String::class.java
+            }?.apply { isAccessible = true }
+
+            if (getClip != null && (setWithClipObj4 != null || setWithClipObj3 != null)) {
                 synchronized(lock) {
                     val clipObj = when (getClip.parameterTypes.size) {
                         2 -> getClip.invoke(svc, 0, 0)
                         else -> getClip.invoke(svc, 0)
                     } ?: return@synchronized
-                    when (setLocked.parameterTypes.size) {
-                        4 -> setLocked.invoke(svc, clipObj, clip, Process.SYSTEM_UID, sourcePkg)
-                        else -> setLocked.invoke(svc, clipObj, clip, Process.SYSTEM_UID)
+                    if (setWithClipObj4 != null) {
+                        setWithClipObj4.invoke(svc, clipObj, clip, ownerUid, sourcePkg)
+                    } else {
+                        setWithClipObj3!!.invoke(svc, clipObj, clip, ownerUid)
                     }
+                }
+                return@runCatching true
+            }
+            if (setDirect4 != null) {
+                synchronized(lock) {
+                    setDirect4.invoke(svc, clip, ownerUid, 0, sourcePkg)
                 }
                 return@runCatching true
             }
