@@ -146,19 +146,29 @@ val LocalActiveExpandingCardKeyState = compositionLocalOf<State<String?>> {
 
 /**
  * Per-page staggered reveal coordinator ("错峰出现"):
- * Cards mounted during the initial open window (~420ms) automatically cascade in via
- * pure GPU graphicsLayer Animatable (ZERO per-frame recompositions!).
+ * Cards hold cleanly at hidden pre-stagger state until [triggerReveal] fires right as
+ * the container expansion starts, then cascade visibly via pure GPU graphicsLayer!
  */
 class NoctisStaggerCoordinator(val sessionId: Int) {
-    private val openedAtMs: Long = SystemClock.uptimeMillis()
+    private var revealTriggeredAtMs: Long = 0L
     private var nextSlot: Int = 0
+    val revealStarted = mutableStateOf(false)
+
+    fun triggerReveal() {
+        if (!revealStarted.value) {
+            revealTriggeredAtMs = SystemClock.uptimeMillis()
+            revealStarted.value = true
+        }
+    }
 
     fun claimSlotIfActive(): Int {
-        val elapsed = SystemClock.uptimeMillis() - openedAtMs
-        if (elapsed > 440L) return -1
+        if (revealStarted.value) {
+            val elapsed = SystemClock.uptimeMillis() - revealTriggeredAtMs
+            if (elapsed > 480L) return -1
+        }
         val slot = nextSlot
         nextSlot++
-        return if (slot <= 5) slot else -1
+        return if (slot <= 6) slot else -1
     }
 }
 
@@ -219,24 +229,27 @@ fun NoctisCard(
         stagger?.claimSlotIfActive() ?: -1
     }
 
-    val revealModifier = if (staggerSlot >= 0) {
-        val anim = remember(stagger?.sessionId) { Animatable(0f) }
-        LaunchedEffect(stagger?.sessionId) {
-            if (staggerSlot > 0) delay(staggerSlot * 28L)
-            anim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = NoctisMotion.STAGGER_ITEM_MS,
-                    easing = NoctisMotion.NonlinearEasing
+    val revealModifier = if (stagger != null && staggerSlot >= 0) {
+        val anim = remember(stagger.sessionId) { Animatable(0f) }
+        val started = stagger.revealStarted.value
+        LaunchedEffect(stagger.sessionId, started) {
+            if (started) {
+                delay(70L + staggerSlot * 52L)
+                anim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = NoctisMotion.STAGGER_ITEM_MS,
+                        easing = NoctisMotion.FlipEasing
+                    )
                 )
-            )
+            }
         }
         Modifier.graphicsLayer {
             val p = anim.value
-            val s = 0.96f + 0.04f * p
+            val s = 0.91f + 0.09f * p
             scaleX = s
             scaleY = s
-            translationY = (1f - p) * 18f * density
+            translationY = (1f - p) * 32f * density
             alpha = p.coerceIn(0f, 1f)
         }
     } else {
@@ -794,25 +807,25 @@ object NoctisMotion {
     val NonlinearEasing = CubicBezierEasing(0.20f, 1f, 0.32f, 1f)
     /** Pronounced nonlinear curve for card reveals */
     val FlipEasing = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
-    const val TAB_SLIDE_MS = 220
-    const val CARD_FLIP_MS = 300
-    const val STAGGER_ITEM_MS = 250
+    const val TAB_SLIDE_MS = 240
+    const val CARD_FLIP_MS = 320
+    const val STAGGER_ITEM_MS = 360
 
     fun <T> pressSpring() = spring<T>(
         dampingRatio = 0.80f,
         stiffness = 460f
     )
 
-    /** Snappy, silky iOS/HyperOS-style spring for card container expand (~300ms settle) */
+    /** Fluid, tactile iOS/HyperOS-style spring for card container expand (~400ms graceful settle) */
     fun <T> expandSpring() = spring<T>(
-        dampingRatio = 0.88f,
-        stiffness = 460f
+        dampingRatio = 0.82f,
+        stiffness = 240f
     )
 
-    /** Crisp magnetic return spring for collapse back into card slot (~220ms settle) */
+    /** Smooth physical shrink-back spring into the source card slot (~320ms settle) */
     fun <T> collapseSpring() = spring<T>(
-        dampingRatio = 0.92f,
-        stiffness = 580f
+        dampingRatio = 0.86f,
+        stiffness = 310f
     )
 }
 

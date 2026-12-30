@@ -287,7 +287,8 @@ private fun NoctisRoot(
     var rootBounds by remember { mutableStateOf(Rect.Zero) }
     var pendingOrigin by remember { mutableStateOf<Pair<CardLaunchOrigin, Long>?>(null) }
     val airborneCardKeyState = remember { mutableStateOf<String?>(null) }
-    var overlayContentReady by remember { mutableStateOf(false) }
+    val overlayVisibleState = remember { mutableStateOf(false) }
+    var activeStaggerCoord by remember { mutableStateOf<NoctisStaggerCoordinator?>(null) }
     var overlaySettled by remember { mutableStateOf(false) }
 
     var showHomeSettings by remember { mutableStateOf(false) }
@@ -317,7 +318,8 @@ private fun NoctisRoot(
             overlayStack.clear()
             activeOverlaySnapshot = null
             airborneCardKeyState.value = null
-            overlayContentReady = false
+            overlayVisibleState.value = false
+            activeStaggerCoord = null
             overlaySettled = false
             scope.launch { expandAnim.snapTo(0f) }
         }
@@ -343,21 +345,23 @@ private fun NoctisRoot(
                 route = route,
                 origin = origin
             )
+            val stagger = NoctisStaggerCoordinator(entry.id)
             overlayStack.add(entry)
             activeOverlaySnapshot = entry
-            airborneCardKeyState.value = origin?.key
-            overlayContentReady = false
+            activeStaggerCoord = stagger
+            overlayVisibleState.value = false
             overlaySettled = false
             expandJob?.cancel()
             expandJob = scope.launch {
                 expandAnim.snapTo(0f)
-                // Let Frame 0 render the lightweight GPU shared card shell at 120fps before mounting heavy screen content!
-                launch {
-                    withFrameNanos { }
-                    if (overlayStack.firstOrNull()?.id == entry.id) {
-                        overlayContentReady = true
-                    }
-                }
+                // Pre-mount & measure the destination screen invisibly for 2 frames so the heavy
+                // first-layout pass is 100% finished BEFORE the spring clock starts (ZERO dropped frames!).
+                withFrameNanos { }
+                withFrameNanos { }
+                if (overlayStack.firstOrNull()?.id != entry.id) return@launch
+                airborneCardKeyState.value = origin?.key
+                overlayVisibleState.value = true
+                stagger.triggerReveal()
                 expandAnim.animateTo(
                     targetValue = 1f,
                     animationSpec = NoctisMotion.expandSpring()
@@ -373,8 +377,10 @@ private fun NoctisRoot(
                 route = route,
                 origin = origin
             )
+            val stagger = NoctisStaggerCoordinator(entry.id).apply { triggerReveal() }
             overlayStack.add(entry)
             activeOverlaySnapshot = entry
+            activeStaggerCoord = stagger
         }
     }
 
@@ -403,7 +409,8 @@ private fun NoctisRoot(
                     if (overlayStack.isEmpty()) {
                         activeOverlaySnapshot = null
                         airborneCardKeyState.value = null
-                        overlayContentReady = false
+                        overlayVisibleState.value = false
+                        activeStaggerCoord = null
                     }
                 }
             }
@@ -466,7 +473,7 @@ private fun NoctisRoot(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = expandAnim.value.coerceIn(0f, 1f)
-                        val baseScale = 1f - 0.042f * p
+                        val baseScale = 1f - 0.06f * p
                         scaleX = baseScale
                         scaleY = baseScale
                     }
@@ -474,7 +481,7 @@ private fun NoctisRoot(
                         drawContent()
                         val p = expandAnim.value.coerceIn(0f, 1f)
                         if (p > 0.004f) {
-                            drawRect(Color.Black.copy(alpha = 0.42f * p))
+                            drawRect(Color.Black.copy(alpha = 0.46f * p))
                         }
                     }
             ) {
@@ -626,6 +633,7 @@ private fun NoctisRoot(
                             onClick = {}
                         )
                         .drawWithContent {
+                            if (!overlayVisibleState.value) return@drawWithContent
                             val p = expandAnim.value.coerceIn(0f, 1f)
                             if (p <= 0.002f && overlayStack.isEmpty()) return@drawWithContent
                             val w = size.width
@@ -637,14 +645,14 @@ private fun NoctisRoot(
                             val curR = lerpFloat(originCornerPx, 0f, p)
 
                             // Soft GPU elevation halo during flight (zero hardware shadow outline re-bake!)
-                            val haloAlpha = (0.28f * sin(p * PI).toFloat()).coerceIn(0f, 0.28f)
+                            val haloAlpha = (0.34f * sin(p * PI).toFloat()).coerceIn(0f, 0.34f)
                             if (haloAlpha > 0.01f) {
-                                val pad = 8.dp.toPx()
+                                val pad = 10.dp.toPx()
                                 drawRoundRect(
                                     color = Color.Black.copy(alpha = haloAlpha),
-                                    topLeft = Offset(curL - pad * 0.35f, curT + pad * 0.45f),
-                                    size = Size(curW + pad * 0.7f, curH + pad * 0.7f),
-                                    cornerRadius = CornerRadius(curR + pad * 0.4f, curR + pad * 0.4f)
+                                    topLeft = Offset(curL - pad * 0.4f, curT + pad * 0.55f),
+                                    size = Size(curW + pad * 0.8f, curH + pad * 0.8f),
+                                    cornerRadius = CornerRadius(curR + pad * 0.45f, curR + pad * 0.45f)
                                 )
                             }
 
@@ -659,7 +667,7 @@ private fun NoctisRoot(
                                 )
                             )
 
-                            val bgBlend = ((p - 0.06f) / 0.40f).coerceIn(0f, 1f)
+                            val bgBlend = ((p - 0.06f) / 0.38f).coerceIn(0f, 1f)
                             val shellColor = lerp(cardSurfaceColor, pageBgColor, bgBlend)
 
                             clipPath(clipPath) {
@@ -667,135 +675,141 @@ private fun NoctisRoot(
                                 this@drawWithContent.drawContent()
                             }
 
-                            val borderAlpha = ((1f - p) * 0.9f).coerceIn(0f, 1f)
+                            val borderAlpha = ((1f - p) * 0.92f).coerceIn(0f, 1f)
                             if (borderAlpha > 0.02f) {
                                 drawRoundRect(
                                     color = cardBorderColor.copy(alpha = borderAlpha),
                                     topLeft = Offset(curL, curT),
                                     size = Size(curW, curH),
                                     cornerRadius = CornerRadius(curR, curR),
-                                    style = Stroke(width = 0.75.dp.toPx())
+                                    style = Stroke(width = 0.8.dp.toPx())
                                 )
                             }
                         }
                 ) {
-                    if (overlayContentReady) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val p = expandAnim.value.coerceIn(0f, 1f)
-                                    alpha = ((p - 0.14f) / 0.36f).coerceIn(0f, 1f)
-                                    translationY = (1f - p) * 18.dp.toPx()
+                    // Destination Screen physically scales OUT OF the card on Open and SHRINKS BACK INTO
+                    // the card on Back (uniform scale = curW / rootW anchored at (curL, curT) -> ZERO guillotine crop!).
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                if (!overlayVisibleState.value) {
+                                    alpha = 0f
+                                    return@graphicsLayer
                                 }
-                        ) {
-                            Scaffold(
-                                containerColor = Color.Transparent,
-                                contentWindowInsets = WindowInsets.statusBars,
-                                snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-                                topBar = {
-                                    NoctisTopBar(
-                                        route = topOverlay.route,
-                                        isPrimaryScreen = false,
-                                        state = state,
-                                        vm = vm,
-                                        homeEditMode = false,
-                                        onSetHomeEditMode = {},
-                                        onOpenHomeSettings = {},
-                                        freezeHubTab = freezeHubTab,
-                                        onSelectFreezeTab = { tab ->
-                                            showFreezeToolsSheet = false
-                                            freezeHubTab = tab
-                                        },
-                                        onOpenFreezeTools = { showFreezeToolsSheet = true },
-                                        guide = overlayGuide,
-                                        showTipDot = showOverlayTip,
-                                        onOpenHelp = { g ->
-                                            RouteHelpRegistry.dismiss(context, g.key)
-                                            guideDismissVersion++
-                                            activeHelpGuide = g
-                                        },
-                                        onBack = { popBack() },
-                                        titleAlphaProvider = {
-                                            if (hasSharedHeader) {
-                                                ((expandAnim.value.coerceIn(0f, 1f) - 0.56f) / 0.32f).coerceIn(0f, 1f)
-                                            } else 1f
-                                        }
-                                    )
-                                }
-                            ) { subPadding ->
-                                val staggerCoord = remember(topOverlay.id) {
-                                    NoctisStaggerCoordinator(topOverlay.id)
-                                }
-                                CompositionLocalProvider(
-                                    LocalNoctisBottomInset provides navBarBottom,
-                                    LocalNoctisStagger provides staggerCoord
+                                val p = expandAnim.value.coerceIn(0f, 1f)
+                                val w = size.width.coerceAtLeast(1f)
+                                val curL = lerpFloat(localOrigin.left, 0f, p)
+                                val curT = lerpFloat(localOrigin.top, 0f, p)
+                                val curW = lerpFloat(localOrigin.width, w, p).coerceAtLeast(1f)
+                                val pageScale = (curW / w).coerceIn(0.32f, 1f)
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                translationX = curL
+                                translationY = curT
+                                scaleX = pageScale
+                                scaleY = pageScale
+                                alpha = ((p - 0.06f) / 0.30f).coerceIn(0f, 1f)
+                            }
+                    ) {
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            contentWindowInsets = WindowInsets.statusBars,
+                            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                            topBar = {
+                                NoctisTopBar(
+                                    route = topOverlay.route,
+                                    isPrimaryScreen = false,
+                                    state = state,
+                                    vm = vm,
+                                    homeEditMode = false,
+                                    onSetHomeEditMode = {},
+                                    onOpenHomeSettings = {},
+                                    freezeHubTab = freezeHubTab,
+                                    onSelectFreezeTab = { tab ->
+                                        showFreezeToolsSheet = false
+                                        freezeHubTab = tab
+                                    },
+                                    onOpenFreezeTools = { showFreezeToolsSheet = true },
+                                    guide = overlayGuide,
+                                    showTipDot = showOverlayTip,
+                                    onOpenHelp = { g ->
+                                        RouteHelpRegistry.dismiss(context, g.key)
+                                        guideDismissVersion++
+                                        activeHelpGuide = g
+                                    },
+                                    onBack = { popBack() },
+                                    titleAlphaProvider = { 1f }
+                                )
+                            }
+                        ) { subPadding ->
+                            CompositionLocalProvider(
+                                LocalNoctisBottomInset provides navBarBottom,
+                                LocalNoctisStagger provides activeStaggerCoord
+                            ) {
+                                NoctisSpringOverscrollBox(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(subPadding)
                                 ) {
-                                    NoctisSpringOverscrollBox(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(subPadding)
-                                    ) {
-                                        AnimatedContent(
-                                            targetState = topOverlay,
-                                            transitionSpec = {
-                                                val dur = NoctisMotion.TAB_SLIDE_MS
-                                                val ease = NoctisMotion.NonlinearEasing
-                                                if (overlayTransitionKind == NavTransitionKind.POP) {
-                                                    (slideInHorizontally(tween(dur, easing = ease)) { -it / 7 } +
-                                                        fadeIn(tween(dur, easing = ease)))
-                                                        .togetherWith(
-                                                            slideOutHorizontally(tween(dur, easing = ease)) { it / 5 } +
-                                                                fadeOut(tween(dur - 40, easing = ease))
-                                                        )
-                                                } else {
-                                                    (slideInHorizontally(tween(dur, easing = ease)) { it / 5 } +
-                                                        fadeIn(tween(dur, easing = ease)))
-                                                        .togetherWith(
-                                                            slideOutHorizontally(tween(dur, easing = ease)) { -it / 7 } +
-                                                                fadeOut(tween(dur - 40, easing = ease))
-                                                        )
-                                                }
-                                            },
-                                            label = "noctis_overlay_nested_transition"
-                                        ) { entry ->
-                                            NoctisRouteContent(
-                                                route = entry.route,
-                                                state = state,
-                                                vm = vm,
-                                                onNavigate = ::navigate,
-                                                onPopBack = ::popBack,
-                                                homeEditMode = false,
-                                                showHomeSettings = false,
-                                                onSetShowHomeSettings = {},
-                                                freezeHubTab = freezeHubTab,
-                                                showFreezeToolsSheet = showFreezeToolsSheet,
-                                                onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
-                                            )
-                                        }
-
-                                        AnimatedVisibility(
-                                            visible = overlaySettled && overlayGuide != null && showOverlayTip && activeHelpGuide == null && !state.loading,
-                                            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
-                                            exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 4.dp, end = 12.dp)
-                                        ) {
-                                            if (overlayGuide != null) {
-                                                NoctisTopHelpTipPopover(
-                                                    guide = overlayGuide,
-                                                    onShowDetail = {
-                                                        RouteHelpRegistry.dismiss(context, overlayGuide.key)
-                                                        guideDismissVersion++
-                                                        activeHelpGuide = overlayGuide
-                                                    },
-                                                    onDismiss = {
-                                                        RouteHelpRegistry.dismiss(context, overlayGuide.key)
-                                                        guideDismissVersion++
-                                                    }
-                                                )
+                                    AnimatedContent(
+                                        targetState = topOverlay,
+                                        transitionSpec = {
+                                            val dur = NoctisMotion.TAB_SLIDE_MS
+                                            val ease = NoctisMotion.NonlinearEasing
+                                            if (overlayTransitionKind == NavTransitionKind.POP) {
+                                                (slideInHorizontally(tween(dur, easing = ease)) { -it / 7 } +
+                                                    fadeIn(tween(dur, easing = ease)))
+                                                    .togetherWith(
+                                                        slideOutHorizontally(tween(dur, easing = ease)) { it / 5 } +
+                                                            fadeOut(tween(dur - 40, easing = ease))
+                                                    )
+                                            } else {
+                                                (slideInHorizontally(tween(dur, easing = ease)) { it / 5 } +
+                                                    fadeIn(tween(dur, easing = ease)))
+                                                    .togetherWith(
+                                                        slideOutHorizontally(tween(dur, easing = ease)) { -it / 7 } +
+                                                            fadeOut(tween(dur - 40, easing = ease))
+                                                    )
                                             }
+                                        },
+                                        label = "noctis_overlay_nested_transition"
+                                    ) { entry ->
+                                        NoctisRouteContent(
+                                            route = entry.route,
+                                            state = state,
+                                            vm = vm,
+                                            onNavigate = ::navigate,
+                                            onPopBack = ::popBack,
+                                            homeEditMode = false,
+                                            showHomeSettings = false,
+                                            onSetShowHomeSettings = {},
+                                            freezeHubTab = freezeHubTab,
+                                            showFreezeToolsSheet = showFreezeToolsSheet,
+                                            onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
+                                        )
+                                    }
+
+                                    AnimatedVisibility(
+                                        visible = overlaySettled && overlayGuide != null && showOverlayTip && activeHelpGuide == null && !state.loading,
+                                        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
+                                        exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 4.dp, end = 12.dp)
+                                    ) {
+                                        if (overlayGuide != null) {
+                                            NoctisTopHelpTipPopover(
+                                                guide = overlayGuide,
+                                                onShowDetail = {
+                                                    RouteHelpRegistry.dismiss(context, overlayGuide.key)
+                                                    guideDismissVersion++
+                                                    activeHelpGuide = overlayGuide
+                                                },
+                                                onDismiss = {
+                                                    RouteHelpRegistry.dismiss(context, overlayGuide.key)
+                                                    guideDismissVersion++
+                                                }
+                                            )
                                         }
                                     }
                                 }
@@ -803,7 +817,8 @@ private fun NoctisRoot(
                         }
                     }
 
-                    // Pure GPU Shared Element Flight Header (ZERO per-frame recomposition or layout!)
+                    // Shared Source Card Preview: smoothly cross-fades OUT as the page scales up on Open,
+                    // and cross-fades BACK IN as the shrinking page lands right into its original card slot!
                     val sharedOrigin = rootOverlay.origin
                     if (hasSharedHeader && sharedOrigin != null) {
                         val resolvedTint = if (sharedOrigin.iconTint == Color.Unspecified) {
@@ -815,16 +830,18 @@ private fun NoctisRoot(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
                                 .graphicsLayer {
+                                    if (!overlayVisibleState.value) {
+                                        alpha = 0f
+                                        return@graphicsLayer
+                                    }
                                     val p = expandAnim.value.coerceIn(0f, 1f)
-                                    val headerAlpha = (1f - ((p - 0.56f) / 0.28f).coerceIn(0f, 1f))
-                                    alpha = headerAlpha
-                                    val startX = localOrigin.left + 14.dp.toPx()
-                                    val startY = localOrigin.top + 14.dp.toPx()
-                                    val endX = 68.dp.toPx()
-                                    val endY = statusBarTopPx + 18.dp.toPx()
-                                    translationX = lerpFloat(startX, endX, p)
-                                    translationY = lerpFloat(startY, endY, p)
-                                    val sc = lerpFloat(1.0f, 1.10f, p)
+                                    val previewAlpha = (1f - p * 3.1f).coerceIn(0f, 1f)
+                                    alpha = previewAlpha
+                                    val curL = lerpFloat(localOrigin.left, 0f, p)
+                                    val curT = lerpFloat(localOrigin.top, 0f, p)
+                                    translationX = curL + 14.dp.toPx()
+                                    translationY = curT + 14.dp.toPx()
+                                    val sc = 1f + 0.16f * p
                                     scaleX = sc
                                     scaleY = sc
                                     transformOrigin = TransformOrigin(0f, 0f)
@@ -836,14 +853,6 @@ private fun NoctisRoot(
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
-                                        .graphicsLayer {
-                                            val p = expandAnim.value.coerceIn(0f, 1f)
-                                            val iconA = (1f - ((p - 0.20f) / 0.40f).coerceIn(0f, 1f))
-                                            alpha = iconA
-                                            val s = 0.78f + 0.22f * iconA
-                                            scaleX = s
-                                            scaleY = s
-                                        }
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                                     contentAlignment = Alignment.Center
@@ -871,11 +880,7 @@ private fun NoctisRoot(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.graphicsLayer {
-                                            val p = expandAnim.value.coerceIn(0f, 1f)
-                                            alpha = (1f - p * 2.6f).coerceIn(0f, 1f)
-                                        }
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
