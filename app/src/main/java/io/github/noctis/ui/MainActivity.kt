@@ -185,6 +185,7 @@ import io.github.noctis.ui.screens.TaskCleanScreen
 import io.github.noctis.ui.screens.ToolboxScreen
 import io.github.noctis.ui.screens.TrafficMonitorScreen
 import io.github.noctis.ui.screens.TrampolineScreen
+import io.github.noctis.ui.screens.ClipboardPrivacyScreen
 import io.github.noctis.ui.screens.VirtualGalleryScreen
 import io.github.noctis.ui.screens.WakeLockScreen
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
@@ -1460,6 +1461,7 @@ private fun NoctisRouteContent(
 
         // 隐私
         FeatureRoute.VIRTUAL_GALLERY -> VirtualGalleryScreen(state, vm)
+        FeatureRoute.CLIPBOARD_PRIVACY -> ClipboardPrivacyScreen(state, vm)
         FeatureRoute.PRIVACY_SHIELD_HUB -> PrivacyShieldHubScreen(state, vm)
         FeatureRoute.PRIVACY_CHEAT -> PrivacyCheatScreen(state, vm)
         FeatureRoute.APP_OPS -> AppOpsStandaloneScreen(state, vm)

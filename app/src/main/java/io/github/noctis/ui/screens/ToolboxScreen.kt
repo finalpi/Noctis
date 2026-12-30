@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -194,6 +195,16 @@ fun ToolboxScreen(
                     keywords = "虚拟相册 截图 照片 隐私 相册隔离 gallery photo",
                     icon = Icons.Outlined.PhotoLibrary
                 ) { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
+                ToolTile(
+                    title = "剪贴板隐私",
+                    subtitle = if (cfg.clipboardGuardEnabled) {
+                        "白名单 ${cfg.clipboardWhitelistPkgs.size} · ${cfg.clipboardPrivacyMode.label}"
+                    } else {
+                        "白名单锁屏放行 · 隐私拦截 · 定时清空"
+                    },
+                    keywords = "剪贴板 剪切板 白名单 锁屏 验证码 截图 unic 隐私 自动清空 审计 clipboard whitelist privacy",
+                    icon = Icons.Outlined.ContentPaste
+                ) { onNavigate(FeatureRoute.CLIPBOARD_PRIVACY) },
                 ToolTile(
                     title = "应用锁",
                     subtitle = if (cfg.appLockPkgs.isNotEmpty()) "${cfg.appLockPkgs.size} 个已加锁" else "指纹 / PIN 验证",

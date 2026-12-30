@@ -119,6 +119,17 @@ object RouteHelpRegistry {
                 "推荐搭配：在 Android 14–17 系统权限中将微信/TG 设为「仅允许访问选定的照片」，系统原生隔离更彻底，Noctis 会自动动态放行截图与 NoctisShare。"
             )
         )
+        FeatureRoute.CLIPBOARD_PRIVACY -> RouteGuide(
+            key = "clipboard_privacy",
+            title = "剪贴板隐私与白名单说明",
+            brief = "在系统层 Hook ClipboardService：既放行可信应用后台/锁屏读写，又防止第三方应用偷读剪贴板。",
+            bullets = listOf(
+                "白名单放行：把 Unic、验证码自动复制工具或剪贴板管理工具加入白名单并开启「锁屏读写与监听」后，即使处于后台或锁屏界面也能正常写入验证码、接收变更回调并读取文字与截图 URI。",
+                "隐私拦截：可在「白名单放行」「拦截禁止名单」与「严格仅白名单」之间自由切换；严格模式会自动豁免系统核心组件与当前默认输入法。",
+                "自动清空：支持复制后延时清空与息屏/锁屏延时清空；锁屏后新复制的验证码不会受到锁屏前旧清空任务影响。",
+                "隐私审计：所有访问与拦截记录仅保存包名、动作和策略结果，绝不落盘任何剪贴板明文内容；首次开启后需重启一次激活系统框架 Hook。"
+            )
+        )
         FeatureRoute.DUAL_APPS -> RouteGuide(
             key = "dual_apps",
             title = "经典双开与风控提示",

@@ -50,7 +50,9 @@ object LanConfigPatcher {
         "lightOnNotificationPkgs",
         "imRelayPkgs",
         "virtualGalleryWhitelistPkgs",
-        "virtualGalleryTargetPkgs"
+        "virtualGalleryTargetPkgs",
+        "clipboardWhitelistPkgs",
+        "clipboardBlockReadPkgs"
     )
 
     fun replaceFull(rawJson: String, nowMs: Long = System.currentTimeMillis()): Result<LanConfigApplyResult> {

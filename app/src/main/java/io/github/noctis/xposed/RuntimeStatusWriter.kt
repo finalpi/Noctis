@@ -3,6 +3,7 @@ package io.github.noctis.xposed
 import android.os.Handler
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.AudioFocusRecord
+import io.github.noctis.model.ClipboardAuditRecord
 import io.github.noctis.model.NotificationRecord
 import io.github.noctis.model.PrivacyCheatRecord
 import io.github.noctis.model.PrivacyOpEvent
@@ -26,6 +27,7 @@ class RuntimeStatusWriter(
     private val startRecords = ArrayDeque<StartBlockRecord>(MAX_SUB_RECORDS)
     private val privacyEvents = ArrayDeque<PrivacyOpEvent>(MAX_SUB_RECORDS)
     private val cheatRecords = ArrayDeque<PrivacyCheatRecord>(MAX_SUB_RECORDS)
+    private val clipboardRecords = ArrayDeque<ClipboardAuditRecord>(MAX_SUB_RECORDS)
     private val notifications = ArrayDeque<NotificationRecord>(MAX_SUB_RECORDS)
     private val audioHistory = ArrayDeque<AudioFocusRecord>(MAX_SUB_RECORDS)
     private val heldWakeLocks = LinkedHashSet<String>()
@@ -48,6 +50,8 @@ class RuntimeStatusWriter(
     private var shortcutFilterCount = 0
     private var profileTriggerCount = 0
     private var standbyCount = 0
+    private var clipboardBlockedCount = 0
+    private var clipboardWhitelistPassCount = 0
 
     @Volatile
     private var flushHandler: Handler? = null
@@ -149,6 +153,29 @@ class RuntimeStatusWriter(
         scheduleFlush()
     }
 
+    fun recordClipboardAudit(pkg: String, userId: Int, action: String, outcome: String, logRecord: Boolean = true) {
+        synchronized(lock) {
+            if (outcome.startsWith("blocked")) clipboardBlockedCount++
+            else if (outcome.startsWith("whitelist")) clipboardWhitelistPassCount++
+            if (logRecord) {
+                val head = clipboardRecords.peekFirst()
+                val now = System.currentTimeMillis()
+                if (head != null &&
+                    head.packageName == pkg &&
+                    head.userId == userId &&
+                    head.action == action &&
+                    head.outcome == outcome &&
+                    (now - head.timestampMs) < 2500L
+                ) {
+                    return
+                }
+                if (clipboardRecords.size >= MAX_SUB_RECORDS) clipboardRecords.removeLast()
+                clipboardRecords.addFirst(ClipboardAuditRecord(now, pkg, userId, action, outcome))
+            }
+        }
+        scheduleFlush()
+    }
+
     fun recordNotification(pkg: String, userId: Int, title: String, text: String) {
         synchronized(lock) {
             if (notifications.size >= MAX_SUB_RECORDS) notifications.removeLast()
@@ -222,6 +249,8 @@ class RuntimeStatusWriter(
             shortcutFilterCount = shortcutFilterCount,
             profileTriggerCount = profileTriggerCount,
             standbyCount = standbyCount,
+            clipboardBlockedCount = clipboardBlockedCount,
+            clipboardWhitelistPassCount = clipboardWhitelistPassCount,
             heldWakeLocks = ArrayList(heldWakeLocks),
             seenWakelocks = ArrayList(seenWakelocks),
             seenAlarms = ArrayList(seenAlarms),
@@ -229,6 +258,7 @@ class RuntimeStatusWriter(
             startRecords = ArrayList(startRecords),
             privacyEvents = ArrayList(privacyEvents),
             cheatRecords = ArrayList(cheatRecords),
+            clipboardRecords = ArrayList(clipboardRecords),
             notifications = ArrayList(notifications),
             audioFocusHistory = ArrayList(audioHistory),
             events = ArrayList(events)
@@ -283,6 +313,7 @@ class RuntimeStatusWriter(
         const val EVENT_PROFILE = "PROFILE"
         const val EVENT_STANDBY = "STANDBY"
         const val EVENT_IM_RELAY = "IM_RELAY"
+        const val EVENT_CLIPBOARD = "CLIPBOARD"
         const val EVENT_SYSTEM = "SYSTEM"
     }
 }

@@ -121,6 +121,17 @@ class SystemServerEngine(
         registerHook = ::registerHook
     )
 
+    private val clipboardHooks = ClipboardHooks(
+        xposed = xposed,
+        classLoader = classLoader,
+        bridge = bridge,
+        statusWriter = statusWriter,
+        configProvider = { config },
+        contextProvider = { systemContext },
+        handlerProvider = { workerHandler },
+        registerHook = ::registerHook
+    )
+
     private val extensionHooks = ExtensionHooks(
         xposed = xposed,
         classLoader = classLoader,
@@ -240,6 +251,7 @@ class SystemServerEngine(
         installCoreHooks()
         systemIpc.installTransportHook()
         privacyHooks.installAll()
+        clipboardHooks.installAll()
         extensionHooks.installAll()
         // If loaded via hot-reload after boot (AMS.systemReady already finished), bootstrap immediately
         if (amsInstance == null) {
@@ -270,6 +282,7 @@ class SystemServerEngine(
             if (ctx != null && rcv != null) ctx.unregisterReceiver(rcv)
         }
         pendingStandbyRunnables.clear()
+        clipboardHooks.destroy()
         trafficOverlay.destroy()
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
@@ -1939,11 +1952,13 @@ class SystemServerEngine(
         if (cfg.profileEnabled) {
             profileExecutor.dispatch(ProfileTrigger.SCREEN_OFF)
         }
+        clipboardHooks.onScreenOff()
         handler.postDelayed({ telemetry.flushCheckpointIfDirty() }, 1200L)
     }
 
     private fun onScreenOn() {
         screenOffForegroundPkg = null
+        clipboardHooks.onScreenOn()
         readBatterySnapshot()?.let { (pct, plugged) ->
             telemetry.onScreenOnBatterySnapshot(pct, plugged)
         }

@@ -178,6 +178,18 @@ data class NoctisConfig(
     val homeWidgets: List<HomeWidgetId> = HomeWidgetId.DEFAULT_ORDER,
     val homeWideWidgets: Set<HomeWidgetId> = emptySet(),
 
+    // 27. Clipboard Privacy & Whitelist (剪贴板白名单 / 锁屏读写放行 / 隐私拦截 / 自动清空 / 审计)
+    val clipboardGuardEnabled: Boolean = false,
+    val clipboardPrivacyMode: ClipboardPrivacyMode = ClipboardPrivacyMode.BLOCK_BLACKLIST,
+    val clipboardAllowLockscreenForWhitelist: Boolean = true,
+    val clipboardHideToastForWhitelist: Boolean = true,
+    val clipboardAutoClearAfterCopySeconds: Int = 0,
+    val clipboardClearOnScreenOffEnabled: Boolean = false,
+    val clipboardClearOnScreenOffDelaySeconds: Int = 15,
+    val clipboardAuditEnabled: Boolean = true,
+    val clipboardWhitelistPkgs: Set<UserPkg> = emptySet(),
+    val clipboardBlockReadPkgs: Set<UserPkg> = emptySet(),
+
     val updatedAtMs: Long = 0L
 ) {
     fun effectiveEnableOnLaunchPkgs(): Set<UserPkg> =
@@ -920,5 +932,37 @@ object PolicyEngine {
                 rule.trigger == trigger &&
                 (rule.matchPackage == "*" || rule.matchPackage.isBlank() || rule.matchPackage == eventPackage)
         }
+    }
+
+    enum class ClipboardDecision {
+        DEFAULT,
+        ALLOW_WHITELIST,
+        BLOCK_READ
+    }
+
+    fun evaluateClipboardAccess(
+        config: NoctisConfig,
+        target: UserPkg,
+        isWrite: Boolean,
+        isDefaultIme: Boolean = false
+    ): ClipboardDecision {
+        if (!config.clipboardGuardEnabled) return ClipboardDecision.DEFAULT
+        if (isProtectedCorePackage(target.packageName)) return ClipboardDecision.DEFAULT
+        val inWhitelist = target in config.clipboardWhitelistPkgs ||
+            config.clipboardWhitelistPkgs.any { it.userId == 0 && it.packageName == target.packageName && target.userId == 0 }
+        if (inWhitelist) return ClipboardDecision.ALLOW_WHITELIST
+        if (isWrite) return ClipboardDecision.DEFAULT
+        return when (config.clipboardPrivacyMode) {
+            ClipboardPrivacyMode.WHITELIST_ONLY -> ClipboardDecision.DEFAULT
+            ClipboardPrivacyMode.BLOCK_BLACKLIST ->
+                if (target in config.clipboardBlockReadPkgs) ClipboardDecision.BLOCK_READ else ClipboardDecision.DEFAULT
+            ClipboardPrivacyMode.STRICT_WHITELIST ->
+                if (isDefaultIme) ClipboardDecision.DEFAULT else ClipboardDecision.BLOCK_READ
+        }
+    }
+
+    fun shouldHideClipboardAccessToast(config: NoctisConfig, target: UserPkg): Boolean {
+        if (!config.clipboardGuardEnabled || !config.clipboardHideToastForWhitelist) return false
+        return target in config.clipboardWhitelistPkgs
     }
 }

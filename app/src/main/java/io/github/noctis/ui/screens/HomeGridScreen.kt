@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloseFullscreen
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.Lan
@@ -502,7 +503,7 @@ fun HomeGridScreen(
                                             icon = widgetIconFor(widgetId),
                                             iconTint = when (widgetId) {
                                                 HomeWidgetId.SYSTEM_TELEMETRY -> heroAccent
-                                                HomeWidgetId.STAT_VIRTUAL_GALLERY, HomeWidgetId.STAT_MEMORY_OPT -> ext.emerald
+                                                HomeWidgetId.STAT_VIRTUAL_GALLERY, HomeWidgetId.STAT_CLIPBOARD, HomeWidgetId.STAT_MEMORY_OPT -> ext.emerald
                                                 HomeWidgetId.STAT_FREEZE, HomeWidgetId.STAT_TRAFFIC, HomeWidgetId.QUICK_FREEZE, HomeWidgetId.QUICK_BOOST -> ext.frost
                                                 else -> Color.Unspecified
                                             }
@@ -792,6 +793,31 @@ fun HomeGridScreen(
                                 onClick = {
                                     longPressWidget = null
                                     onNavigate(FeatureRoute.VIRTUAL_GALLERY)
+                                }
+                            )
+                        }
+                    }
+
+                    HomeWidgetId.STAT_CLIPBOARD -> {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            NoctisSwitchRow(
+                                title = "启用剪贴板隐私与白名单",
+                                checked = cfg.clipboardGuardEnabled,
+                                onCheckedChange = { v -> vm.updateConfig { it.copy(clipboardGuardEnabled = v) } }
+                            )
+                            NoctisDivider(Modifier.padding(horizontal = 14.dp))
+                            NoctisSwitchRow(
+                                title = "允许白名单在锁屏读写与监听",
+                                checked = cfg.clipboardAllowLockscreenForWhitelist,
+                                onCheckedChange = { v -> vm.updateConfig { it.copy(clipboardAllowLockscreenForWhitelist = v) } }
+                            )
+                            NoctisDivider(Modifier.padding(horizontal = 14.dp))
+                            NoctisActionRow(
+                                title = "打开剪贴板隐私配置",
+                                icon = Icons.Outlined.ContentPaste,
+                                onClick = {
+                                    longPressWidget = null
+                                    onNavigate(FeatureRoute.CLIPBOARD_PRIVACY)
                                 }
                             )
                         }
@@ -1329,6 +1355,27 @@ private fun RenderHomeWidgetCard(
             )
         }
 
+        HomeWidgetId.STAT_CLIPBOARD -> {
+            AdaptiveDashboardCard(
+                isFullWidth = full,
+                title = "剪贴板隐私",
+                subtitle = if (cfg.clipboardGuardEnabled) {
+                    "${cfg.clipboardPrivacyMode.label} · 禁读 ${cfg.clipboardBlockReadPkgs.size}"
+                } else {
+                    "白名单锁屏放行与隐私防护"
+                },
+                metricText = if (cfg.clipboardGuardEnabled) "白名单 ${cfg.clipboardWhitelistPkgs.size}" else "未开启",
+                metricColor = if (cfg.clipboardGuardEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Outlined.ContentPaste,
+                iconTint = if (cfg.clipboardGuardEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                primaryProgress = if (cfg.clipboardGuardEnabled) 1f else 0f,
+                primaryBarColor = ext.emerald,
+                enabled = !editMode,
+                onClick = { onNavigate(FeatureRoute.CLIPBOARD_PRIVACY) },
+                onLongClick = { onLongPress(HomeWidgetId.STAT_CLIPBOARD) }
+            )
+        }
+
         HomeWidgetId.STAT_TRAFFIC -> {
             val snap = state.trafficSnapshot
             val down = snap?.rxBytesPerSec ?: 0L
@@ -1419,6 +1466,7 @@ private fun widgetIconFor(id: HomeWidgetId): ImageVector = when (id) {
     HomeWidgetId.STAT_PROCESS -> Icons.Outlined.Memory
     HomeWidgetId.STAT_BG_CONTROL -> Icons.Outlined.PauseCircleOutline
     HomeWidgetId.STAT_VIRTUAL_GALLERY -> Icons.Outlined.Shield
+    HomeWidgetId.STAT_CLIPBOARD -> Icons.Outlined.ContentPaste
     HomeWidgetId.STAT_TRAFFIC -> Icons.Outlined.Speed
     HomeWidgetId.STAT_MEMORY_OPT -> Icons.Outlined.Memory
     HomeWidgetId.STAT_INSIGHTS -> Icons.Outlined.Insights

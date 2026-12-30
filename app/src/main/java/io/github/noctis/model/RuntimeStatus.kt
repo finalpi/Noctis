@@ -47,6 +47,18 @@ data class PrivacyCheatRecord(
     val spoofedValue: String
 )
 
+/**
+ * Privacy-safe clipboard audit record: stores ONLY package, action and policy outcome —
+ * NEVER stores any clipboard text, URI or content!
+ */
+data class ClipboardAuditRecord(
+    val timestampMs: Long,
+    val packageName: String,
+    val userId: Int,
+    val action: String,   // read / write / listen / auto_clear
+    val outcome: String   // whitelist_bg / whitelist_lock / blocked_blacklist / blocked_strict / cleared_copy / cleared_screen_off
+)
+
 data class RuntimeStatus(
     val active: Boolean = false,
     val frameworkName: String = "",
@@ -71,6 +83,8 @@ data class RuntimeStatus(
     val shortcutFilterCount: Int = 0,
     val profileTriggerCount: Int = 0,
     val standbyCount: Int = 0,
+    val clipboardBlockedCount: Int = 0,
+    val clipboardWhitelistPassCount: Int = 0,
     val heldWakeLocks: List<String> = emptyList(),
     val seenWakelocks: List<String> = emptyList(),
     val seenAlarms: List<String> = emptyList(),
@@ -78,6 +92,7 @@ data class RuntimeStatus(
     val startRecords: List<StartBlockRecord> = emptyList(),
     val privacyEvents: List<PrivacyOpEvent> = emptyList(),
     val cheatRecords: List<PrivacyCheatRecord> = emptyList(),
+    val clipboardRecords: List<ClipboardAuditRecord> = emptyList(),
     val notifications: List<NotificationRecord> = emptyList(),
     val audioFocusHistory: List<AudioFocusRecord> = emptyList(),
     val events: List<RuntimeEvent> = emptyList()

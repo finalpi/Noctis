@@ -1,0 +1,136 @@
+package io.github.noctis
+
+import io.github.noctis.config.ConfigCodec
+import io.github.noctis.config.LanConfigPatcher
+import io.github.noctis.model.ClipboardAuditRecord
+import io.github.noctis.model.ClipboardPrivacyMode
+import io.github.noctis.model.NoctisConfig
+import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.RuntimeStatus
+import io.github.noctis.model.UserPkg
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClipboardPolicyTest {
+
+    private val unic = UserPkg(0, "com.example.unic")
+    private val otpTool = UserPkg(0, "com.example.smscode")
+    private val taobao = UserPkg(0, "com.taobao.taobao")
+    private val normalApp = UserPkg(0, "com.example.reader")
+    private val ime = UserPkg(0, "com.google.android.inputmethod.latin")
+
+    @Test
+    fun disabledGuardAlwaysReturnsDefault() {
+        val cfg = NoctisConfig(
+            clipboardGuardEnabled = false,
+            clipboardPrivacyMode = ClipboardPrivacyMode.STRICT_WHITELIST,
+            clipboardWhitelistPkgs = setOf(unic),
+            clipboardBlockReadPkgs = setOf(taobao)
+        )
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, unic, isWrite = false))
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, taobao, isWrite = false))
+        assertFalse(PolicyEngine.shouldHideClipboardAccessToast(cfg, unic))
+    }
+
+    @Test
+    fun blockBlacklistModeAllowsWhitelistReadWriteAndBlocksBlacklistReadOnly() {
+        val cfg = NoctisConfig(
+            clipboardGuardEnabled = true,
+            clipboardPrivacyMode = ClipboardPrivacyMode.BLOCK_BLACKLIST,
+            clipboardWhitelistPkgs = setOf(unic, otpTool),
+            clipboardBlockReadPkgs = setOf(taobao),
+            clipboardHideToastForWhitelist = true
+        )
+        // Whitelist gets bypass on both read and write (e.g. Unic sync & lockscreen OTP auto-copy)
+        assertEquals(PolicyEngine.ClipboardDecision.ALLOW_WHITELIST, PolicyEngine.evaluateClipboardAccess(cfg, unic, isWrite = false))
+        assertEquals(PolicyEngine.ClipboardDecision.ALLOW_WHITELIST, PolicyEngine.evaluateClipboardAccess(cfg, otpTool, isWrite = true))
+        assertTrue(PolicyEngine.shouldHideClipboardAccessToast(cfg, unic))
+
+        // Blacklist read is blocked, write remains system default
+        assertEquals(PolicyEngine.ClipboardDecision.BLOCK_READ, PolicyEngine.evaluateClipboardAccess(cfg, taobao, isWrite = false))
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, taobao, isWrite = true))
+
+        // Unlisted app follows system default
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, normalApp, isWrite = false))
+        assertFalse(PolicyEngine.shouldHideClipboardAccessToast(cfg, normalApp))
+    }
+
+    @Test
+    fun strictWhitelistModeProtectsDefaultImeAndCorePackages() {
+        val cfg = NoctisConfig(
+            clipboardGuardEnabled = true,
+            clipboardPrivacyMode = ClipboardPrivacyMode.STRICT_WHITELIST,
+            clipboardWhitelistPkgs = setOf(unic)
+        )
+        assertEquals(PolicyEngine.ClipboardDecision.ALLOW_WHITELIST, PolicyEngine.evaluateClipboardAccess(cfg, unic, isWrite = false))
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, ime, isWrite = false, isDefaultIme = true))
+        assertEquals(PolicyEngine.ClipboardDecision.BLOCK_READ, PolicyEngine.evaluateClipboardAccess(cfg, normalApp, isWrite = false, isDefaultIme = false))
+        assertEquals(PolicyEngine.ClipboardDecision.DEFAULT, PolicyEngine.evaluateClipboardAccess(cfg, UserPkg(0, "com.android.systemui"), isWrite = false))
+    }
+
+    @Test
+    fun configCodecAndStatusRoundTripPreservesClipboardFields() {
+        val original = NoctisConfig(
+            clipboardGuardEnabled = true,
+            clipboardPrivacyMode = ClipboardPrivacyMode.STRICT_WHITELIST,
+            clipboardAllowLockscreenForWhitelist = true,
+            clipboardHideToastForWhitelist = false,
+            clipboardAutoClearAfterCopySeconds = 60,
+            clipboardClearOnScreenOffEnabled = true,
+            clipboardClearOnScreenOffDelaySeconds = 15,
+            clipboardAuditEnabled = true,
+            clipboardWhitelistPkgs = setOf(unic, otpTool),
+            clipboardBlockReadPkgs = setOf(taobao)
+        )
+        val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(original))
+        assertEquals(original.clipboardGuardEnabled, decoded.clipboardGuardEnabled)
+        assertEquals(original.clipboardPrivacyMode, decoded.clipboardPrivacyMode)
+        assertEquals(original.clipboardAllowLockscreenForWhitelist, decoded.clipboardAllowLockscreenForWhitelist)
+        assertEquals(original.clipboardHideToastForWhitelist, decoded.clipboardHideToastForWhitelist)
+        assertEquals(original.clipboardAutoClearAfterCopySeconds, decoded.clipboardAutoClearAfterCopySeconds)
+        assertEquals(original.clipboardClearOnScreenOffEnabled, decoded.clipboardClearOnScreenOffEnabled)
+        assertEquals(original.clipboardClearOnScreenOffDelaySeconds, decoded.clipboardClearOnScreenOffDelaySeconds)
+        assertEquals(original.clipboardAuditEnabled, decoded.clipboardAuditEnabled)
+        assertEquals(original.clipboardWhitelistPkgs, decoded.clipboardWhitelistPkgs)
+        assertEquals(original.clipboardBlockReadPkgs, decoded.clipboardBlockReadPkgs)
+
+        val status = RuntimeStatus(
+            active = true,
+            clipboardBlockedCount = 7,
+            clipboardWhitelistPassCount = 12,
+            clipboardRecords = listOf(
+                ClipboardAuditRecord(1700000000000L, unic.packageName, 0, "read", "whitelist_lock"),
+                ClipboardAuditRecord(1700000005000L, taobao.packageName, 0, "read", "blocked_blacklist")
+            )
+        )
+        val decodedStatus = ConfigCodec.decodeStatus(ConfigCodec.encodeStatus(status))
+        assertEquals(7, decodedStatus.clipboardBlockedCount)
+        assertEquals(12, decodedStatus.clipboardWhitelistPassCount)
+        assertEquals(2, decodedStatus.clipboardRecords.size)
+        assertEquals("whitelist_lock", decodedStatus.clipboardRecords[0].outcome)
+        assertEquals("blocked_blacklist", decodedStatus.clipboardRecords[1].outcome)
+    }
+
+    @Test
+    fun lanConfigPatcherSupportsIncrementalClipboardLists() {
+        val base = NoctisConfig(
+            clipboardGuardEnabled = true,
+            clipboardWhitelistPkgs = setOf(unic)
+        )
+        val patch = """
+            {
+              "clipboardPrivacyMode": "BLOCK_BLACKLIST",
+              "add": {
+                "clipboardWhitelistPkgs": ["com.example.smscode"],
+                "clipboardBlockReadPkgs": ["com.taobao.taobao"]
+              }
+            }
+        """.trimIndent()
+        val applied = LanConfigPatcher.applySmartPatch(base, patch).getOrThrow().config
+        assertTrue(unic in applied.clipboardWhitelistPkgs)
+        assertTrue(otpTool in applied.clipboardWhitelistPkgs)
+        assertTrue(taobao in applied.clipboardBlockReadPkgs)
+    }
+}

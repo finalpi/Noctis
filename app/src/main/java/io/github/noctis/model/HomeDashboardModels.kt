@@ -46,6 +46,10 @@ enum class HomeWidgetId(
         title = "虚拟相册",
         subtitle = "相册沙盒守护状态与临时放行"
     ),
+    STAT_CLIPBOARD(
+        title = "剪贴板隐私",
+        subtitle = "白名单锁屏放行、隐私拦截与自动清空"
+    ),
     STAT_TRAFFIC(
         title = "流量悬浮窗",
         subtitle = "实时网速、今日用量与快捷开关"

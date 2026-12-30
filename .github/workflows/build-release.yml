@@ -131,7 +131,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - Noctis 本体自身更新免 Google Play 保护扫描：为 `installSelfUpdateFromFd` 补齐 `INSTALL_DISABLE_VERIFICATION` 与相关静默安装标志，并将 `PackageInstallerService` / `VerifyingSession` 校验豁免范围扩展至 `io.github.noctis` 本体及其代理应用（其他所有应用的安全扫描保持不变）。
+          - 新增「剪贴板隐私与白名单」模块（`system_server` 级 `ClipboardService` Hook）：支持给 Unic、验证码自动复制工具等白名单应用放行后台与锁屏读写/变更监听及图片截图 URI 授权，解决锁屏自动复制验证码与 Unic 后台/锁屏同步被系统拦截的问题。
+          - 支持剪贴板隐私拦截（白名单放行 / 拦截禁止名单 / 严格仅白名单可读，自动豁免系统核心与当前默认输入法），并支持隐藏白名单应用的系统「已从剪贴板粘贴」弹窗提示。
+          - 支持复制后延时自动清空与息屏/锁屏延时自动清空（内置代际保护，绝不误清锁屏后新复制的验证码），提供脱敏访问审计日志（不存明文）与首页可编辑卡片支持。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

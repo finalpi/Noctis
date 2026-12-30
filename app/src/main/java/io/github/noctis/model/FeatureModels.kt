@@ -59,6 +59,17 @@ enum class LaunchOtherAppMode(val label: String) {
     }
 }
 
+enum class ClipboardPrivacyMode(val label: String, val summary: String) {
+    WHITELIST_ONLY("白名单放行", "仅放行白名单后台/锁屏读写，其余走系统默认"),
+    BLOCK_BLACKLIST("拦截禁止名单", "白名单享后台/锁屏放行，禁止名单彻底无法读剪贴板"),
+    STRICT_WHITELIST("严格仅白名单", "除白名单、系统与默认输入法外，拦截所有其他应用读取");
+
+    companion object {
+        fun fromName(name: String?): ClipboardPrivacyMode =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: BLOCK_BLACKLIST
+    }
+}
+
 enum class ProfileTrigger(val label: String) {
     SCREEN_OFF("熄屏时"),
     SCREEN_ON("亮屏时"),

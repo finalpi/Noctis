@@ -20,6 +20,7 @@ enum class FeatureRoute(val title: String) {
 
     // 隐私
     VIRTUAL_GALLERY("虚拟相册"),
+    CLIPBOARD_PRIVACY("剪贴板隐私"),
     PRIVACY_SHIELD_HUB("隐匿与隐私防护"),
     PRIVACY_CHEAT("隐匿"),
     APP_OPS("权限管理"),

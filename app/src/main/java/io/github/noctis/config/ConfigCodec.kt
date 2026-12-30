@@ -3,6 +3,8 @@ package io.github.noctis.config
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
+import io.github.noctis.model.ClipboardAuditRecord
+import io.github.noctis.model.ClipboardPrivacyMode
 import io.github.noctis.model.CustomOptimizationTemplate
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
@@ -321,6 +323,18 @@ object ConfigCodec {
 
         obj.put("homeWidgets", JSONArray(HomeWidgetId.sanitize(config.homeWidgets).map { it.name }))
         obj.put("homeWideWidgets", JSONArray(config.homeWideWidgets.map { it.name }.sorted()))
+
+        obj.put("clipboardGuardEnabled", config.clipboardGuardEnabled)
+        obj.put("clipboardPrivacyMode", config.clipboardPrivacyMode.name)
+        obj.put("clipboardAllowLockscreenForWhitelist", config.clipboardAllowLockscreenForWhitelist)
+        obj.put("clipboardHideToastForWhitelist", config.clipboardHideToastForWhitelist)
+        obj.put("clipboardAutoClearAfterCopySeconds", config.clipboardAutoClearAfterCopySeconds.coerceIn(0, 3600))
+        obj.put("clipboardClearOnScreenOffEnabled", config.clipboardClearOnScreenOffEnabled)
+        obj.put("clipboardClearOnScreenOffDelaySeconds", config.clipboardClearOnScreenOffDelaySeconds.coerceIn(0, 300))
+        obj.put("clipboardAuditEnabled", config.clipboardAuditEnabled)
+        obj.put("clipboardWhitelistPkgs", encodePkgSet(config.clipboardWhitelistPkgs))
+        obj.put("clipboardBlockReadPkgs", encodePkgSet(config.clipboardBlockReadPkgs))
+
         obj.put("updatedAtMs", config.updatedAtMs)
         return obj.toString()
     }
@@ -674,6 +688,16 @@ object ConfigCodec {
                         }
                     }
                 },
+                clipboardGuardEnabled = obj.optBoolean("clipboardGuardEnabled", false),
+                clipboardPrivacyMode = ClipboardPrivacyMode.fromName(obj.optString("clipboardPrivacyMode")),
+                clipboardAllowLockscreenForWhitelist = obj.optBoolean("clipboardAllowLockscreenForWhitelist", true),
+                clipboardHideToastForWhitelist = obj.optBoolean("clipboardHideToastForWhitelist", true),
+                clipboardAutoClearAfterCopySeconds = obj.optInt("clipboardAutoClearAfterCopySeconds", 0).coerceIn(0, 3600),
+                clipboardClearOnScreenOffEnabled = obj.optBoolean("clipboardClearOnScreenOffEnabled", false),
+                clipboardClearOnScreenOffDelaySeconds = obj.optInt("clipboardClearOnScreenOffDelaySeconds", 15).coerceIn(0, 300),
+                clipboardAuditEnabled = obj.optBoolean("clipboardAuditEnabled", true),
+                clipboardWhitelistPkgs = decodePkgSet(obj.optJSONArray("clipboardWhitelistPkgs")),
+                clipboardBlockReadPkgs = decodePkgSet(obj.optJSONArray("clipboardBlockReadPkgs")),
                 updatedAtMs = obj.optLong("updatedAtMs", 0L)
             )
         } catch (_: Throwable) {
@@ -709,6 +733,8 @@ object ConfigCodec {
         obj.put("shortcutFilterCount", status.shortcutFilterCount)
         obj.put("profileTriggerCount", status.profileTriggerCount)
         obj.put("standbyCount", status.standbyCount)
+        obj.put("clipboardBlockedCount", status.clipboardBlockedCount)
+        obj.put("clipboardWhitelistPassCount", status.clipboardWhitelistPassCount)
 
         obj.put("heldWakeLocks", JSONArray(status.heldWakeLocks))
         obj.put("seenWakelocks", JSONArray(status.seenWakelocks))
@@ -741,6 +767,15 @@ object ConfigCodec {
             )
         }
         obj.put("cheatRecords", cheatArr)
+
+        val clipArr = JSONArray()
+        status.clipboardRecords.forEach { r ->
+            clipArr.put(
+                JSONObject().put("ts", r.timestampMs).put("pkg", r.packageName)
+                    .put("uid", r.userId).put("act", r.action).put("out", r.outcome)
+            )
+        }
+        obj.put("clipboardRecords", clipArr)
 
         val notifArr = JSONArray()
         status.notifications.forEach { n ->
@@ -813,6 +848,16 @@ object ConfigCodec {
                     )
                 }
             }
+            val clipRecs = mutableListOf<ClipboardAuditRecord>()
+            obj.optJSONArray("clipboardRecords")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    clipRecs += ClipboardAuditRecord(
+                        r.optLong("ts", 0L), r.optString("pkg", ""),
+                        r.optInt("uid", 0), r.optString("act", ""), r.optString("out", "")
+                    )
+                }
+            }
             val notifs = mutableListOf<NotificationRecord>()
             obj.optJSONArray("notifications")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -867,6 +912,8 @@ object ConfigCodec {
                 shortcutFilterCount = obj.optInt("shortcutFilterCount", 0),
                 profileTriggerCount = obj.optInt("profileTriggerCount", 0),
                 standbyCount = obj.optInt("standbyCount", 0),
+                clipboardBlockedCount = obj.optInt("clipboardBlockedCount", 0),
+                clipboardWhitelistPassCount = obj.optInt("clipboardWhitelistPassCount", 0),
                 heldWakeLocks = decodeStringList(obj.optJSONArray("heldWakeLocks")),
                 seenWakelocks = decodeStringList(obj.optJSONArray("seenWakelocks")),
                 seenAlarms = decodeStringList(obj.optJSONArray("seenAlarms")),
@@ -874,6 +921,7 @@ object ConfigCodec {
                 startRecords = startRecs,
                 privacyEvents = privEvents,
                 cheatRecords = cheatRecs,
+                clipboardRecords = clipRecs,
                 notifications = notifs,
                 audioFocusHistory = audioHist,
                 events = events
