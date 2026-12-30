@@ -613,9 +613,12 @@ object SystemRpcClient {
         )
     }
 
-    fun installProxyApk(context: Context, apkBytes: ByteArray): Pair<Boolean, String>? {
+    fun installProxyApk(context: Context, apkBytes: ByteArray, proxyPackageName: String = ""): Pair<Boolean, String>? {
         val res = call(context, NoctisRpcProtocol.CMD_INSTALL_PROXY_APK, Bundle().apply {
             putByteArray(NoctisRpcProtocol.KEY_APK_BYTES, apkBytes)
+            if (proxyPackageName.isNotBlank()) {
+                putString(NoctisRpcProtocol.KEY_PKG, proxyPackageName)
+            }
         }) ?: return null
         val ok = res.getBoolean(NoctisRpcProtocol.KEY_OK, false)
         return ok to res.getString(NoctisRpcProtocol.KEY_ERROR).orEmpty()

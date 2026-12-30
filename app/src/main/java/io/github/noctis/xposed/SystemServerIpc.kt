@@ -1045,7 +1045,11 @@ class SystemServerIpc(
     private fun handleInstallProxyApk(args: Bundle): Bundle {
         val bytes = args.getByteArray(NoctisRpcProtocol.KEY_APK_BYTES) ?: return errBundle("missing apk_bytes")
         if (bytes.size !in 1024..512_000) return errBundle("invalid proxy apk size: ${bytes.size}")
-        val (ok, detail) = bridge.installApkBytesSilently(contextProvider(), bytes)
+        val pkg = args.getString(NoctisRpcProtocol.KEY_PKG).orEmpty().trim()
+        if (pkg.isNotEmpty() && !pkg.startsWith("io.github.noctis.proxy.")) {
+            return errBundle("refusing non-proxy install: $pkg")
+        }
+        val (ok, detail) = bridge.installApkBytesSilently(contextProvider(), bytes, pkg)
         return if (ok) okBundle() else errBundle(detail)
     }
 

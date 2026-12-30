@@ -105,8 +105,8 @@ object ProxyAppManager {
             return ProxyInstallResult(false, "", error = "构建代理 APK 失败: ${it.message}")
         }
 
-        // 1. Primary path: silent install via system_server PackageInstaller IPC
-        val lspRes = SystemRpcClient.installProxyApk(context, signedApk)
+        // 1. Primary path: silent install via system_server PackageInstaller IPC (skips Play Protect scan)
+        val lspRes = SystemRpcClient.installProxyApk(context, signedApk, proxyPkg)
         if (lspRes != null && lspRes.first) {
             return ProxyInstallResult(installedSilently = true, proxyPackageName = proxyPkg)
         }
@@ -115,9 +115,16 @@ object ProxyAppManager {
         val cacheDir = File(context.cacheDir, "proxy_apks").apply { mkdirs() }
         val apkFile = File(cacheDir, "$proxyPkg.apk").apply { writeBytes(signedApk) }
 
-        // 2. Secondary fallback: Root pm install -r (only if Root fallback is active)
-        if (rootFallback && RootShell.isRootAvailable()) {
-            val res = RootShell.exec("pm install -r '${apkFile.absolutePath}'", timeoutSeconds = 20)
+        // 2. Secondary fallback: Root streaming pm install (pipes stdin so SELinux app_data_file never blocks system_server)
+        if (rootFallback || RootShell.isRootAvailable()) {
+            val size = apkFile.length()
+            val escaped = apkFile.absolutePath.replace("'", "'\\''")
+            val primaryCmd = "pm install -r -d --bypass-low-target-sdk-block -S $size < '$escaped'"
+            var res = RootShell.exec(primaryCmd, timeoutSeconds = 25)
+            if (!res.isSuccess || !res.stdout.contains("Success", ignoreCase = true)) {
+                val compatCmd = "pm install -r -d -S $size < '$escaped'"
+                res = RootShell.exec(compatCmd, timeoutSeconds = 25)
+            }
             if (res.isSuccess && res.stdout.contains("Success", ignoreCase = true)) {
                 runCatching { apkFile.delete() }
                 return ProxyInstallResult(installedSilently = true, proxyPackageName = proxyPkg)
@@ -186,8 +193,7 @@ object ProxyAppManager {
         size: Int,
         position: ProxyBadgePosition
     ) {
-        val r = size * 0.195f
-        val margin = size * 0.235f
+        val margin = size * 0.225f
         val (cx, cy) = when (position) {
             ProxyBadgePosition.TOP_LEFT -> margin to margin
             ProxyBadgePosition.TOP_RIGHT -> (size - margin) to margin
@@ -196,48 +202,31 @@ object ProxyAppManager {
             ProxyBadgePosition.NONE -> return
         }
 
-        // Subtle dark outer halo so the logo badge stays crisp on white or dark icons
-        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(150, 8, 12, 20)
-            style = Paint.Style.FILL
-        }
-        canvas.drawCircle(cx, cy + size * 0.008f, r + size * 0.016f, shadowPaint)
+        // Draw ONLY the pure vector foreground N emblem (transparent background, NO black circle plate!)
+        // Inside 108dp ic_launcher_foreground, the N height is ~41.1% of drawable size -> scale so N is ~35% of icon.
+        val fgDrawable = runCatching {
+            ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)?.mutate()
+        }.getOrNull() ?: return
 
-        // Base fill behind Noctis launcher icon
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(11, 16, 28)
-            style = Paint.Style.FILL
-        }
-        canvas.drawCircle(cx, cy, r, bgPaint)
+        val drawHalf = (size * 0.42f).roundToInt()
+        val left = (cx - drawHalf).roundToInt()
+        val top = (cy - drawHalf).roundToInt()
+        val right = (cx + drawHalf).roundToInt()
+        val bottom = (cy + drawHalf).roundToInt()
 
-        // Draw Noctis app logo clipped inside the circular badge
-        val logoDrawable = runCatching {
-            ContextCompat.getDrawable(context, R.mipmap.ic_launcher)
-                ?: context.packageManager.getApplicationIcon(context.packageName)
+        // Delicate silhouette drop-shadow directly behind the N letters (no circular backdrop!)
+        val shadowDrawable = runCatching {
+            ContextCompat.getDrawable(context, R.drawable.ic_launcher_monochrome)?.mutate()
         }.getOrNull()
-
-        if (logoDrawable != null) {
-            val saveCount = canvas.save()
-            val clipPath = Path().apply { addCircle(cx, cy, r - size * 0.008f, Path.Direction.CW) }
-            canvas.clipPath(clipPath)
-            // 1.48x zoom matches Android adaptive 72dp visible viewport so the N fills the circular badge crisply
-            val drawR = (r * 1.48f).roundToInt()
-            logoDrawable.setBounds(
-                (cx - drawR).roundToInt(),
-                (cy - drawR).roundToInt(),
-                (cx + drawR).roundToInt(),
-                (cy + drawR).roundToInt()
-            )
-            logoDrawable.draw(canvas)
-            canvas.restoreToCount(saveCount)
+        if (shadowDrawable != null) {
+            val dx = (size * 0.012f).roundToInt().coerceAtLeast(1)
+            val dy = (size * 0.018f).roundToInt().coerceAtLeast(1)
+            shadowDrawable.setTint(Color.argb(125, 4, 10, 22))
+            shadowDrawable.setBounds(left + dx, top + dy, right + dx, bottom + dy)
+            shadowDrawable.draw(canvas)
         }
 
-        // Subtle dark titanium rim bezel (no glaring white ring edge!)
-        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(215, 45, 58, 82)
-            style = Paint.Style.STROKE
-            strokeWidth = size * 0.014f
-        }
-        canvas.drawCircle(cx, cy, r - ringPaint.strokeWidth / 2f, ringPaint)
+        fgDrawable.setBounds(left, top, right, bottom)
+        fgDrawable.draw(canvas)
     }
 }

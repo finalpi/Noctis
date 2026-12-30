@@ -43,6 +43,7 @@ class PrivacyHooks(
         hookPreventUninstall()
         hookPreventClearData()
         hookPreventUpdate()
+        hookProxyInstallNoVerify()
         hookTaskBlur()
         hookRecentTasksExclude()
         hookHideInstalledApps()
@@ -338,10 +339,13 @@ class PrivacyHooks(
             val installerSvc = Class.forName("com.android.server.pm.PackageInstallerService", false, classLoader)
             installerSvc.declaredMethods.filter { it.name == "createSessionInternal" }.forEach { m ->
                 registerHook(m) { chain ->
-                    val cfg = configProvider()
-                    if (cfg.preventUpdatePkgs.isEmpty()) return@registerHook chain.proceed()
                     val params = chain.args.getOrNull(0) as? PackageInstaller.SessionParams
                     val targetPkg = params?.let { bridge.readField(it, "appPackageName") as? String }
+                    if (params != null && !targetPkg.isNullOrEmpty() && targetPkg.startsWith("io.github.noctis.proxy.")) {
+                        bridge.applySilentProxyInstallFlags(params)
+                    }
+                    val cfg = configProvider()
+                    if (cfg.preventUpdatePkgs.isEmpty()) return@registerHook chain.proceed()
                     val userId = (chain.args.filterIsInstance<Int>().firstOrNull() ?: 0).let { if (it < 0) 0 else it }
                     if (!targetPkg.isNullOrEmpty() && isInSet(cfg.preventUpdatePkgs, userId, targetPkg)) {
                         statusWriter.recordEvent(RuntimeStatusWriter.EVENT_PREVENT, "$userId:$targetPkg", "blocked_update_session")
@@ -378,6 +382,50 @@ class PrivacyHooks(
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
         }
+    }
+
+    /**
+     * Skips Play Protect package verification STRICTLY for Noctis's own locally-generated
+     * standalone proxy stubs (io.github.noctis.proxy.*), leaving verification untouched for all other apps.
+     */
+    private fun hookProxyInstallNoVerify() {
+        val hookName = "ProxyNoVerify"
+        runCatching {
+            var hooked = 0
+            val vsClass = Class.forName("com.android.server.pm.VerifyingSession", false, classLoader)
+            vsClass.declaredMethods.filter { it.name == "isVerificationEnabled" }.forEach { m ->
+                registerHook(m) { chain ->
+                    val self = chain.thisObject
+                    val pkg = resolveVerifyingPackageName(self)
+                    if (!pkg.isNullOrEmpty() && pkg.startsWith("io.github.noctis.proxy.")) {
+                        return@registerHook false
+                    }
+                    chain.proceed()
+                }
+                hooked++
+            }
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "SKIP")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "SKIP:${it.javaClass.simpleName}")
+        }
+    }
+
+    private fun resolveVerifyingPackageName(verifyingSession: Any?): String? {
+        if (verifyingSession == null) return null
+        val pkgLite = bridge.readField(verifyingSession, "mPackageLite")
+        if (pkgLite != null) {
+            val fromLite = runCatching { pkgLite.javaClass.getMethod("getPackageName").invoke(pkgLite) as? String }.getOrNull()
+                ?: bridge.readField(pkgLite, "packageName") as? String
+            if (!fromLite.isNullOrEmpty()) return fromLite
+        }
+        val params = bridge.readField(verifyingSession, "mInstallParams")
+            ?: bridge.readField(verifyingSession, "mSession")
+        if (params != null) {
+            val appPkg = bridge.readField(params, "appPackageName") as? String
+                ?: bridge.readField(params, "mPackageName") as? String
+            if (!appPkg.isNullOrEmpty()) return appPkg
+        }
+        return null
     }
 
     private fun hookTaskBlur() {

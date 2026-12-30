@@ -1975,9 +1975,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var okCount = 0
             var failCount = 0
             var firstFallback: Intent? = null
+            var lastError = ""
             items.forEachIndexed { idx, (target, displayLabel) ->
                 _uiState.update {
-                    it.copy(busy = true, message = "正在批量创建代理 (${idx + 1}/${items.size})：$displayLabel")
+                    it.copy(busy = true, message = "正在批量静默安装 (${idx + 1}/${items.size})：$displayLabel")
                 }
                 val res = withContext(Dispatchers.IO) {
                     ProxyAppManager.createAndInstallProxyApp(
@@ -1992,15 +1993,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     okCount++
                 } else if (res.fallbackInstallIntent != null) {
                     if (firstFallback == null) firstFallback = res.fallbackInstallIntent
+                    if (res.error.isNotBlank()) lastError = res.error
                 } else {
                     failCount++
+                    if (res.error.isNotBlank()) lastError = res.error
                 }
             }
             val updatedProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
             val summary = buildString {
-                append("批量创建完成：成功 $okCount 个")
+                append("批量安装完成：静默成功 $okCount 个")
                 if (failCount > 0) append("，失败 $failCount 个")
-                if (firstFallback != null) append("（部分需在系统弹窗确认安装）")
+                if (firstFallback != null) {
+                    append("（部分需手动确认")
+                    if (lastError.isNotBlank()) append("：$lastError")
+                    append("）")
+                }
             }
             _uiState.update {
                 it.copy(

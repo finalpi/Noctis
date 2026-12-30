@@ -131,7 +131,9 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 完整移除「GitHub 自动静默更新」模块及其后台 JobService、开机广播、配置字段与系统静默安装 IPC 接口，保持应用精简专注（保留 Noctis 本体原有的更新检测入口）。
+          - 代理应用一键批量静默安装（免 Google Play 保护扫描弹窗）：为 `system_server` 静默安装补齐 `USER_ACTION_NOT_REQUIRED`、`INSTALL_DISABLE_VERIFICATION`、`INSTALL_REPLACE_EXISTING` 与 `INSTALL_ALLOW_DOWNGRADE` 标志，并在 `VerifyingSession` 中仅对 Noctis 自建的 `io.github.noctis.proxy.*` 代理应用跳过 Play 保护扫描（不影响其他应用安全扫描）。
+          - 修复 Root 兜底静默安装在高版本安卓的 SELinux 路径拒绝问题：改用标准输入流式 `pm install -r -d --bypass-low-target-sdk-block -S <size> < apk`，批量创建多个代理应用时可自动连续静默完成。
+          - 代理角标去除黑底圆框：改为直接叠加透明背景的纯矢量 Noctis `N` 主体图标（附带极轻轮廓投影），应用内预览与桌面代理图标保持一致。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

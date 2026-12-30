@@ -2,6 +2,7 @@ package io.github.noctis.ui.screens
 
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
+import io.github.noctis.R
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -1154,8 +1157,11 @@ fun FreezeScreen(
                         }
                     ) {
                         Text(
-                            if (selectedTargets.isEmpty()) "请先勾选要创建代理的应用"
-                            else "批量创建 / 更新已选代理 (${selectedTargets.size})",
+                            when {
+                                selectedTargets.isEmpty() -> "请先勾选要创建代理的应用"
+                                state.hasBackend -> "一键批量静默安装 (${selectedTargets.size})"
+                                else -> "批量创建 / 更新已选代理 (${selectedTargets.size})"
+                            },
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1245,8 +1251,7 @@ private fun ProxyIconPreviewBox(
     badgePosition: ProxyBadgePosition,
     size: Dp
 ) {
-    val context = LocalContext.current
-    val badgeSize = size * 0.42f
+    val badgeSize = size * 0.40f
     val badgeAlign = when (badgePosition) {
         ProxyBadgePosition.TOP_LEFT -> Alignment.TopStart
         ProxyBadgePosition.TOP_RIGHT -> Alignment.TopEnd
@@ -1265,17 +1270,18 @@ private fun ProxyIconPreviewBox(
             Box(
                 modifier = Modifier
                     .align(badgeAlign)
-                    .size(badgeSize)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0B101C))
-                    .border(0.9.dp, Color(0xFF334155), CircleShape),
+                    .size(badgeSize),
                 contentAlignment = Alignment.Center
             ) {
-                AppIconImage(
-                    packageName = context.packageName,
-                    label = "Noctis",
-                    isFrozen = false,
-                    size = badgeSize - 1.dp
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "Noctis",
+                    modifier = Modifier
+                        .size(badgeSize)
+                        .graphicsLayer {
+                            scaleX = 2.15f
+                            scaleY = 2.15f
+                        }
                 )
             }
         }

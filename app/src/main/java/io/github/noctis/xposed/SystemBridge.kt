@@ -1021,11 +1021,49 @@ class SystemBridge(
     }
 
     /**
-     * Silently installs a tiny generated Proxy APK directly from system_server via PackageInstaller
-     * without confirmation dialog.
+     * Resolves hidden AOSP PackageManager.INSTALL_* bitmask constants dynamically so Android 12–17
+     * silent proxy installs skip Google Play Protect scan dialogs without hardcoding drifted bits.
      */
-    fun installApkBytesSilently(context: Context?, apkBytes: ByteArray): Pair<Boolean, String> {
+    fun applySilentProxyInstallFlags(params: PackageInstaller.SessionParams) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        runCatching {
+            val pmClass = PackageManager::class.java
+            fun readPmFlag(name: String, fallback: Int): Int =
+                runCatching { pmClass.getField(name).getInt(null) }.getOrDefault(fallback)
+
+            var extraFlags = 0
+            extraFlags = extraFlags or readPmFlag("INSTALL_REPLACE_EXISTING", 0x00000002)
+            extraFlags = extraFlags or readPmFlag("INSTALL_ALLOW_DOWNGRADE", 0x00000080)
+            extraFlags = extraFlags or readPmFlag("INSTALL_DISABLE_VERIFICATION", 0x00080000)
+            extraFlags = extraFlags or readPmFlag("INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK", 0)
+            extraFlags = extraFlags or readPmFlag("INSTALL_DONT_KILL_APP", 0)
+
+            val field = PackageInstaller.SessionParams::class.java.getDeclaredField("installFlags")
+            field.isAccessible = true
+            val cur = field.getInt(params)
+            field.setInt(params, cur or extraFlags)
+        }.onFailure {
+            logWarn("applySilentProxyInstallFlags failed", it)
+        }
+    }
+
+    /**
+     * Silently installs a tiny generated Proxy APK directly from system_server via PackageInstaller
+     * without confirmation dialog or Google Play Protect scan popup.
+     */
+    fun installApkBytesSilently(
+        context: Context?,
+        apkBytes: ByteArray,
+        expectedPkg: String = ""
+    ): Pair<Boolean, String> {
         val ctx = context ?: return false to "systemContext unavailable"
+        if (expectedPkg.isNotBlank() && !expectedPkg.startsWith("io.github.noctis.proxy.")) {
+            return false to "refusing non-proxy package: $expectedPkg"
+        }
         return withClearedIdentity {
             val action = "io.github.noctis.INTERNAL_PROXY_INSTALL_${System.nanoTime()}"
             val latch = CountDownLatch(1)
@@ -1055,6 +1093,10 @@ class SystemBridge(
                 val installer = ctx.packageManager.packageInstaller
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                     setSize(apkBytes.size.toLong())
+                    if (expectedPkg.isNotBlank()) {
+                        setAppPackageName(expectedPkg)
+                    }
+                    applySilentProxyInstallFlags(this)
                 }
                 val sessionId = installer.createSession(params)
                 session = installer.openSession(sessionId)
@@ -1072,7 +1114,7 @@ class SystemBridge(
                 session.commit(pi.intentSender)
                 session.close()
                 session = null
-                latch.await(15, TimeUnit.SECONDS)
+                latch.await(25, TimeUnit.SECONDS)
                 resultRef.get()
             } catch (t: Throwable) {
                 runCatching { session?.abandon() }
