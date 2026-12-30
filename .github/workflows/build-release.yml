@@ -131,9 +131,7 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 彻底修复滚动冲突与「点选 APP 经常要点两次」问题：重构 `NoctisSpringOverscrollBox`，取消 `onPreFling / onPostFling` 挂起等待（不再让列表在停滚后仍保持滚动状态吞掉第一下点击），改为同步位移更新并在带下拉刷新的页面自动避让顶部 `PullToRefreshBox`，滚动顺滑零冲突。
-          - 统一应用选择列表原子点击区：策略列表、批量代理弹窗与统一选应用弹窗移除行内嵌套 `Switch / Checkbox` 双重点击拦截，整行单击即刻准确响应。
-          - 优化应用详情与运行详情信息层级：移除「复制进程名」大按钮和服务行复制图标（改为长按包名 / 进程名 / 服务名直接复制），将「强行停止 / 策略与组件」与核心「后台与冻结策略」开关置顶，低频「本地行为画像」移到底部。
+          - Noctis 本体自身更新免 Google Play 保护扫描：为 `installSelfUpdateFromFd` 补齐 `INSTALL_DISABLE_VERIFICATION` 与相关静默安装标志，并将 `PackageInstallerService` / `VerifyingSession` 校验豁免范围扩展至 `io.github.noctis` 本体及其代理应用（其他所有应用的安全扫描保持不变）。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

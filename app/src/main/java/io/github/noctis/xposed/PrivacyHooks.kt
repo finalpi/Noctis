@@ -341,8 +341,11 @@ class PrivacyHooks(
                 registerHook(m) { chain ->
                     val params = chain.args.getOrNull(0) as? PackageInstaller.SessionParams
                     val targetPkg = params?.let { bridge.readField(it, "appPackageName") as? String }
-                    if (params != null && !targetPkg.isNullOrEmpty() && targetPkg.startsWith("io.github.noctis.proxy.")) {
-                        bridge.applySilentProxyInstallFlags(params)
+                    if (params != null && isNoctisOwnedInstallPkg(targetPkg)) {
+                        bridge.applySilentProxyInstallFlags(
+                            params,
+                            dontKillApp = targetPkg != PolicyEngine.SELF_PACKAGE
+                        )
                     }
                     val cfg = configProvider()
                     if (cfg.preventUpdatePkgs.isEmpty()) return@registerHook chain.proceed()
@@ -385,19 +388,22 @@ class PrivacyHooks(
     }
 
     /**
-     * Skips Play Protect package verification STRICTLY for Noctis's own locally-generated
-     * standalone proxy stubs (io.github.noctis.proxy.*), leaving verification untouched for all other apps.
+     * Skips Play Protect package verification STRICTLY for Noctis itself (io.github.noctis) and
+     * Noctis's own locally-generated proxy stubs (io.github.noctis.proxy.*), leaving verification
+     * completely untouched for all other apps.
      */
     private fun hookProxyInstallNoVerify() {
-        val hookName = "ProxyNoVerify"
+        val hookName = "NoctisNoVerify"
         runCatching {
             var hooked = 0
             val vsClass = Class.forName("com.android.server.pm.VerifyingSession", false, classLoader)
-            vsClass.declaredMethods.filter { it.name == "isVerificationEnabled" }.forEach { m ->
+            vsClass.declaredMethods.filter {
+                it.name == "isVerificationEnabled" || it.name == "isIntegrityVerificationEnabled"
+            }.forEach { m ->
                 registerHook(m) { chain ->
                     val self = chain.thisObject
                     val pkg = resolveVerifyingPackageName(self)
-                    if (!pkg.isNullOrEmpty() && pkg.startsWith("io.github.noctis.proxy.")) {
+                    if (isNoctisOwnedInstallPkg(pkg)) {
                         return@registerHook false
                     }
                     chain.proceed()
@@ -409,6 +415,9 @@ class PrivacyHooks(
             statusWriter.recordHook(hookName, "SKIP:${it.javaClass.simpleName}")
         }
     }
+
+    private fun isNoctisOwnedInstallPkg(pkg: String?): Boolean =
+        !pkg.isNullOrEmpty() && (pkg == PolicyEngine.SELF_PACKAGE || pkg.startsWith("io.github.noctis.proxy."))
 
     private fun resolveVerifyingPackageName(verifyingSession: Any?): String? {
         if (verifyingSession == null) return null

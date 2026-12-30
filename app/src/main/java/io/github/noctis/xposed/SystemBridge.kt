@@ -1022,9 +1022,9 @@ class SystemBridge(
 
     /**
      * Resolves hidden AOSP PackageManager.INSTALL_* bitmask constants dynamically so Android 12–17
-     * silent proxy installs skip Google Play Protect scan dialogs without hardcoding drifted bits.
+     * silent installs for Noctis itself & its generated proxy stubs skip Google Play Protect scan dialogs.
      */
-    fun applySilentProxyInstallFlags(params: PackageInstaller.SessionParams) {
+    fun applySilentProxyInstallFlags(params: PackageInstaller.SessionParams, dontKillApp: Boolean = true) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
                 params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -1040,7 +1040,9 @@ class SystemBridge(
             extraFlags = extraFlags or readPmFlag("INSTALL_ALLOW_DOWNGRADE", 0x00000080)
             extraFlags = extraFlags or readPmFlag("INSTALL_DISABLE_VERIFICATION", 0x00080000)
             extraFlags = extraFlags or readPmFlag("INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK", 0)
-            extraFlags = extraFlags or readPmFlag("INSTALL_DONT_KILL_APP", 0)
+            if (dontKillApp) {
+                extraFlags = extraFlags or readPmFlag("INSTALL_DONT_KILL_APP", 0)
+            }
 
             val field = PackageInstaller.SessionParams::class.java.getDeclaredField("installFlags")
             field.isAccessible = true
@@ -1185,9 +1187,7 @@ class SystemBridge(
                         val hintSize = expectedSizeBytes.takeIf { it in minBytes..maxBytes }
                             ?: pfd.statSize.takeIf { it in minBytes..maxBytes }
                         if (hintSize != null) setSize(hintSize)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-                        }
+                        applySilentProxyInstallFlags(this, dontKillApp = false)
                     }
                     val sessionId = installer.createSession(params)
                     session = installer.openSession(sessionId)
