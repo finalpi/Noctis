@@ -328,6 +328,7 @@ object ConfigCodec {
         obj.put("clipboardPrivacyMode", config.clipboardPrivacyMode.name)
         obj.put("clipboardAllowLockscreenForWhitelist", config.clipboardAllowLockscreenForWhitelist)
         obj.put("clipboardHideToastForWhitelist", config.clipboardHideToastForWhitelist)
+        obj.put("clipboardAutoCopyScreenshots", config.clipboardAutoCopyScreenshots)
         obj.put("clipboardAutoClearAfterCopySeconds", config.clipboardAutoClearAfterCopySeconds.coerceIn(0, 3600))
         obj.put("clipboardClearOnScreenOffEnabled", config.clipboardClearOnScreenOffEnabled)
         obj.put("clipboardClearOnScreenOffDelaySeconds", config.clipboardClearOnScreenOffDelaySeconds.coerceIn(0, 300))
@@ -692,6 +693,7 @@ object ConfigCodec {
                 clipboardPrivacyMode = ClipboardPrivacyMode.fromName(obj.optString("clipboardPrivacyMode")),
                 clipboardAllowLockscreenForWhitelist = obj.optBoolean("clipboardAllowLockscreenForWhitelist", true),
                 clipboardHideToastForWhitelist = obj.optBoolean("clipboardHideToastForWhitelist", true),
+                clipboardAutoCopyScreenshots = obj.optBoolean("clipboardAutoCopyScreenshots", false),
                 clipboardAutoClearAfterCopySeconds = obj.optInt("clipboardAutoClearAfterCopySeconds", 0).coerceIn(0, 3600),
                 clipboardClearOnScreenOffEnabled = obj.optBoolean("clipboardClearOnScreenOffEnabled", false),
                 clipboardClearOnScreenOffDelaySeconds = obj.optInt("clipboardClearOnScreenOffDelaySeconds", 15).coerceIn(0, 300),

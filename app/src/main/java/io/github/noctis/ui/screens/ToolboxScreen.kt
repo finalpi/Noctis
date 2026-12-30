@@ -202,7 +202,7 @@ fun ToolboxScreen(
                     } else {
                         "白名单锁屏放行 · 隐私拦截 · 定时清空"
                     },
-                    keywords = "剪贴板 剪切板 白名单 锁屏 验证码 截图 unic 隐私 自动清空 审计 clipboard whitelist privacy",
+                    keywords = "剪贴板 剪切板 白名单 锁屏 验证码 截图 同步 隐私 自动清空 审计 clipboard whitelist privacy",
                     icon = Icons.Outlined.ContentPaste
                 ) { onNavigate(FeatureRoute.CLIPBOARD_PRIVACY) },
                 ToolTile(

@@ -178,6 +178,7 @@ class SystemServerEngine(
             )
             syncSensorUidStates(prevCfg, newCfg)
             rescheduleImRelayPulse()
+            clipboardHooks.syncScreenshotObserver()
             trafficOverlay.applyConfig(newCfg.trafficOverlay)
         },
         amsProvider = { amsInstance },
@@ -347,6 +348,7 @@ class SystemServerEngine(
                 )
                 syncSensorUidStates(prevCfg, config)
                 rescheduleImRelayPulse()
+                clipboardHooks.syncScreenshotObserver()
                 trafficOverlay.applyConfig(config.trafficOverlay)
             }
         }.onFailure {
@@ -506,6 +508,7 @@ class SystemServerEngine(
         }
         handler.post { statusWriter.flushNow() }
         rescheduleImRelayPulse()
+        clipboardHooks.onSystemReady()
         trafficOverlay.onSystemReady()
     }
 

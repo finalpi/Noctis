@@ -234,10 +234,19 @@ private fun ClipboardPolicyTab(
                 Column {
                     NoctisSwitchRow(
                         title = "允许白名单在锁屏读写与监听",
-                        subtitle = "锁屏自动复制验证码 · Unic 后台与锁屏同步文字及截图",
+                        subtitle = "锁屏自动复制验证码 · 白名单应用后台/锁屏同步文字与图片",
                         checked = cfg.clipboardAllowLockscreenForWhitelist,
                         onCheckedChange = { v ->
                             vm.updateConfig { it.copy(clipboardAllowLockscreenForWhitelist = v) }
+                        }
+                    )
+                    NoctisDivider(Modifier.padding(horizontal = 14.dp))
+                    NoctisSwitchRow(
+                        title = "新截图自动写入剪贴板",
+                        subtitle = "截屏落盘后自动复制图片 URI 到系统剪贴板，供同步工具或任意应用粘贴",
+                        checked = cfg.clipboardAutoCopyScreenshots,
+                        onCheckedChange = { v ->
+                            vm.updateConfig { it.copy(clipboardAutoCopyScreenshots = v) }
                         }
                     )
                     NoctisDivider(Modifier.padding(horizontal = 14.dp))
@@ -442,7 +451,7 @@ private fun ClipboardAppListTab(
             NoctisSearchBar(
                 query = query,
                 onQueryChange = onQueryChange,
-                placeholder = if (isWhitelistMode) "搜索 Unic、验证码工具、输入法…" else "搜索要禁止读取剪贴板的应用…",
+                placeholder = if (isWhitelistMode) "搜索同步工具、验证码助手、输入法…" else "搜索要禁止读取剪贴板的应用…",
                 modifier = Modifier.weight(1f)
             )
             Surface(
@@ -581,7 +590,11 @@ private fun ClipboardAuditTab(
         items(records, key = { "${it.timestampMs}_${it.userId}_${it.packageName}_${it.action}_${it.outcome}" }) { rec ->
             val target = UserPkg(rec.userId, rec.packageName)
             val app = appsByPkg[target] ?: appsByPkg[UserPkg(0, rec.packageName)]
-            val displayLabel = app?.label ?: if (rec.packageName == PolicyEngine.SELF_PACKAGE) "Noctis 自动清空" else rec.packageName
+            val displayLabel = app?.label ?: if (rec.packageName == PolicyEngine.SELF_PACKAGE) {
+                if (rec.action == "auto_copy") "Noctis 截图自动复制" else "Noctis 自动清空"
+            } else {
+                rec.packageName
+            }
             val (badgeText, badgeColor) = when (rec.outcome) {
                 "whitelist_lock" -> "锁屏放行" to ext.emerald
                 "whitelist_bg" -> "后台放行" to ext.frost
@@ -589,6 +602,7 @@ private fun ClipboardAuditTab(
                 "blocked_strict" -> "已拦·严格" to ext.rose
                 "cleared_copy" -> "延时清空" to ext.amber
                 "cleared_screen_off" -> "息屏清空" to ext.amber
+                "screenshot_copied" -> "新截图" to ext.emerald
                 else -> rec.outcome to MaterialTheme.colorScheme.primary
             }
             val actionLabel = when (rec.action) {
@@ -596,9 +610,10 @@ private fun ClipboardAuditTab(
                 "write" -> "写入"
                 "listen" -> "监听"
                 "auto_clear" -> "清空"
+                "auto_copy" -> "自动复制"
                 else -> rec.action
             }
-            val isSystemClear = rec.action == "auto_clear" || rec.packageName == PolicyEngine.SELF_PACKAGE
+            val isSystemClear = rec.action == "auto_clear" || rec.action == "auto_copy" || rec.packageName == PolicyEngine.SELF_PACKAGE
 
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                 Row(

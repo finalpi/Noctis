@@ -183,6 +183,7 @@ data class NoctisConfig(
     val clipboardPrivacyMode: ClipboardPrivacyMode = ClipboardPrivacyMode.BLOCK_BLACKLIST,
     val clipboardAllowLockscreenForWhitelist: Boolean = true,
     val clipboardHideToastForWhitelist: Boolean = true,
+    val clipboardAutoCopyScreenshots: Boolean = false,
     val clipboardAutoClearAfterCopySeconds: Int = 0,
     val clipboardClearOnScreenOffEnabled: Boolean = false,
     val clipboardClearOnScreenOffDelaySeconds: Int = 15,
@@ -964,5 +965,29 @@ object PolicyEngine {
     fun shouldHideClipboardAccessToast(config: NoctisConfig, target: UserPkg): Boolean {
         if (!config.clipboardGuardEnabled || !config.clipboardHideToastForWhitelist) return false
         return target in config.clipboardWhitelistPkgs
+    }
+
+    fun isFreshScreenshotMedia(
+        relativePath: String?,
+        displayName: String?,
+        isPending: Int,
+        sizeBytes: Long,
+        dateAddedSec: Long,
+        dateModifiedSec: Long,
+        nowSec: Long,
+        maxAgeSec: Long = 15L
+    ): Boolean {
+        if (isPending != 0 || sizeBytes <= 0L) return false
+        val rel = (relativePath ?: "").trim().replace('\\', '/').lowercase()
+        val name = (displayName ?: "").trim().lowercase()
+        val inScreenshotDir = rel.startsWith("pictures/screenshots") ||
+            rel.startsWith("dcim/screenshots") ||
+            rel.contains("/screenshots")
+        val hasScreenshotName = name.startsWith("screenshot") || name.contains("screenshot")
+        if (!inScreenshotDir && !hasScreenshotName) return false
+        val newestTs = maxOf(dateAddedSec, dateModifiedSec)
+        if (newestTs <= 0L) return false
+        val age = nowSec - newestTs
+        return age in -5L..maxAgeSec
     }
 }

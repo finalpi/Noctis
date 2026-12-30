@@ -77,6 +77,7 @@ class ClipboardPolicyTest {
             clipboardPrivacyMode = ClipboardPrivacyMode.STRICT_WHITELIST,
             clipboardAllowLockscreenForWhitelist = true,
             clipboardHideToastForWhitelist = false,
+            clipboardAutoCopyScreenshots = true,
             clipboardAutoClearAfterCopySeconds = 60,
             clipboardClearOnScreenOffEnabled = true,
             clipboardClearOnScreenOffDelaySeconds = 15,
@@ -89,6 +90,7 @@ class ClipboardPolicyTest {
         assertEquals(original.clipboardPrivacyMode, decoded.clipboardPrivacyMode)
         assertEquals(original.clipboardAllowLockscreenForWhitelist, decoded.clipboardAllowLockscreenForWhitelist)
         assertEquals(original.clipboardHideToastForWhitelist, decoded.clipboardHideToastForWhitelist)
+        assertEquals(original.clipboardAutoCopyScreenshots, decoded.clipboardAutoCopyScreenshots)
         assertEquals(original.clipboardAutoClearAfterCopySeconds, decoded.clipboardAutoClearAfterCopySeconds)
         assertEquals(original.clipboardClearOnScreenOffEnabled, decoded.clipboardClearOnScreenOffEnabled)
         assertEquals(original.clipboardClearOnScreenOffDelaySeconds, decoded.clipboardClearOnScreenOffDelaySeconds)
@@ -132,5 +134,57 @@ class ClipboardPolicyTest {
         assertTrue(unic in applied.clipboardWhitelistPkgs)
         assertTrue(otpTool in applied.clipboardWhitelistPkgs)
         assertTrue(taobao in applied.clipboardBlockReadPkgs)
+    }
+
+    @Test
+    fun freshScreenshotDetectionFiltersPendingStaleAndNonScreenshots() {
+        val now = 1798623370L
+        assertTrue(
+            PolicyEngine.isFreshScreenshotMedia(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_20261230-173606.png",
+                isPending = 0,
+                sizeBytes = 304107L,
+                dateAddedSec = now - 3,
+                dateModifiedSec = now - 2,
+                nowSec = now
+            )
+        )
+        // Still pending write -> reject
+        assertFalse(
+            PolicyEngine.isFreshScreenshotMedia(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_20261230-173606.png",
+                isPending = 1,
+                sizeBytes = 304107L,
+                dateAddedSec = now - 1,
+                dateModifiedSec = now - 1,
+                nowSec = now
+            )
+        )
+        // Normal camera photo -> reject
+        assertFalse(
+            PolicyEngine.isFreshScreenshotMedia(
+                relativePath = "DCIM/Camera/",
+                displayName = "IMG_20261230_173606.jpg",
+                isPending = 0,
+                sizeBytes = 1234567L,
+                dateAddedSec = now - 1,
+                dateModifiedSec = now - 1,
+                nowSec = now
+            )
+        )
+        // Stale old screenshot -> reject
+        assertFalse(
+            PolicyEngine.isFreshScreenshotMedia(
+                relativePath = "Pictures/Screenshots/",
+                displayName = "Screenshot_old.png",
+                isPending = 0,
+                sizeBytes = 200000L,
+                dateAddedSec = now - 60,
+                dateModifiedSec = now - 60,
+                nowSec = now
+            )
+        )
     }
 }

@@ -2,11 +2,17 @@ package io.github.noctis.xposed
 
 import android.app.KeyguardManager
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
+import android.database.ContentObserver
+import android.net.Uri
 import android.os.Binder
 import android.os.Handler
 import android.os.Process
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import io.github.libxposed.api.XposedInterface
@@ -58,6 +64,14 @@ class ClipboardHooks(
 
     @Volatile
     private var pendingScreenOffClearRunnable: Runnable? = null
+
+    @Volatile
+    private var screenshotObserver: ContentObserver? = null
+
+    @Volatile
+    private var pendingScreenshotCheckRunnable: Runnable? = null
+
+    private val lastAutoCopiedScreenshotId = AtomicLong(-1L)
 
     fun installAll() {
         val hookName = "ClipboardService"
@@ -338,14 +352,223 @@ class ClipboardHooks(
         cancelScreenOffClear(handler)
     }
 
+    fun onSystemReady() {
+        syncScreenshotObserver()
+    }
+
+    fun syncScreenshotObserver() {
+        val ctx = contextProvider() ?: return
+        val handler = handlerProvider() ?: return
+        val cfg = configProvider()
+        val want = cfg.clipboardGuardEnabled && cfg.clipboardAutoCopyScreenshots
+        handler.post {
+            if (want) {
+                if (screenshotObserver == null) {
+                    seedLatestScreenshotId(ctx)
+                    val obs = object : ContentObserver(handler) {
+                        override fun onChange(selfChange: Boolean) {
+                            scheduleScreenshotScan(handler, retryIfPending = true)
+                        }
+
+                        override fun onChange(selfChange: Boolean, uri: Uri?) {
+                            scheduleScreenshotScan(handler, retryIfPending = true)
+                        }
+                    }
+                    runCatching {
+                        ctx.contentResolver.registerContentObserver(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                            true,
+                            obs
+                        )
+                        screenshotObserver = obs
+                    }.onFailure { err ->
+                        xposed.log(Log.WARN, TAG, "Failed to register screenshot ContentObserver", err)
+                    }
+                }
+            } else {
+                unregisterScreenshotObserver(ctx, handler)
+            }
+        }
+    }
+
     fun destroy() {
         val handler = handlerProvider()
+        val ctx = contextProvider()
         if (handler != null) {
             cancelCopyClear(handler)
             cancelScreenOffClear(handler)
+            if (ctx != null) {
+                unregisterScreenshotObserver(ctx, handler)
+            }
         }
         pendingCopyClearRunnable = null
         pendingScreenOffClearRunnable = null
+        pendingScreenshotCheckRunnable = null
+    }
+
+    private fun unregisterScreenshotObserver(ctx: Context, handler: Handler) {
+        pendingScreenshotCheckRunnable?.let { handler.removeCallbacks(it) }
+        pendingScreenshotCheckRunnable = null
+        screenshotObserver?.let { obs ->
+            runCatching { ctx.contentResolver.unregisterContentObserver(obs) }
+        }
+        screenshotObserver = null
+    }
+
+    private fun scheduleScreenshotScan(handler: Handler, retryIfPending: Boolean) {
+        pendingScreenshotCheckRunnable?.let { handler.removeCallbacks(it) }
+        val r = Runnable {
+            val sawPending = scanAndCopyLatestScreenshot()
+            if (sawPending && retryIfPending) {
+                scheduleScreenshotScan(handler, retryIfPending = false)
+            }
+        }
+        pendingScreenshotCheckRunnable = r
+        handler.postDelayed(r, if (retryIfPending) 280L else 650L)
+    }
+
+    private fun seedLatestScreenshotId(ctx: Context) {
+        val token = Binder.clearCallingIdentity()
+        try {
+            val projection = arrayOf(MediaStore.Images.Media._ID)
+            ctx.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${MediaStore.Images.Media._ID} DESC"
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val latestId = cursor.getLong(0)
+                    if (latestId > lastAutoCopiedScreenshotId.get()) {
+                        lastAutoCopiedScreenshotId.set(latestId)
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+    }
+
+    /**
+     * Queries the newest MediaStore image rows and auto-copies newly finished screenshots to clipboard.
+     * Returns true if a screenshot row is currently IS_PENDING=1 so the caller schedules one follow-up scan.
+     */
+    private fun scanAndCopyLatestScreenshot(): Boolean {
+        val cfg = configProvider()
+        if (!cfg.clipboardGuardEnabled || !cfg.clipboardAutoCopyScreenshots) return false
+        val ctx = contextProvider() ?: return false
+        var sawPendingScreenshot = false
+        val token = Binder.clearCallingIdentity()
+        try {
+            val projection = arrayOf(
+                MediaStore.Images.Media._ID,
+                MediaStore.Images.Media.RELATIVE_PATH,
+                MediaStore.Images.Media.DISPLAY_NAME,
+                MediaStore.Images.Media.MIME_TYPE,
+                MediaStore.Images.Media.IS_PENDING,
+                MediaStore.Images.Media.SIZE,
+                MediaStore.Images.Media.DATE_ADDED,
+                MediaStore.Images.Media.DATE_MODIFIED
+            )
+            val nowSec = System.currentTimeMillis() / 1000L
+            ctx.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Images.Media.DATE_ADDED} >= ?",
+                arrayOf((nowSec - 30L).toString()),
+                "${MediaStore.Images.Media._ID} DESC"
+            )?.use { cursor ->
+                var inspected = 0
+                while (cursor.moveToNext() && inspected < 8) {
+                    inspected++
+                    val id = cursor.getLong(0)
+                    if (id <= lastAutoCopiedScreenshotId.get()) continue
+                    val relPath = cursor.getString(1)
+                    val displayName = cursor.getString(2)
+                    val mimeType = cursor.getString(3).takeUnless { it.isNullOrBlank() } ?: "image/png"
+                    val isPending = cursor.getInt(4)
+                    val sizeBytes = cursor.getLong(5)
+                    val dateAdded = cursor.getLong(6)
+                    val dateModified = cursor.getLong(7)
+
+                    val looksLikeScreenshot = (relPath ?: "").lowercase().contains("screenshot") ||
+                        (displayName ?: "").lowercase().contains("screenshot")
+                    if (!looksLikeScreenshot) continue
+
+                    if (isPending != 0 || sizeBytes <= 0L) {
+                        sawPendingScreenshot = true
+                        continue
+                    }
+
+                    val fresh = PolicyEngine.isFreshScreenshotMedia(
+                        relativePath = relPath,
+                        displayName = displayName,
+                        isPending = isPending,
+                        sizeBytes = sizeBytes,
+                        dateAddedSec = dateAdded,
+                        dateModifiedSec = dateModified,
+                        nowSec = nowSec
+                    )
+                    if (!fresh) continue
+
+                    if (!lastAutoCopiedScreenshotId.compareAndSet(lastAutoCopiedScreenshotId.get(), id)) {
+                        if (id <= lastAutoCopiedScreenshotId.get()) continue
+                        lastAutoCopiedScreenshotId.set(id)
+                    }
+                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                    writeScreenshotClipToClipboard(ctx, cfg, uri, mimeType)
+                    break
+                }
+            }
+        } catch (t: Throwable) {
+            xposed.log(Log.WARN, TAG, "Screenshot auto-copy scan failed", t)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        return sawPendingScreenshot
+    }
+
+    private fun writeScreenshotClipToClipboard(
+        ctx: Context,
+        cfg: NoctisConfig,
+        uri: Uri,
+        mimeType: String
+    ) {
+        // Pre-grant READ URI permission to whitelisted packages so sync/helper apps
+        // without storage permissions can stream the screenshot immediately.
+        cfg.clipboardWhitelistPkgs.forEach { up ->
+            runCatching {
+                ctx.grantUriPermission(up.packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+
+        val clip = ClipData(
+            ClipDescription("Screenshot", arrayOf(mimeType)),
+            ClipData.Item(uri)
+        )
+        var written = false
+        val svc = clipboardServiceInstance
+        if (svc != null) {
+            written = writeClipViaServiceReflection(svc, clip, "android")
+        }
+        if (!written) {
+            val cm = ctx.getSystemService(ClipboardManager::class.java)
+            if (cm != null) {
+                cm.setPrimaryClip(clip)
+                written = true
+            }
+        }
+        if (written) {
+            statusWriter.recordClipboardAudit(
+                pkg = PolicyEngine.SELF_PACKAGE,
+                userId = 0,
+                action = "auto_copy",
+                outcome = "screenshot_copied",
+                logRecord = cfg.clipboardAuditEnabled
+            )
+        }
     }
 
     private fun onClipWritten(clip: ClipData) {
@@ -407,7 +630,10 @@ class ClipboardHooks(
         }
     }
 
-    private fun clearViaServiceReflection(svc: Any): Boolean {
+    private fun clearViaServiceReflection(svc: Any): Boolean =
+        writeClipViaServiceReflection(svc, null, null)
+
+    private fun writeClipViaServiceReflection(svc: Any, clip: ClipData?, sourcePkg: String?): Boolean {
         return runCatching {
             val clazz = svc.javaClass
             val lock = bridge.readField(svc, "mLock") ?: svc
@@ -424,8 +650,8 @@ class ClipboardHooks(
                         else -> getClip.invoke(svc, 0)
                     } ?: return@synchronized
                     when (setLocked.parameterTypes.size) {
-                        4 -> setLocked.invoke(svc, clipObj, null, Process.SYSTEM_UID, null)
-                        else -> setLocked.invoke(svc, clipObj, null, Process.SYSTEM_UID)
+                        4 -> setLocked.invoke(svc, clipObj, clip, Process.SYSTEM_UID, sourcePkg)
+                        else -> setLocked.invoke(svc, clipObj, clip, Process.SYSTEM_UID)
                     }
                 }
                 return@runCatching true
