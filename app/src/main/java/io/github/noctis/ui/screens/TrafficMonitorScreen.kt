@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -179,7 +179,9 @@ fun TrafficMonitorScreen(
     var simLightBg by remember { mutableStateOf(false) }
     var showCustomThresholdDialog by remember { mutableStateOf(false) }
     var rankByLiveSpeed by remember { mutableStateOf(false) } // false = 按累计流量（稳定）, true = 按实时网速
-    var actionTargetApp by remember { mutableStateOf<AppTrafficItem?>(null) }
+    var expandedRankKey by remember { mutableStateOf<String?>(null) }
+    var liveVisibleLimit by remember(rankByLiveSpeed) { mutableIntStateOf(10) }
+    val liveListState = rememberLazyListState()
 
     val speedHistory = remember { mutableStateListOf(0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f) }
 
@@ -234,6 +236,66 @@ fun TrafficMonitorScreen(
     val totalRankedBytes = remember(rankedApps) {
         rankedApps.sumOf { it.sessionTotalBytes }.coerceAtLeast(1L)
     }
+    val maxLiveMetric = remember(rankedApps, rankByLiveSpeed) {
+        val top = rankedApps.firstOrNull()
+        if (rankByLiveSpeed) (top?.totalBytesPerSec ?: 1L) else (top?.sessionTotalBytes ?: 1L)
+    }.coerceAtLeast(1L)
+    val visibleLiveEntries = remember(rankedApps, liveVisibleLimit, rankByLiveSpeed, totalRankedBytes, appByKey) {
+        rankedApps.take(liveVisibleLimit).map { item ->
+            val userPkg = UserPkg(item.userId, item.packageName)
+            val managed = appByKey[userPkg]
+            val sharePct = ((item.sessionTotalBytes * 100L) / totalRankedBytes).toInt().coerceIn(0, 100)
+            val isLive = item.totalBytesPerSec > 0L
+            val metricVal = if (rankByLiveSpeed) item.totalBytesPerSec else item.sessionTotalBytes
+            val metricTxt = if (rankByLiveSpeed) {
+                if (isLive) TrafficStatsFormatter.formatSpeed(item.totalBytesPerSec, compact = true) else "空闲"
+            } else {
+                TrafficStatsFormatter.formatBytes(item.sessionTotalBytes)
+            }
+            val details = buildList {
+                val shareTxt = if (sharePct > 0) "占比 $sharePct%" else "占比 <1%"
+                add("本次累计 ${TrafficStatsFormatter.formatBytes(item.sessionTotalBytes)}（↓ ${TrafficStatsFormatter.formatBytes(item.sessionRxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(item.sessionTxBytes)}）· $shareTxt")
+                if (isLive) {
+                    add("实时速率：↓ ${TrafficStatsFormatter.formatSpeed(item.rxBytesPerSec, compact = true)} · ↑ ${TrafficStatsFormatter.formatSpeed(item.txBytesPerSec, compact = true)}")
+                }
+            }
+            TrafficRankEntry(
+                key = "${item.uid}_${item.packageName}",
+                packageName = item.packageName,
+                label = item.label,
+                userId = item.userId,
+                isSystem = false,
+                isFrozen = managed?.isFrozen ?: false,
+                metricValue = metricVal,
+                metricText = metricTxt,
+                detailLines = details,
+                badgeText = if (isLive) "实时 ↓${TrafficStatsFormatter.formatSpeed(item.rxBytesPerSec, compact = true)}" else null,
+                badgeAmber = item.rxBytesPerSec >= 1024L * 1024L,
+                canManage = item.packageName != "io.github.noctis",
+                freezeActionLabel = "立即冻结",
+                onForceStop = { vm.forceStopRunningApp(userPkg, item.label) },
+                onFreezeAction = {
+                    val targetApp = managed ?: ManagedAppInfo(
+                        userPkg = userPkg,
+                        label = item.label,
+                        isSystem = false,
+                        isDisabled = false,
+                        isSuspended = false,
+                        isRunning = true
+                    )
+                    vm.freezeSingle(targetApp)
+                }
+            )
+        }
+    }
+
+    RememberScrollPaginationEffect(
+        listState = liveListState,
+        totalCount = rankedApps.size,
+        visibleLimit = liveVisibleLimit,
+        pageSize = 10,
+        onLoadMore = { next -> liveVisibleLimit = next }
+    )
     val (netLabel, netIcon, netTint) = when (snap.networkType) {
         "WIFI" -> Triple("Wi-Fi", Icons.Outlined.Wifi, ext.frost)
         "CELLULAR" -> Triple("移动数据", Icons.Outlined.CellTower, ext.emerald)
@@ -251,6 +313,7 @@ fun TrafficMonitorScreen(
     }
 
     LazyColumn(
+        state = liveListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -258,14 +321,16 @@ fun TrafficMonitorScreen(
             top = 10.dp,
             bottom = bottomInset + 22.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item(key = "traffic_top_switcher") {
-            NoctisSegmentedControl(
-                items = listOf("实时监控", "历史统计"),
-                selectedIndex = activeTab,
-                onSelect = { activeTab = it }
-            )
+            Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                NoctisSegmentedControl(
+                    items = listOf("实时监控", "历史统计"),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it }
+                )
+            }
         }
 
         // 1. Hero Live Speed Telemetry Card
@@ -274,7 +339,9 @@ fun TrafficMonitorScreen(
                 primaryGlow = if (cfg.enabled && (snap.overlayAttached || isNativeStatusBar)) ext.frost else ext.violet,
                 secondaryGlow = ext.emerald,
                 cornerRadius = 24.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -398,7 +465,12 @@ fun TrafficMonitorScreen(
 
         // 2. Master Switch + Style + Layout
         item(key = "traffic_master") {
-            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+            NoctisCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                cornerRadius = 18.dp
+            ) {
                 NoctisSwitchRow(
                     title = "开启流量计",
                     icon = Icons.Outlined.Speed,
@@ -476,14 +548,21 @@ fun TrafficMonitorScreen(
         // 3. Real Status Bar Simulator + Precision Fine-Tuning + Lock Current Position (NO edge sliders!)
         if (!isNativeStatusBar) {
             item(key = "traffic_pos_header") {
-                NoctisSectionHeader(
-                    title = "状态栏模拟定位与精调",
-                    trailingText = "X:${currentX} · Y:${currentY} dp"
-                )
+                Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                    NoctisSectionHeader(
+                        title = "状态栏模拟定位与精调",
+                        trailingText = "X:${currentX} · Y:${currentY} dp"
+                    )
+                }
             }
 
             item(key = "traffic_simulator_card") {
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+                NoctisCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    cornerRadius = 18.dp
+                ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -664,11 +743,18 @@ fun TrafficMonitorScreen(
 
         // 4. Quick Font, Color & Threshold Card (Zero sliders, zero redundant switches!)
         item(key = "traffic_appearance_header") {
-            NoctisSectionHeader("字体、配色与显示阈值")
+            Box(modifier = Modifier.padding(bottom = 8.dp)) {
+                NoctisSectionHeader("字体、配色与显示阈值")
+            }
         }
 
         item(key = "traffic_appearance_card") {
-            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+            NoctisCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                cornerRadius = 18.dp
+            ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -810,12 +896,12 @@ fun TrafficMonitorScreen(
             }
         }
 
-        // 5. Clean Per-App Traffic Ranking (explicit sort: Total vs Live, rank #, share %, clean action sheet)
+        // 5. PassMark-style Horizontal Bar Chart Ranking (top 10 by default, scroll to load +10)
         item(key = "traffic_rank_header") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, start = 4.dp, end = 2.dp),
+                    .padding(top = 2.dp, bottom = 6.dp, start = 4.dp, end = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -855,95 +941,19 @@ fun TrafficMonitorScreen(
                 }
             }
         } else {
-            items(rankedApps.size, key = { idx ->
-                val it = rankedApps[idx]
-                "${it.uid}_${it.packageName}"
-            }) { idx ->
-                val item = rankedApps[idx]
-                val userPkg = UserPkg(item.userId, item.packageName)
-                val managed = appByKey[userPkg]
-                val sharePct = ((item.sessionTotalBytes * 100L) / totalRankedBytes).toInt().coerceIn(0, 100)
-                AppTrafficRowCard(
-                    rank = idx + 1,
-                    item = item,
-                    sharePct = sharePct,
-                    rankByLiveSpeed = rankByLiveSpeed,
-                    isFrozen = managed?.isFrozen ?: false,
-                    onClickActions = { actionTargetApp = item }
-                )
-            }
-        }
-    }
-
-    actionTargetApp?.let { target ->
-        val userPkg = UserPkg(target.userId, target.packageName)
-        val managed = appByKey[userPkg]
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { actionTargetApp = null },
-            sheetState = sheetState,
-            containerColor = cs.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    AppIconImage(target.packageName, target.label, managed?.isFrozen == true, size = 40.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (target.userId != 0) "${target.label} (双开)" else target.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "累计 ${TrafficStatsFormatter.formatBytes(target.sessionTotalBytes)} · ↓ ${TrafficStatsFormatter.formatBytes(target.sessionRxBytes)} / ↑ ${TrafficStatsFormatter.formatBytes(target.sessionTxBytes)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = cs.onSurfaceVariant
-                        )
-                    }
+            trafficBarRankingTable(
+                keyPrefix = "live_rank",
+                entries = visibleLiveEntries,
+                totalEntriesCount = rankedApps.size,
+                maxMetricValue = maxLiveMetric,
+                metricColumnTitle = if (rankByLiveSpeed) "实时速率排行" else "本次流量排行",
+                valueColumnTitle = if (rankByLiveSpeed) "速率" else "用量",
+                expandedKey = expandedRankKey,
+                onToggleExpand = { k -> expandedRankKey = if (expandedRankKey == k) null else k },
+                onLoadMoreClick = {
+                    liveVisibleLimit = (liveVisibleLimit + 10).coerceAtMost(rankedApps.size)
                 }
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    NoctisActionRow(
-                        title = "强行停止该应用",
-                        subtitle = "立即终止后台网络与进程",
-                        icon = Icons.Outlined.StopCircle,
-                        iconTint = ext.rose,
-                        onClick = {
-                            actionTargetApp = null
-                            vm.forceStopRunningApp(userPkg, target.label)
-                        }
-                    )
-                    NoctisDivider(insetStart = 56.dp)
-                    NoctisActionRow(
-                        title = "立即冻结该应用",
-                        subtitle = "阻止后台偷跑流量，下次打开自动解冻",
-                        icon = Icons.Outlined.AcUnit,
-                        iconTint = ext.frost,
-                        onClick = {
-                            actionTargetApp = null
-                            val targetApp = managed ?: ManagedAppInfo(
-                                userPkg = userPkg,
-                                label = target.label,
-                                isSystem = false,
-                                isDisabled = false,
-                                isSuspended = false,
-                                isRunning = true
-                            )
-                            vm.freezeSingle(targetApp)
-                        }
-                    )
-                }
-            }
+            )
         }
     }
 
@@ -1220,133 +1230,6 @@ private fun SpeedMetricTile(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1
             )
-        }
-    }
-}
-
-@Composable
-private fun AppTrafficRowCard(
-    rank: Int,
-    item: AppTrafficItem,
-    sharePct: Int,
-    rankByLiveSpeed: Boolean,
-    isFrozen: Boolean,
-    onClickActions: () -> Unit
-) {
-    val ext = LocalNoctisColors.current
-    val cs = MaterialTheme.colorScheme
-    val isLive = item.totalBytesPerSec > 0L
-    val rankColor = when (rank) {
-        1 -> ext.amber
-        2 -> ext.frost
-        3 -> ext.emerald
-        else -> cs.onSurfaceVariant
-    }
-
-    NoctisCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 16.dp,
-        onClick = onClickActions
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "$rank",
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = rankColor,
-                modifier = Modifier.width(20.dp)
-            )
-
-            AppIconImage(
-                packageName = item.packageName,
-                label = item.label,
-                isFrozen = isFrozen,
-                size = 38.dp
-            )
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (item.userId != 0) "${item.label} (双开)" else item.label,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val subLine = buildString {
-                    append("↓ ${TrafficStatsFormatter.formatBytes(item.sessionRxBytes)}")
-                    append(" · ↑ ${TrafficStatsFormatter.formatBytes(item.sessionTxBytes)}")
-                    if (sharePct > 0) append(" · ${sharePct}%")
-                }
-                Text(
-                    text = subLine,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                if (rankByLiveSpeed) {
-                    Text(
-                        text = if (isLive) TrafficStatsFormatter.formatSpeed(item.totalBytesPerSec, compact = true) else "空闲",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (isLive) ext.frost else cs.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = TrafficStatsFormatter.formatBytes(item.sessionTotalBytes),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = cs.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                } else {
-                    Text(
-                        text = TrafficStatsFormatter.formatBytes(item.sessionTotalBytes),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = cs.onSurface,
-                        maxLines = 1
-                    )
-                    if (isLive) {
-                        Text(
-                            text = "↓${TrafficStatsFormatter.formatSpeed(item.rxBytesPerSec, compact = true)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = if (item.rxBytesPerSec >= 1024L * 1024L) ext.amber else ext.frost,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            IconButton(
-                onClick = onClickActions,
-                modifier = Modifier.size(30.dp)
-            ) {
-                Icon(
-                    Icons.Outlined.MoreVert,
-                    contentDescription = "应用操作",
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
     }
 }

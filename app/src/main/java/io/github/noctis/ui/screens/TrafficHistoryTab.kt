@@ -12,37 +12,28 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.AcUnit
-import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.DataUsage
-import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.StopCircle
-import androidx.compose.material.icons.outlined.VpnKey
-import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,9 +61,7 @@ import io.github.noctis.ui.PkgSetRuleKind
 import io.github.noctis.ui.theme.AuroraGlassCard
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
-import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
-import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
@@ -80,7 +69,6 @@ import io.github.noctis.ui.theme.NoctisUniformChipGrid
 import io.github.noctis.ui.theme.UniformChipItem
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrafficHistoryTabContent(
     state: MainUiState,
@@ -96,8 +84,12 @@ fun TrafficHistoryTabContent(
     var selectedSort by remember { mutableStateOf(TrafficHistorySort.TOTAL) }
     var selectedBucketIdx by remember { mutableStateOf(-1) }
     var hideSystemEntries by remember { mutableStateOf(false) }
-    var actionTargetItem by remember { mutableStateOf<HistoricalAppTraffic?>(null) }
+    var expandedKey by remember { mutableStateOf<String?>(null) }
+    var visibleLimit by remember(selectedRange, selectedNet, selectedSort, hideSystemEntries, selectedBucketIdx) {
+        mutableIntStateOf(10)
+    }
 
+    val listState = rememberLazyListState()
     val report = state.trafficHistory
     val loading = state.loadingTrafficHistory
 
@@ -119,14 +111,81 @@ fun TrafficHistoryTabContent(
             }
         }.coerceAtLeast(1L)
     }
+    val maxAppBytes = remember(sortedApps, selectedSort) {
+        val top = sortedApps.firstOrNull()
+        when (selectedSort) {
+            TrafficHistorySort.TOTAL -> top?.totalBytes ?: 1L
+            TrafficHistorySort.BACKGROUND -> top?.bgBytes ?: 1L
+        }.coerceAtLeast(1L)
+    }
     val appByKey = remember(state.apps) { state.apps.associateBy { it.userPkg } }
     val frozenPkgSet = state.config.smartFreezePkgs
+
+    val visibleRankEntries = remember(sortedApps, visibleLimit, selectedSort, selectedNet, totalAppsMetricBytes, appByKey, frozenPkgSet) {
+        sortedApps.take(visibleLimit).map { item ->
+            val userPkg = UserPkg(item.userId, item.packageName)
+            val managed = appByKey[userPkg]
+            val canManage = !item.isSystem && item.packageName != "io.github.noctis"
+            val inFreezeList = canManage && userPkg in frozenPkgSet
+            val primaryMetric = if (selectedSort == TrafficHistorySort.BACKGROUND) item.bgBytes else item.totalBytes
+            val sharePct = ((primaryMetric * 100L) / totalAppsMetricBytes).toInt().coerceIn(0, 100)
+            val bgPct = (item.bgRatio * 100f).roundToInt().coerceIn(0, 100)
+            val highBgAlert = !item.isSystem && item.bgBytes >= 5L * 1024L * 1024L && bgPct >= 40
+            val details = buildList {
+                val shareText = if (sharePct > 0) "占比 $sharePct%" else "占比 <1%"
+                if (item.packageName == "android.proxy") {
+                    add("代理出口总量 · ↓ ${TrafficStatsFormatter.formatBytes(item.rxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(item.txBytes)} · $shareText")
+                } else if (item.fromProxyLedger && (item.fgBytes + item.bgBytes) < (item.totalBytes / 4L)) {
+                    add("↓ ${TrafficStatsFormatter.formatBytes(item.rxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(item.txBytes)} · $shareText")
+                } else {
+                    add("前台 ${TrafficStatsFormatter.formatBytes(item.fgBytes)} · 后台 ${TrafficStatsFormatter.formatBytes(item.bgBytes)} · $shareText")
+                }
+                if (selectedNet == TrafficNetworkFilter.ALL && (item.wifiTotalBytes > 0L || item.mobileTotalBytes > 0L)) {
+                    add("Wi-Fi ${TrafficStatsFormatter.formatBytes(item.wifiTotalBytes)} · 移动数据 ${TrafficStatsFormatter.formatBytes(item.mobileTotalBytes)}")
+                }
+            }
+            TrafficRankEntry(
+                key = "${item.uid}_${item.packageName}",
+                packageName = item.packageName,
+                label = item.label,
+                userId = item.userId,
+                isSystem = item.isSystem,
+                isFrozen = managed?.isFrozen ?: false,
+                metricValue = primaryMetric,
+                metricText = TrafficStatsFormatter.formatBytes(primaryMetric),
+                detailLines = details,
+                badgeText = when {
+                    highBgAlert -> "后台 $bgPct%"
+                    item.fromProxyLedger -> "代理还原"
+                    else -> null
+                },
+                badgeAmber = highBgAlert,
+                canManage = canManage,
+                freezeActionLabel = if (inFreezeList) "移出冻结名单" else "加入智能冻结",
+                onForceStop = if (canManage) {
+                    { vm.forceStopRunningApp(userPkg, item.label) }
+                } else null,
+                onFreezeAction = if (canManage) {
+                    { vm.togglePkgRule(PkgSetRuleKind.SMART_FREEZE, userPkg) }
+                } else null
+            )
+        }
+    }
+
+    RememberScrollPaginationEffect(
+        listState = listState,
+        totalCount = sortedApps.size,
+        visibleLimit = visibleLimit,
+        pageSize = 10,
+        onLoadMore = { next -> visibleLimit = next }
+    )
 
     val selectedBucket = remember(report?.buckets, selectedBucketIdx) {
         if (selectedBucketIdx >= 0) report?.buckets?.getOrNull(selectedBucketIdx) else null
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = 16.dp,
@@ -134,15 +193,22 @@ fun TrafficHistoryTabContent(
             top = 10.dp,
             bottom = bottomInset + 22.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item(key = "traffic_top_switcher") {
-            headerSlot()
+            Box(modifier = Modifier.padding(bottom = 12.dp)) {
+                headerSlot()
+            }
         }
 
         // 1. Time Range & Network Filter
         item(key = "hist_filters") {
-            NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
+            NoctisCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                cornerRadius = 18.dp
+            ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -189,7 +255,9 @@ fun TrafficHistoryTabContent(
                 },
                 secondaryGlow = ext.amber,
                 cornerRadius = 22.dp,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -396,7 +464,10 @@ fun TrafficHistoryTabContent(
 
         // 3. Sort & Filter Header for Historical App Ranking
         item(key = "hist_apps_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.padding(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 NoctisSectionHeader(
                     title = "应用历史排行 (${sortedApps.size})",
                     trailingText = if (hideSystemEntries) "显示系统项" else "隐藏系统项",
@@ -449,28 +520,19 @@ fun TrafficHistoryTabContent(
                 }
             }
         } else {
-            items(sortedApps.size, key = { idx ->
-                val it = sortedApps[idx]
-                "${it.uid}_${it.packageName}"
-            }) { idx ->
-                val item = sortedApps[idx]
-                val userPkg = UserPkg(item.userId, item.packageName)
-                val managed = appByKey[userPkg]
-                val canManage = !item.isSystem && item.packageName != "io.github.noctis"
-                val primaryMetric = if (selectedSort == TrafficHistorySort.BACKGROUND) item.bgBytes else item.totalBytes
-                val sharePct = ((primaryMetric * 100L) / totalAppsMetricBytes).toInt().coerceIn(0, 100)
-                HistoricalAppTrafficRowCard(
-                    rank = idx + 1,
-                    item = item,
-                    sharePct = sharePct,
-                    sort = selectedSort,
-                    networkFilter = selectedNet,
-                    isFrozen = managed?.isFrozen ?: false,
-                    onClickActions = if (canManage) {
-                        { actionTargetItem = item }
-                    } else null
-                )
-            }
+            trafficBarRankingTable(
+                keyPrefix = "hist_rank",
+                entries = visibleRankEntries,
+                totalEntriesCount = sortedApps.size,
+                maxMetricValue = maxAppBytes,
+                metricColumnTitle = if (selectedSort == TrafficHistorySort.BACKGROUND) "后台流量排行" else "流量排行",
+                valueColumnTitle = "用量",
+                expandedKey = expandedKey,
+                onToggleExpand = { k -> expandedKey = if (expandedKey == k) null else k },
+                onLoadMoreClick = {
+                    visibleLimit = (visibleLimit + 10).coerceAtMost(sortedApps.size)
+                }
+            )
         }
 
         // 4. Transparent Kernel Accounting Note
@@ -478,7 +540,9 @@ fun TrafficHistoryTabContent(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = cs.surfaceContainerHigh.copy(alpha = 0.6f),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -495,71 +559,6 @@ fun TrafficHistoryTabContent(
                         text = "整机总量与趋势直读物理网卡 NetworkStats（自动排除 utun/lo 防双倍统计）。开启透明代理（如 mihomo）时，Noctis 会在亮灭屏与查表时零轮询记录内核 UID 增量账本，自动还原多日单应用真实流量；点击柱状图任意柱条可下钻查看明细。",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    }
-
-    actionTargetItem?.let { target ->
-        val userPkg = UserPkg(target.userId, target.packageName)
-        val managed = appByKey[userPkg]
-        val inFreezeList = userPkg in frozenPkgSet
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { actionTargetItem = null },
-            sheetState = sheetState,
-            containerColor = cs.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    AppIconImage(target.packageName, target.label, managed?.isFrozen == true, size = 40.dp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (target.userId != 0) "${target.label} (双开)" else target.label,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "总计 ${TrafficStatsFormatter.formatBytes(target.totalBytes)} · 前台 ${TrafficStatsFormatter.formatBytes(target.fgBytes)} · 后台 ${TrafficStatsFormatter.formatBytes(target.bgBytes)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = cs.onSurfaceVariant
-                        )
-                    }
-                }
-                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                    NoctisActionRow(
-                        title = "强行停止该应用",
-                        subtitle = "立即终止后台网络与进程",
-                        icon = Icons.Outlined.StopCircle,
-                        iconTint = ext.rose,
-                        onClick = {
-                            actionTargetItem = null
-                            vm.forceStopRunningApp(userPkg, target.label)
-                        }
-                    )
-                    NoctisDivider(insetStart = 56.dp)
-                    NoctisActionRow(
-                        title = if (inFreezeList) "移出智能冻结名单" else "加入智能冻结名单",
-                        subtitle = if (inFreezeList) "当前已在息屏自动冻结名单中" else "息屏自动冻结，避免后台持续偷跑流量",
-                        icon = Icons.Outlined.AcUnit,
-                        iconTint = ext.frost,
-                        onClick = {
-                            actionTargetItem = null
-                            vm.togglePkgRule(PkgSetRuleKind.SMART_FREEZE, userPkg)
-                        }
                     )
                 }
             }
@@ -683,167 +682,6 @@ private fun TrafficTrendBarChart(
                         color = if (isSelected) ext.amber else cs.onSurfaceVariant,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistoricalAppTrafficRowCard(
-    rank: Int,
-    item: HistoricalAppTraffic,
-    sharePct: Int,
-    sort: TrafficHistorySort,
-    networkFilter: TrafficNetworkFilter,
-    isFrozen: Boolean,
-    onClickActions: (() -> Unit)?
-) {
-    val ext = LocalNoctisColors.current
-    val cs = MaterialTheme.colorScheme
-    val primaryMetric = if (sort == TrafficHistorySort.BACKGROUND) item.bgBytes else item.totalBytes
-    val bgPct = (item.bgRatio * 100f).roundToInt().coerceIn(0, 100)
-    val highBgAlert = !item.isSystem && item.bgBytes >= 5L * 1024L * 1024L && bgPct >= 40
-    val rankColor = when (rank) {
-        1 -> ext.amber
-        2 -> ext.frost
-        3 -> ext.emerald
-        else -> cs.onSurfaceVariant
-    }
-
-    NoctisCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = 16.dp,
-        onClick = onClickActions
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = if (onClickActions != null) 6.dp else 13.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "$rank",
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = rankColor,
-                modifier = Modifier.width(20.dp)
-            )
-
-            if (item.isSystem) {
-                val sysIcon = when (item.packageName) {
-                    "android.proxy" -> Icons.Outlined.VpnKey
-                    "android.tethering" -> Icons.Outlined.WifiTethering
-                    "android.removed" -> Icons.Outlined.DeleteOutline
-                    else -> Icons.Outlined.Android
-                }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(if (item.packageName == "android.proxy") ext.violet.copy(alpha = 0.14f) else cs.surfaceContainerHighest),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        sysIcon,
-                        contentDescription = null,
-                        tint = if (item.packageName == "android.proxy") ext.violet else cs.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            } else {
-                AppIconImage(
-                    packageName = item.packageName,
-                    label = item.label,
-                    isFrozen = isFrozen,
-                    size = 38.dp
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (item.userId != 0) "${item.label} (双开)" else item.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (highBgAlert) {
-                        NoctisPillBadge(text = "后台 $bgPct%", tint = ext.amber)
-                    } else if (item.fromProxyLedger) {
-                        NoctisPillBadge(text = "代理还原", tint = ext.violet)
-                    }
-                }
-                Text(
-                    text = when {
-                        item.packageName == "android.proxy" ->
-                            "代理出口 · ↓ ${TrafficStatsFormatter.formatBytes(item.rxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(item.txBytes)}"
-                        item.fromProxyLedger && (item.fgBytes + item.bgBytes) < (item.totalBytes / 4L) ->
-                            buildString {
-                                append("↓ ${TrafficStatsFormatter.formatBytes(item.rxBytes)} · ↑ ${TrafficStatsFormatter.formatBytes(item.txBytes)}")
-                                if (networkFilter == TrafficNetworkFilter.ALL && item.wifiTotalBytes > 0L && item.mobileTotalBytes > 0L) {
-                                    append(" · Wi-Fi ${TrafficStatsFormatter.formatBytes(item.wifiTotalBytes)}")
-                                }
-                            }
-                        else ->
-                            buildString {
-                                append("前台 ${TrafficStatsFormatter.formatBytes(item.fgBytes)} · 后台 ${TrafficStatsFormatter.formatBytes(item.bgBytes)}")
-                                if (networkFilter == TrafficNetworkFilter.ALL && item.wifiTotalBytes > 0L && item.mobileTotalBytes > 0L) {
-                                    append(" · Wi-Fi ${TrafficStatsFormatter.formatBytes(item.wifiTotalBytes)}")
-                                }
-                            }
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = TrafficStatsFormatter.formatBytes(primaryMetric),
-                    style = MaterialTheme.typography.labelLarge.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (sort == TrafficHistorySort.BACKGROUND || highBgAlert) ext.amber else cs.onSurface,
-                    maxLines = 1
-                )
-                Text(
-                    text = if (sort == TrafficHistorySort.BACKGROUND && item.totalBytes != item.bgBytes) {
-                        "总 ${TrafficStatsFormatter.formatBytes(item.totalBytes)}"
-                    } else if (sharePct > 0) {
-                        "占比 $sharePct%"
-                    } else {
-                        "<1%"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = cs.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-
-            if (onClickActions != null) {
-                IconButton(
-                    onClick = onClickActions,
-                    modifier = Modifier.size(30.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.MoreVert,
-                        contentDescription = "应用操作",
-                        tint = cs.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

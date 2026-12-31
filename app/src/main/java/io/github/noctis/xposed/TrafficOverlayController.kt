@@ -1059,7 +1059,7 @@ class TrafficOverlayController(
             compareByDescending<SampledAppTraffic> { it.rxBps + it.txBps }
                 .thenByDescending { it.sessionRx + it.sessionTx }
         )
-        latestTopApps = results.take(15)
+        latestTopApps = results.take(50)
     }
 
     private fun refreshCachedUidMeta(nowMs: Long) {
