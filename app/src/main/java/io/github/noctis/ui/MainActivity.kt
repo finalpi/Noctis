@@ -220,6 +220,11 @@ class MainActivity : ComponentActivity() {
         vm.refreshOnResume()
     }
 
+    override fun onPause() {
+        vm.flushPendingConfigSave()
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

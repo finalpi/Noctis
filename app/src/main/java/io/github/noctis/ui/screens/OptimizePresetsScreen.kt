@@ -700,7 +700,7 @@ private fun TemplateApplySheet(
     var selectedActions by remember(target) { mutableStateOf(initialActions) }
     var showAllActions by remember(target) { mutableStateOf(false) }
     var applyModeIdx by remember(target) { mutableIntStateOf(0) } // 0 = merge, 1 = replace
-    var syncBackToCustom by remember(target) { mutableStateOf(false) }
+    var syncBackToCustom by remember(target) { mutableStateOf(true) }
     var showAppPicker by remember { mutableStateOf(false) }
 
     val resolvedTpl = remember(target, selectedPkgs, selectedActions, applyModeIdx, installedUserPkgs) {

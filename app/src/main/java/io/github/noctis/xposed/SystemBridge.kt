@@ -18,6 +18,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Debug
 import android.os.Handler
 import android.os.IBinder
@@ -43,6 +44,7 @@ import io.github.noctis.model.UserPkg
 import java.io.File
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -645,22 +647,99 @@ class SystemBridge(
         }
     }
 
+    private fun snapshotLruProcesses(ams: Any?): List<Any> {
+        if (ams == null) return emptyList()
+        val procListObj = readField(ams, "mProcessList") ?: return emptyList()
+        val rawLru = readField(procListObj, "mLruProcesses") as? List<*> ?: return emptyList()
+        val procLock = readField(ams, "mProcLock")
+        return runCatching {
+            if (procLock != null) {
+                synchronized(procLock) { rawLru.filterNotNull() }
+            } else {
+                ArrayList(rawLru).filterNotNull()
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun readProcessAdj(pr: Any): Int {
+        val stateObj = readField(pr, "mState")
+        return when {
+            stateObj != null -> (readField(stateObj, "mCurAdj") as? Int)
+                ?: (readField(stateObj, "mSetAdj") as? Int)
+                ?: 900
+            else -> (readField(pr, "curAdj") as? Int) ?: (readField(pr, "setAdj") as? Int) ?: 900
+        }
+    }
+
+    private fun scheduleTrimOnProcessRecord(pr: Any, level: Int): Boolean {
+        val thread = runCatching {
+            pr.javaClass.declaredMethods.firstOrNull {
+                it.name == "getThread" && it.parameterTypes.isEmpty()
+            }?.apply { isAccessible = true }?.invoke(pr)
+        }.getOrNull() ?: readField(pr, "mThread") ?: return false
+        return runCatching {
+            val m = thread.javaClass.methods.firstOrNull {
+                it.name == "scheduleTrimMemory" && it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            } ?: return@runCatching false
+            m.invoke(thread, level)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
      * Gently asks a background process to release caches (images, WebView, object pools)
      * WITHOUT killing the process or losing UI state.
+     *
+     * Calls IApplicationThread.scheduleTrimMemory(level) directly inside system_server
+     * because AMS.setProcessMemoryTrimLevel enforces isCallerShell() (uid 2000/0 only)
+     * and throws SecurityException when invoked as system_server (uid 1000).
      */
     fun trimProcessMemory(ams: Any?, processName: String, userId: Int, level: Int = 80): Boolean {
         if (ams == null || processName.isBlank()) return false
         return withClearedIdentity {
-            runCatching {
-                val m = ams.javaClass.getMethod(
-                    "setProcessMemoryTrimLevel",
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType
-                )
-                (m.invoke(ams, processName, userId, level) as? Boolean) ?: true
-            }.getOrDefault(false)
+            for (pr in snapshotLruProcesses(ams)) {
+                val pName = readField(pr, "processName") as? String ?: continue
+                if (pName != processName) continue
+                val uid = (readField(pr, "uid") as? Int) ?: -1
+                if (uid < 10000 || uid / 100000 != userId) continue
+                if (readProcessAdj(pr) < 200) return@withClearedIdentity false
+                return@withClearedIdentity scheduleTrimOnProcessRecord(pr, level)
+            }
+            false
+        }
+    }
+
+    /**
+     * Batch-delivers TRIM_MEMORY to all eligible non-foreground/non-protected background user
+     * processes in a single O(N) pass over AMS mLruProcesses (without killing any process).
+     */
+    fun trimBackgroundProcesses(
+        ams: Any?,
+        protectedPkgs: Set<String>,
+        residentPkgs: Set<UserPkg>,
+        level: Int = 80
+    ): Int {
+        if (ams == null) return 0
+        return withClearedIdentity {
+            var trimmed = 0
+            val seen = hashSetOf<String>()
+            for (pr in snapshotLruProcesses(ams)) {
+                val uid = (readField(pr, "uid") as? Int) ?: -1
+                if (uid < 10000) continue
+                if (readProcessAdj(pr) < 200) continue
+                val pname = readField(pr, "processName") as? String ?: continue
+                val basePkg = pname.substringBefore(':')
+                val userId = uid / 100000
+                if (basePkg in protectedPkgs) continue
+                if (PolicyEngine.isProtectedCorePackage(basePkg)) continue
+                if (UserPkg(userId, basePkg) in residentPkgs) continue
+                if (!seen.add("$userId:$pname")) continue
+                if (scheduleTrimOnProcessRecord(pr, level)) {
+                    trimmed++
+                }
+            }
+            trimmed
         }
     }
 
@@ -673,9 +752,18 @@ class SystemBridge(
 
     fun isCachedCompactorAvailable(ams: Any?): Boolean {
         val opt = resolveCachedAppOptimizer(ams) ?: return false
-        return opt.javaClass.declaredMethods.any {
+        val hasMethod = opt.javaClass.declaredMethods.any {
             it.name == "compactApp" || it.name == "compactAppFull" || it.name == "compactAppSome"
         }
+        if (!hasMethod) return false
+        // In AOSP CachedAppOptimizer, mCompactionHandler is only created when mUseCompaction is true
+        val handlerReady = readField(opt, "mCompactionHandler") != null
+        val useCompaction = runCatching {
+            opt.javaClass.methods.firstOrNull {
+                it.name == "useCompaction" && it.parameterTypes.isEmpty()
+            }?.invoke(opt) as? Boolean
+        }.getOrNull()
+        return handlerReady && (useCompaction != false)
     }
 
     /**
@@ -690,6 +778,7 @@ class SystemBridge(
     ): Pair<Int, Boolean> {
         if (ams == null) return 0 to false
         val opt = resolveCachedAppOptimizer(ams) ?: return 0 to false
+        if (!isCachedCompactorAvailable(ams)) return 0 to false
         return withClearedIdentity {
             runCatching {
                 val compact4 = opt.javaClass.declaredMethods.firstOrNull { m ->
@@ -718,44 +807,36 @@ class SystemBridge(
                         ?: sourceConstants?.firstOrNull()
                 }
 
-                val procListObj = readField(ams, "mProcessList") ?: return@runCatching 0 to true
-                val rawLru = readField(procListObj, "mLruProcesses") as? List<*> ?: return@runCatching 0 to true
-                val snapshot = runCatching { ArrayList(rawLru) }.getOrNull() ?: return@runCatching 0 to true
+                val snapshot = snapshotLruProcesses(ams)
+                if (snapshot.isEmpty()) return@runCatching 0 to true
+                val procLock = readField(ams, "mProcLock")
 
                 var compacted = 0
                 for (pr in snapshot) {
-                    if (pr == null) continue
                     val uid = (readField(pr, "uid") as? Int) ?: -1
                     if (uid < 10000) continue
                     val appInfo = readField(pr, "info") as? android.content.pm.ApplicationInfo ?: continue
                     val pkg = appInfo.packageName ?: continue
                     val userId = uid / 100000
                     if (pkg in protectedPkgs) continue
-                    if (io.github.noctis.model.PolicyEngine.isProtectedCorePackage(pkg)) continue
+                    if (PolicyEngine.isProtectedCorePackage(pkg)) continue
                     if (UserPkg(userId, pkg) in residentPkgs) continue
-
-                    // Read current OOM adj; only compact background/service/cached processes (adj >= 200)
-                    val stateObj = readField(pr, "mState")
-                    val curAdj = when {
-                        stateObj != null -> (readField(stateObj, "mCurAdj") as? Int)
-                            ?: (readField(stateObj, "mSetAdj") as? Int)
-                            ?: 900
-                        else -> (readField(pr, "curAdj") as? Int) ?: (readField(pr, "setAdj") as? Int) ?: 900
-                    }
-                    if (curAdj < 200) continue
+                    if (readProcessAdj(pr) < 200) continue
 
                     val invoked = runCatching {
-                        when {
-                            compact4 != null && profileFull != null && sourceShell != null -> {
-                                compact4.invoke(opt, pr, profileFull, sourceShell, true)
-                                true
+                        val doInvoke: () -> Boolean = {
+                            when {
+                                compact4 != null && profileFull != null && sourceShell != null -> {
+                                    (compact4.invoke(opt, pr, profileFull, sourceShell, true) as? Boolean) ?: true
+                                }
+                                compactFull != null -> {
+                                    compactFull.invoke(opt, pr)
+                                    true
+                                }
+                                else -> false
                             }
-                            compactFull != null -> {
-                                compactFull.invoke(opt, pr)
-                                true
-                            }
-                            else -> false
                         }
+                        if (procLock != null) synchronized(procLock) { doInvoke() } else doInvoke()
                     }.getOrDefault(false)
                     if (invoked) compacted++
                 }
@@ -767,36 +848,69 @@ class SystemBridge(
     }
 
     /**
+     * Resolves ArtManagerLocal via official AOSP DexOptHelper.getArtManagerLocal() first,
+     * falling back to synchronized LocalManagerRegistry.sManagers inspection (handles APEX ClassLoaders).
+     */
+    private fun resolveArtManagerLocal(): Pair<Class<*>, Any>? {
+        runCatching {
+            val helper = Class.forName("com.android.server.pm.DexOptHelper", false, classLoader)
+            val inst = helper.getMethod("getArtManagerLocal").invoke(null)
+            if (inst != null) return inst.javaClass to inst
+        }
+        return resolveLocalManager("com.android.server.art.ArtManagerLocal")
+    }
+
+    /**
+     * Resolves PackageManagerLocal via official AOSP PackageManagerServiceUtils.getPackageManagerLocal() first,
+     * falling back to synchronized LocalManagerRegistry.sManagers inspection.
+     */
+    private fun resolvePackageManagerLocal(): Pair<Class<*>, Any>? {
+        runCatching {
+            val utils = Class.forName("com.android.server.pm.PackageManagerServiceUtils", false, classLoader)
+            val inst = utils.getMethod("getPackageManagerLocal").invoke(null)
+            if (inst != null) return inst.javaClass to inst
+        }
+        return resolveLocalManager("com.android.server.pm.PackageManagerLocal")
+    }
+
+    /**
      * Resolves a system_server LocalManager (including APEX-isolated ones like ArtManagerLocal
      * from service-art.jar whose ClassLoader is NOT services.jar's ClassLoader) directly from
-     * LocalManagerRegistry.sManagers.
+     * LocalManagerRegistry.sManagers (synchronized on sManagers per AOSP contract).
      */
     private fun resolveLocalManager(targetClassName: String): Pair<Class<*>, Any>? {
         val registryClass = runCatching {
             Class.forName("com.android.server.LocalManagerRegistry", false, classLoader)
         }.getOrNull() ?: return null
 
-        // Primary: inspect sManagers map directly so APEX ClassLoaders (service-art) work without ClassNotFoundException
         runCatching {
             val field = registryClass.getDeclaredField("sManagers").apply { isAccessible = true }
             val map = field.get(null) as? Map<*, *>
             if (map != null) {
-                for ((k, v) in map) {
-                    val cls = k as? Class<*> ?: continue
-                    if (cls.name == targetClassName && v != null) {
-                        return cls to v
+                synchronized(map) {
+                    for ((k, v) in map) {
+                        val cls = k as? Class<*> ?: continue
+                        if (cls.name == targetClassName && v != null) {
+                            return cls to v
+                        }
                     }
                 }
             }
         }
 
-        // Fallback: standard getManager with system_server classLoader
         return runCatching {
             val targetCls = Class.forName(targetClassName, false, classLoader)
             val getManager = registryClass.getMethod("getManager", Class::class.java)
             val inst = getManager.invoke(null, targetCls) ?: return@runCatching null
             targetCls to inst
         }.getOrNull()
+    }
+
+    private fun openFilteredPackageSnapshot(pmLocalClass: Class<*>, pmLocal: Any): AutoCloseable? {
+        val snapMethod = pmLocalClass.methods.firstOrNull {
+            it.name == "withFilteredSnapshot" && it.parameterTypes.isEmpty()
+        } ?: return null
+        return snapMethod.invoke(pmLocal) as? AutoCloseable
     }
 
     private fun measurePackageOatBytes(pkg: String): Long {
@@ -825,44 +939,106 @@ class SystemBridge(
         return total
     }
 
+    /**
+     * Reads the live primary-APK compiler filter using the real AOSP Android 14-17 API:
+     * ArtManagerLocal.getDexoptStatus(FilteredSnapshot, String[, FLAG_FOR_PRIMARY_DEX])
+     *   -> DexoptStatus.getDexContainerFileDexoptStatuses()
+     *   -> primary DexContainerFileDexoptStatus.getCompilerFilter()
+     */
     private fun readArtOptimizationFilter(artLocalClass: Class<*>, artLocal: Any, snap: Any, pkg: String): String {
         return runCatching {
-            val getStatus = artLocalClass.methods.firstOrNull {
-                it.name == "getOptimizationStatus" && it.parameterTypes.size == 2
+            val getStatus3 = artLocalClass.methods.firstOrNull {
+                it.name == "getDexoptStatus" && it.parameterTypes.size == 3 &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType
+            }
+            val getStatus2 = artLocalClass.methods.firstOrNull {
+                it.name == "getDexoptStatus" && it.parameterTypes.size == 2
+            }
+            val dexoptStatus = when {
+                getStatus3 != null -> {
+                    val artCl = artLocalClass.classLoader ?: classLoader
+                    val primaryFlag = runCatching {
+                        Class.forName("com.android.server.art.model.ArtFlags", false, artCl)
+                            .getField("FLAG_FOR_PRIMARY_DEX").getInt(null)
+                    }.getOrDefault(1)
+                    getStatus3.invoke(artLocal, snap, pkg, primaryFlag)
+                }
+                getStatus2 != null -> getStatus2.invoke(artLocal, snap, pkg)
+                else -> return@runCatching ""
             } ?: return@runCatching ""
-            val status = getStatus.invoke(artLocal, snap, pkg) ?: return@runCatching ""
-            val filter = status.javaClass.methods
-                .firstOrNull { it.name == "getCompilerFilter" && it.parameterTypes.isEmpty() }
-                ?.invoke(status) as? String
-            filter?.lowercase().orEmpty()
+
+            val listMethod = dexoptStatus.javaClass.methods.firstOrNull {
+                it.name == "getDexContainerFileDexoptStatuses" && it.parameterTypes.isEmpty()
+            } ?: return@runCatching ""
+            val entries = (listMethod.invoke(dexoptStatus) as? List<*>)?.filterNotNull().orEmpty()
+            if (entries.isEmpty()) return@runCatching ""
+
+            fun callBool(obj: Any, name: String): Boolean = runCatching {
+                (obj.javaClass.methods.firstOrNull { it.name == name && it.parameterTypes.isEmpty() }
+                    ?.invoke(obj) as? Boolean) ?: false
+            }.getOrDefault(false)
+
+            fun callStr(obj: Any, name: String): String = runCatching {
+                (obj.javaClass.methods.firstOrNull { it.name == name && it.parameterTypes.isEmpty() }
+                    ?.invoke(obj) as? String).orEmpty()
+            }.getOrDefault("")
+
+            val chosen = entries.firstOrNull {
+                callBool(it, "isPrimaryDex") && callBool(it, "isPrimaryAbi") &&
+                    callStr(it, "getDexContainerFile").endsWith("base.apk")
+            } ?: entries.firstOrNull {
+                callBool(it, "isPrimaryDex") && callBool(it, "isPrimaryAbi")
+            } ?: entries.firstOrNull {
+                callBool(it, "isPrimaryDex")
+            } ?: entries.first()
+
+            callStr(chosen, "getCompilerFilter").lowercase()
         }.getOrDefault("")
     }
 
     /**
+     * Reads accurate dexopt artifact bytes straight from artd via
+     * ArtManagerLocal.getArtManagedFileStats(snap, pkg).getTotalSizeBytesByType(TYPE_DEXOPT_ARTIFACT=0),
+     * falling back to filesystem oat directory scan when unavailable.
+     */
+    private fun readArtManagedOatBytes(artLocalClass: Class<*>, artLocal: Any, snap: Any, pkg: String): Long {
+        val fromArtd = runCatching {
+            val statsMethod = artLocalClass.methods.firstOrNull {
+                it.name == "getArtManagedFileStats" && it.parameterTypes.size == 2
+            } ?: return@runCatching -1L
+            val stats = statsMethod.invoke(artLocal, snap, pkg) ?: return@runCatching -1L
+            val typeArtifact = runCatching {
+                stats.javaClass.getField("TYPE_DEXOPT_ARTIFACT").getInt(null)
+            }.getOrDefault(0)
+            val getSize = stats.javaClass.methods.firstOrNull {
+                it.name == "getTotalSizeBytesByType" && it.parameterTypes.size == 1
+            } ?: return@runCatching -1L
+            (getSize.invoke(stats, typeArtifact) as? Long) ?: -1L
+        }.getOrDefault(-1L)
+        return if (fromArtd >= 0L) fromArtd else measurePackageOatBytes(pkg)
+    }
+
+    /**
      * Batch-probes live ART compiler filter + oat artifact size for the requested packages
-     * inside ONE PackageManagerLocal snapshot (~50-100ms for 150 apps).
+     * inside ONE PackageManagerLocal FilteredSnapshot using real AOSP ArtManagerLocal APIs.
      */
     fun probeArtStatuses(packages: List<String>): Map<String, ArtAppStatus> {
         if (packages.isEmpty()) return emptyMap()
         return withClearedIdentity {
             val out = LinkedHashMap<String, ArtAppStatus>(packages.size)
-            val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
-            val pmEntry = resolveLocalManager("com.android.server.pm.PackageManagerLocal")
+            val artEntry = resolveArtManagerLocal()
+            val pmEntry = resolvePackageManagerLocal()
             if (artEntry != null && pmEntry != null) {
                 val (artLocalClass, artLocal) = artEntry
                 val (pmLocalClass, pmLocal) = pmEntry
                 runCatching {
-                    val snapMethod = pmLocalClass.methods.firstOrNull {
-                        it.name == "withFilteredSnapshot" && it.parameterTypes.isEmpty()
-                    } ?: pmLocalClass.methods.firstOrNull {
-                        it.name == "withUnfilteredSnapshot" && it.parameterTypes.isEmpty()
-                    }
-                    val snapshot = snapMethod?.invoke(pmLocal) as? AutoCloseable
-                    snapshot?.use { snap ->
+                    openFilteredPackageSnapshot(pmLocalClass, pmLocal)?.use { snap ->
                         for (pkg in packages) {
-                            val filter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
-                            val bytes = measurePackageOatBytes(pkg)
-                            out[pkg] = ArtAppStatus(pkg, filter, bytes)
+                            runCatching {
+                                val filter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
+                                val bytes = readArtManagedOatBytes(artLocalClass, artLocal, snap, pkg)
+                                out[pkg] = ArtAppStatus(pkg, filter, bytes)
+                            }
                         }
                     }
                 }.onFailure { err ->
@@ -873,7 +1049,7 @@ class SystemBridge(
         }
     }
 
-    fun readSystemTuningSnapshot(): SystemTuningSnapshot {
+    fun readSystemTuningSnapshot(ams: Any? = null): SystemTuningSnapshot {
         return withClearedIdentity {
             val (freeMb, totalMb) = runCatching {
                 val sf = android.os.StatFs(android.os.Environment.getDataDirectory().path)
@@ -895,7 +1071,20 @@ class SystemBridge(
                 "disabled" -> "disabled"
                 else -> "default"
             }
-            val cgroupSupported = File("/sys/fs/cgroup/uid_0/cgroup.freeze").exists() ||
+            val opt = resolveCachedAppOptimizer(ams)
+            val freezerActive = runCatching {
+                (opt?.javaClass?.methods?.firstOrNull {
+                    it.name == "useFreezer" && it.parameterTypes.isEmpty()
+                }?.invoke(opt) as? Boolean) ?: false
+            }.getOrDefault(false)
+            val freezerKernelSupported = runCatching {
+                val freezerObj = opt?.let { readField(it, "mFreezer") }
+                (freezerObj?.javaClass?.methods?.firstOrNull {
+                    it.name == "isFreezerSupported" && it.parameterTypes.isEmpty()
+                }?.invoke(freezerObj) as? Boolean) ?: false
+            }.getOrDefault(false)
+            val cgroupSupported = freezerActive || freezerKernelSupported ||
+                File("/sys/fs/cgroup/uid_0/cgroup.freeze").exists() ||
                 File("/sys/fs/cgroup/cgroup.procs").exists()
 
             SystemTuningSnapshot(
@@ -905,6 +1094,7 @@ class SystemBridge(
                 watermarkScaleFactor = watermark,
                 freezerSetting = normFrz,
                 cgroupFreezerSupported = cgroupSupported,
+                freezerActive = freezerActive,
                 dataFreeMb = freeMb,
                 dataTotalMb = totalMb,
                 updatedAtMs = System.currentTimeMillis()
@@ -919,7 +1109,7 @@ class SystemBridge(
                 val value = if (enabled) "enabled" else "default"
                 val ok = android.provider.Settings.Global.putString(cr, "cached_apps_freezer", value)
                 if (ok) {
-                    true to if (enabled) "已开启系统原生 Freezer（重开应用或重启后全面生效）" else "已恢复系统默认 Freezer 策略"
+                    true to if (enabled) "已开启系统原生 Freezer（系统即时接管后台冻结）" else "已恢复系统默认 Freezer 策略"
                 } else {
                     false to "写入 cached_apps_freezer 失败"
                 }
@@ -932,24 +1122,76 @@ class SystemBridge(
     fun trimCachesViaSystem(): StorageMaintenanceResult {
         return withClearedIdentity {
             val start = SystemClock.elapsedRealtime()
-            val beforeFree = runCatching {
-                android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes / (1024L * 1024L)
-            }.getOrDefault(0L)
+            val sfBefore = runCatching {
+                android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            }.getOrNull()
+            val beforeFree = (sfBefore?.availableBytes ?: 0L) / (1024L * 1024L)
+            val targetBytes = maxOf(sfBefore?.totalBytes ?: 0L, 1024L * 1024L * 1024L * 999L)
+            // StorageManager.FLAG_ALLOCATE_DEFY_ALL_RESERVED = 1 << 1 = 2 (exact flag used by `pm trim-caches`)
+            val flagDefyReserved = runCatching {
+                android.os.storage.StorageManager::class.java
+                    .getField("FLAG_ALLOCATE_DEFY_ALL_RESERVED").getInt(null)
+            }.getOrDefault(2)
+
+            var errorMsg: String? = null
             val ok = runCatching {
-                val pm = getIPackageManager() ?: return@runCatching false
-                val m = pm.javaClass.methods.firstOrNull {
+                val pm = getIPackageManager() ?: error("IPackageManager 不可用")
+
+                // Primary: PackageManagerService.freeStorage(String, long, int) is SYNCHRONOUS & blocking!
+                val pmsOuter = readField(pm, "mService") ?: readField(pm, "this$0")
+                val blockingMethod = pmsOuter?.javaClass?.methods?.firstOrNull {
+                    it.name == "freeStorage" && it.parameterTypes.size == 3 &&
+                        it.parameterTypes[1] == Long::class.javaPrimitiveType &&
+                        it.parameterTypes[2] == Int::class.javaPrimitiveType
+                }
+                if (pmsOuter != null && blockingMethod != null) {
+                    blockingMethod.invoke(pmsOuter, null, targetBytes, flagDefyReserved)
+                    return@runCatching true
+                }
+
+                // Fallback: IPackageManager.freeStorageAndNotify with synchronous CountDownLatch observer
+                val m4 = pm.javaClass.methods.firstOrNull {
                     it.name == "freeStorageAndNotify" && it.parameterTypes.size == 4
-                } ?: pm.javaClass.methods.firstOrNull {
+                }
+                val m3 = pm.javaClass.methods.firstOrNull {
                     it.name == "freeStorageAndNotify" && it.parameterTypes.size == 3
-                } ?: return@runCatching false
-                val targetBytes = 1024L * 1024L * 1024L * 999L
+                }
+                val m = m4 ?: m3 ?: error("系统未暴露 freeStorageAndNotify 接口")
+                val observerType = m.parameterTypes.last()
+                val latch = CountDownLatch(1)
+                val observerProxy = runCatching {
+                    Proxy.newProxyInstance(
+                        observerType.classLoader ?: classLoader,
+                        arrayOf(observerType)
+                    ) { _, method, _ ->
+                        when (method.name) {
+                            "onRemoveCompleted" -> {
+                                latch.countDown()
+                                null
+                            }
+                            "asBinder" -> Binder()
+                            else -> null
+                        }
+                    }
+                }.getOrNull()
+
                 if (m.parameterTypes.size == 4) {
-                    m.invoke(pm, null, targetBytes, 0, null)
+                    m.invoke(pm, null, targetBytes, flagDefyReserved, observerProxy)
                 } else {
-                    m.invoke(pm, null, targetBytes, null)
+                    m.invoke(pm, null, targetBytes, observerProxy)
+                }
+                if (observerProxy != null) {
+                    latch.await(25, TimeUnit.SECONDS)
+                } else {
+                    Thread.sleep(1200)
                 }
                 true
+            }.onFailure { err ->
+                val root = err.cause ?: err
+                errorMsg = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
+                logWarn("trimCachesViaSystem failed", root)
             }.getOrDefault(false)
+
             val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
             val afterFree = runCatching {
                 android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes / (1024L * 1024L)
@@ -961,10 +1203,10 @@ class SystemBridge(
                 freedMb = freedMb,
                 elapsedMs = elapsed,
                 detail = if (ok) {
-                    if (freedMb > 0L) "安全回收系统缓存 ${freedMb} MB（不删账号与聊天记录）"
-                    else "已完成系统缓存回收（当前已较干净）"
+                    if (freedMb > 0L) "安全回收系统缓存 ${freedMb} MB（耗时 ${MemoryOptPolicy.formatElapsedSec(elapsed)}，不删账号与聊天记录）"
+                    else "已完成系统缓存回收（耗时 ${MemoryOptPolicy.formatElapsedSec(elapsed)}，当前缓存已较干净）"
                 } else {
-                    "系统接口不支持 freeStorageAndNotify"
+                    "缓存回收失败：${errorMsg ?: "系统接口不可用"}"
                 }
             )
         }
@@ -973,18 +1215,23 @@ class SystemBridge(
     fun runFsTrimViaSystem(): StorageMaintenanceResult {
         return withClearedIdentity {
             val start = SystemClock.elapsedRealtime()
+            var errorMsg: String? = null
             val ok = runCatching {
                 val sm = Class.forName("android.os.ServiceManager", false, classLoader)
                 val binder = sm.getMethod("getService", String::class.java).invoke(null, "mount") as? IBinder
-                    ?: return@runCatching false
+                    ?: error("mount 服务不可用")
                 val stub = Class.forName("android.os.storage.IStorageManager\$Stub", false, classLoader)
                 val iface = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
-                    ?: return@runCatching false
+                    ?: error("IStorageManager 不可用")
                 val runMaint = iface.javaClass.methods.firstOrNull {
                     it.name == "runMaintenance" && it.parameterTypes.isEmpty()
-                } ?: return@runCatching false
+                } ?: error("runMaintenance 接口不存在")
                 runMaint.invoke(iface)
                 true
+            }.onFailure { err ->
+                val root = err.cause ?: err
+                errorMsg = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
+                logWarn("runFsTrimViaSystem failed", root)
             }.getOrDefault(false)
             val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
             StorageMaintenanceResult(
@@ -992,18 +1239,18 @@ class SystemBridge(
                 ok = ok,
                 elapsedMs = elapsed,
                 detail = if (ok) {
-                    "闪存 TRIM 整理完成（耗时 ${MemoryOptPolicy.formatElapsedSec(elapsed)}）"
+                    "已触发系统闪存 TRIM（由 vold 在后台完成整理）"
                 } else {
-                    "触发 IStorageManager.runMaintenance 失败"
+                    "触发闪存 TRIM 失败：${errorMsg ?: "未知错误"}"
                 }
             )
         }
     }
 
     /**
-     * Runs ART dex2oat optimization for a single package (or schedules system bg-dexopt)
-     * via Android 14-17 ArtManagerLocal first (loaded from its real APEX ClassLoader),
-     * measuring real before/after compiler filter, oat artifact bytes, elapsed time & skipped state.
+     * Runs ART dex2oat optimization for a single package (or starts system bg-dexopt)
+     * via Android 14-17 ArtManagerLocal matching AOSP ArtShellCommand.handleCompile,
+     * reading real DexoptResult actualCompilerFilter / artd oat sizes / extended status flags.
      */
     fun performDexOptDetailed(pkg: String, compilerFilter: String, force: Boolean): ArtCompileResult {
         return withClearedIdentity {
@@ -1020,38 +1267,67 @@ class SystemBridge(
                 )
             }
 
-            val beforeOat = measurePackageOatBytes(pkg)
+            var beforeOat = measurePackageOatBytes(pkg)
             var beforeFilter = ""
-            var artError: String? = null
-            val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
-            val pmEntry = resolveLocalManager("com.android.server.pm.PackageManagerLocal")
+            val artEntry = resolveArtManagerLocal()
+            val pmEntry = resolvePackageManagerLocal()
             if (artEntry != null && pmEntry != null) {
                 val (artLocalClass, artLocal) = artEntry
                 val (pmLocalClass, pmLocal) = pmEntry
                 val artCl = artLocalClass.classLoader ?: classLoader
-                val artRes = runCatching {
-                    val builderClass = Class.forName("com.android.server.art.model.DexoptParams\$Builder", false, artCl)
-                    val builder = builderClass.getConstructor(String::class.java).newInstance("cmdline")
-                    builderClass.getMethod("setCompilerFilter", String::class.java).invoke(builder, compilerFilter)
-                    if (force) {
-                        val flagsClass = Class.forName("com.android.server.art.model.ArtFlags", false, artCl)
-                        val flagForce = flagsClass.getField("FLAG_FORCE").getInt(null)
-                        builderClass.getMethod(
+                return@withClearedIdentity runCatching {
+                    val flagsClass = Class.forName("com.android.server.art.model.ArtFlags", false, artCl)
+                    fun flagInt(name: String, fallback: Int): Int = runCatching {
+                        flagsClass.getField(name).getInt(null)
+                    }.getOrDefault(fallback)
+
+                    val flagPrimary = flagInt("FLAG_FOR_PRIMARY_DEX", 1 shl 0)
+                    val flagSecondary = flagInt("FLAG_FOR_SECONDARY_DEX", 1 shl 1)
+                    val flagDeps = flagInt("FLAG_SHOULD_INCLUDE_DEPENDENCIES", 1 shl 2)
+                    val flagDowngrade = flagInt("FLAG_SHOULD_DOWNGRADE", 1 shl 3)
+                    val flagForce = flagInt("FLAG_FORCE", 1 shl 4)
+                    val flagForceFilter = runCatching {
+                        flagsClass.getField("FLAG_FORCE_COMPILER_FILTER").getInt(null)
+                    }.getOrNull()
+                    val priorityInteractive = runCatching {
+                        flagsClass.getField("PRIORITY_INTERACTIVE").getInt(null)
+                    }.getOrNull()
+
+                    val snapshot = openFilteredPackageSnapshot(pmLocalClass, pmLocal)
+                        ?: error("PackageManagerLocal.withFilteredSnapshot 不可用")
+                    snapshot.use { snap ->
+                        beforeFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
+                        beforeOat = readArtManagedOatBytes(artLocalClass, artLocal, snap, pkg)
+
+                        val builderClass = Class.forName("com.android.server.art.model.DexoptParams\$Builder", false, artCl)
+                        val builder = builderClass.getConstructor(String::class.java).newInstance("cmdline")
+                        builderClass.getMethod("setCompilerFilter", String::class.java).invoke(builder, compilerFilter)
+                        if (priorityInteractive != null) {
+                            runCatching {
+                                builderClass.getMethod("setPriorityClass", Int::class.javaPrimitiveType)
+                                    .invoke(builder, priorityInteractive)
+                            }
+                        }
+                        val setFlags2 = builderClass.getMethod(
                             "setFlags",
                             Int::class.javaPrimitiveType,
                             Int::class.javaPrimitiveType
-                        ).invoke(builder, flagForce, flagForce)
-                    }
-                    val params = builderClass.getMethod("build").invoke(builder)
+                        )
+                        // Match AOSP ArtShellCommand default scope: primary dex + dependencies
+                        val scopeMask = flagPrimary or flagSecondary or flagDeps
+                        setFlags2.invoke(builder, flagPrimary or flagDeps, scopeMask)
+                        // Prevent OEM/SystemUI callbacks from silently overriding user's chosen filter
+                        if (flagForceFilter != null) {
+                            setFlags2.invoke(builder, flagForceFilter, flagForceFilter)
+                        }
+                        if (force) {
+                            setFlags2.invoke(builder, flagForce, flagForce)
+                        } else if (MemoryOptPolicy.isCompilerFilterDowngrade(beforeFilter, compilerFilter)) {
+                            // AOSP Dexopter skips downgrades unless FLAG_SHOULD_DOWNGRADE or FLAG_FORCE is set!
+                            setFlags2.invoke(builder, flagDowngrade, flagDowngrade)
+                        }
+                        val params = builderClass.getMethod("build").invoke(builder)
 
-                    val snapMethod = pmLocalClass.methods.firstOrNull {
-                        it.name == "withFilteredSnapshot" && it.parameterTypes.isEmpty()
-                    } ?: pmLocalClass.methods.firstOrNull {
-                        it.name == "withUnfilteredSnapshot" && it.parameterTypes.isEmpty()
-                    } ?: error("PackageManagerLocal snapshot method not found")
-                    val snapshot = snapMethod.invoke(pmLocal) as AutoCloseable
-                    snapshot.use { snap ->
-                        beforeFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
                         val dexopt3 = artLocalClass.methods.firstOrNull {
                             it.name == "dexoptPackage" && it.parameterTypes.size == 3
                         }
@@ -1060,64 +1336,159 @@ class SystemBridge(
                         }
                         val result = when {
                             dexopt3 != null -> dexopt3.invoke(artLocal, snap, pkg, params)
-                            dexopt4 != null -> dexopt4.invoke(artLocal, snap, pkg, params, null)
-                            else -> error("ArtManagerLocal.dexoptPackage not found")
+                            dexopt4 != null -> dexopt4.invoke(artLocal, snap, pkg, params, CancellationSignal())
+                            else -> error("ArtManagerLocal.dexoptPackage 不可用")
                         }
-                        val finalStatus = result?.javaClass?.methods
-                            ?.firstOrNull { it.name == "getFinalStatus" }
+
+                        // Parse DexoptResult status constants & per-container actual metrics from artd
+                        val resClass = result?.javaClass
+                        fun resConst(name: String, fallback: Int): Int = runCatching {
+                            resClass?.getField(name)?.getInt(null) ?: fallback
+                        }.getOrDefault(fallback)
+                        val statusSkipped = resConst("DEXOPT_SKIPPED", 10)
+                        val statusPerformed = resConst("DEXOPT_PERFORMED", 20)
+                        val statusFailed = resConst("DEXOPT_FAILED", 30)
+                        val statusCancelled = resConst("DEXOPT_CANCELLED", 40)
+                        val extStorageLow = resConst("EXTENDED_SKIPPED_STORAGE_LOW", 1 shl 0)
+                        val extNoDex = resConst("EXTENDED_SKIPPED_NO_DEX_CODE", 1 shl 1)
+
+                        val finalStatus = resClass?.methods
+                            ?.firstOrNull { it.name == "getFinalStatus" && it.parameterTypes.isEmpty() }
                             ?.invoke(result) as? Int
-                        val afterFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
-                        val afterOat = measurePackageOatBytes(pkg)
-                        val elapsed = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
-                        // DexoptResult: 10=SKIPPED, 20=PERFORMED, 30=FAILED, 40=CANCELLED
+
+                        var actualFilter = ""
+                        var artdBeforeBytes = 0L
+                        var artdAfterBytes = 0L
+                        var artdWallMs = 0L
+                        var extFlags = 0
+                        runCatching {
+                            val pkgResults = (resClass?.methods?.firstOrNull {
+                                it.name == "getPackageDexoptResults" && it.parameterTypes.isEmpty()
+                            }?.invoke(result) as? List<*>)?.filterNotNull().orEmpty()
+                            val targetPkgRes = pkgResults.firstOrNull { pr ->
+                                val pn = pr.javaClass.methods.firstOrNull {
+                                    it.name == "getPackageName" && it.parameterTypes.isEmpty()
+                                }?.invoke(pr) as? String
+                                pn == pkg
+                            } ?: pkgResults.firstOrNull()
+
+                            val fileResults = (targetPkgRes?.javaClass?.methods?.firstOrNull {
+                                it.name == "getDexContainerFileDexoptResults" && it.parameterTypes.isEmpty()
+                            }?.invoke(targetPkgRes) as? List<*>)?.filterNotNull().orEmpty()
+
+                            for (fr in fileResults) {
+                                val fCls = fr.javaClass
+                                val isPrimaryAbi = (fCls.methods.firstOrNull { it.name == "isPrimaryAbi" }
+                                    ?.invoke(fr) as? Boolean) ?: false
+                                val af = (fCls.methods.firstOrNull { it.name == "getActualCompilerFilter" }
+                                    ?.invoke(fr) as? String)?.lowercase().orEmpty()
+                                if (actualFilter.isBlank() || (isPrimaryAbi && af.isNotBlank())) {
+                                    if (af.isNotBlank()) actualFilter = af
+                                }
+                                val fStatus = (fCls.methods.firstOrNull { it.name == "getStatus" }
+                                    ?.invoke(fr) as? Int) ?: -1
+                                if (fStatus == statusPerformed) {
+                                    val sb = (fCls.methods.firstOrNull { it.name == "getSizeBeforeBytes" }
+                                        ?.invoke(fr) as? Long) ?: 0L
+                                    val sa = (fCls.methods.firstOrNull { it.name == "getSizeBytes" }
+                                        ?.invoke(fr) as? Long) ?: 0L
+                                    if (sb > 0L) artdBeforeBytes += sb
+                                    if (sa > 0L) artdAfterBytes += sa
+                                }
+                                val wall = (fCls.methods.firstOrNull { it.name == "getDex2oatWallTimeMillis" }
+                                    ?.invoke(fr) as? Long) ?: 0L
+                                if (wall > 0L) artdWallMs += wall
+                                val ef = (fCls.methods.firstOrNull { it.name == "getExtendedStatusFlags" }
+                                    ?.invoke(fr) as? Int) ?: 0
+                                extFlags = extFlags or ef
+                            }
+                        }
+
+                        val probedAfterFilter = readArtOptimizationFilter(artLocalClass, artLocal, snap, pkg)
+                        val probedAfterOat = readArtManagedOatBytes(artLocalClass, artLocal, snap, pkg)
+                        val resolvedAfterFilter = probedAfterFilter.ifBlank { actualFilter }.ifBlank { beforeFilter }
+                        val resolvedBeforeOat = when {
+                            beforeOat >= 0L -> beforeOat
+                            artdBeforeBytes > 0L -> artdBeforeBytes
+                            else -> -1L
+                        }
+                        val resolvedAfterOat = when {
+                            probedAfterOat >= 0L -> probedAfterOat
+                            artdAfterBytes > 0L -> artdAfterBytes
+                            else -> resolvedBeforeOat
+                        }
+                        val elapsed = maxOf((SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L), artdWallMs)
+
                         when (finalStatus) {
-                            20 -> ArtCompileResult(
-                                packageName = pkg,
-                                mode = compilerFilter,
-                                ok = true,
-                                detail = "已编译 ($compilerFilter)",
-                                skipped = false,
-                                beforeFilter = beforeFilter,
-                                afterFilter = afterFilter.ifBlank { compilerFilter },
-                                beforeOatBytes = beforeOat,
-                                afterOatBytes = afterOat,
-                                elapsedMs = elapsed,
-                                channel = "ART服务"
-                            )
-                            10 -> ArtCompileResult(
-                                packageName = pkg,
-                                mode = compilerFilter,
-                                ok = true,
-                                detail = "已是最新（系统跳过，可开启强制重编）",
-                                skipped = true,
-                                beforeFilter = beforeFilter,
-                                afterFilter = afterFilter.ifBlank { beforeFilter },
-                                beforeOatBytes = beforeOat,
-                                afterOatBytes = afterOat,
-                                elapsedMs = elapsed,
-                                channel = "ART服务"
-                            )
-                            30 -> ArtCompileResult(
+                            statusPerformed -> {
+                                val profileFallback = compilerFilter.contains("profile") &&
+                                    resolvedAfterFilter == "verify"
+                                val detailMsg = when {
+                                    profileFallback ->
+                                        "已执行，但该应用暂无运行热点档案（profile），ART 自动按 verify 处理（先打开使用一次后再编，或改用「全量提速」）"
+                                    resolvedAfterFilter.isNotBlank() && resolvedAfterFilter != compilerFilter ->
+                                        "已编译（实际应用 $resolvedAfterFilter，目标 $compilerFilter）"
+                                    else -> "已编译 ($resolvedAfterFilter)"
+                                }
+                                ArtCompileResult(
+                                    packageName = pkg,
+                                    mode = compilerFilter,
+                                    ok = true,
+                                    detail = detailMsg,
+                                    skipped = false,
+                                    beforeFilter = beforeFilter,
+                                    afterFilter = resolvedAfterFilter,
+                                    beforeOatBytes = resolvedBeforeOat,
+                                    afterOatBytes = resolvedAfterOat,
+                                    elapsedMs = elapsed,
+                                    channel = "ART服务"
+                                )
+                            }
+                            statusSkipped -> {
+                                val skipReason = when {
+                                    (extFlags and extStorageLow) != 0 -> "存储空间不足，ART 自动跳过"
+                                    (extFlags and extNoDex) != 0 -> "该应用无独立 DEX 字节码，无需编译"
+                                    compilerFilter.contains("profile") && (actualFilter == "verify" || resolvedAfterFilter == "verify") ->
+                                        "暂无运行热点档案（profile）被跳过（打开使用一次后再编，或选「全量提速」）"
+                                    beforeFilter.equals(compilerFilter, ignoreCase = true) ->
+                                        "当前已是 $beforeFilter，无需重复编译（开启「强制重编」可刷新）"
+                                    else -> "系统判定已是最新（开启「强制重编」可强制重编）"
+                                }
+                                ArtCompileResult(
+                                    packageName = pkg,
+                                    mode = compilerFilter,
+                                    ok = true,
+                                    detail = skipReason,
+                                    skipped = true,
+                                    beforeFilter = beforeFilter,
+                                    afterFilter = resolvedAfterFilter,
+                                    beforeOatBytes = resolvedBeforeOat,
+                                    afterOatBytes = resolvedAfterOat,
+                                    elapsedMs = elapsed,
+                                    channel = "ART服务"
+                                )
+                            }
+                            statusFailed -> ArtCompileResult(
                                 packageName = pkg,
                                 mode = compilerFilter,
                                 ok = false,
-                                detail = "ART 编译失败 ($compilerFilter)",
+                                detail = "ART dex2oat 编译失败 ($compilerFilter)",
                                 beforeFilter = beforeFilter,
-                                afterFilter = afterFilter,
-                                beforeOatBytes = beforeOat,
-                                afterOatBytes = afterOat,
+                                afterFilter = resolvedAfterFilter,
+                                beforeOatBytes = resolvedBeforeOat,
+                                afterOatBytes = resolvedAfterOat,
                                 elapsedMs = elapsed,
                                 channel = "ART服务"
                             )
-                            40 -> ArtCompileResult(
+                            statusCancelled -> ArtCompileResult(
                                 packageName = pkg,
                                 mode = compilerFilter,
                                 ok = false,
-                                detail = "已取消",
+                                detail = "编译已取消",
                                 beforeFilter = beforeFilter,
-                                afterFilter = afterFilter,
-                                beforeOatBytes = beforeOat,
-                                afterOatBytes = afterOat,
+                                afterFilter = resolvedAfterFilter,
+                                beforeOatBytes = resolvedBeforeOat,
+                                afterOatBytes = resolvedAfterOat,
                                 elapsedMs = elapsed,
                                 channel = "ART服务"
                             )
@@ -1125,34 +1496,43 @@ class SystemBridge(
                                 packageName = pkg,
                                 mode = compilerFilter,
                                 ok = true,
-                                detail = "完成 ($compilerFilter)",
+                                detail = "完成 ($resolvedAfterFilter)",
                                 beforeFilter = beforeFilter,
-                                afterFilter = afterFilter.ifBlank { compilerFilter },
-                                beforeOatBytes = beforeOat,
-                                afterOatBytes = afterOat,
+                                afterFilter = resolvedAfterFilter,
+                                beforeOatBytes = resolvedBeforeOat,
+                                afterOatBytes = resolvedAfterOat,
                                 elapsedMs = elapsed,
                                 channel = "ART服务"
                             )
                         }
                     }
-                }.onFailure { err ->
+                }.getOrElse { err ->
                     val root = err.cause ?: err
-                    artError = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
+                    val msg = "${root.javaClass.simpleName}: ${root.message ?: "unknown"}"
                     logWarn("ArtManagerLocal.dexoptPackage failed for $pkg ($compilerFilter)", root)
-                }.getOrNull()
-                if (artRes != null) return@withClearedIdentity artRes
+                    ArtCompileResult(
+                        packageName = pkg,
+                        mode = compilerFilter,
+                        ok = false,
+                        detail = "ART服务异常：$msg",
+                        beforeFilter = beforeFilter,
+                        beforeOatBytes = beforeOat,
+                        elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L),
+                        channel = "ART服务"
+                    )
+                }
             }
 
-            // Path B: Android 12-13 (and compatible) IPackageManager.performDexOptMode
+            // Path B: Android 12-13 only (when ArtManagerLocal is genuinely absent)
             runCatching {
                 val pm = getIPackageManager() ?: return@runCatching ArtCompileResult(
-                    pkg, compilerFilter, false, artError ?: "PackageManager 不可用",
+                    pkg, compilerFilter, false, "PackageManager 不可用",
                     beforeOatBytes = beforeOat, elapsedMs = SystemClock.elapsedRealtime() - startMs
                 )
                 val m = pm.javaClass.methods.firstOrNull {
                     it.name == "performDexOptMode" && it.parameterTypes.size == 6
                 } ?: return@runCatching ArtCompileResult(
-                    pkg, compilerFilter, false, artError ?: "系统未暴露 dexopt 接口",
+                    pkg, compilerFilter, false, "系统未暴露 ArtManagerLocal / performDexOptMode 接口",
                     beforeOatBytes = beforeOat, elapsedMs = SystemClock.elapsedRealtime() - startMs
                 )
                 val checkProfiles = compilerFilter.contains("profile")
@@ -1175,7 +1555,7 @@ class SystemBridge(
                     packageName = pkg,
                     mode = compilerFilter,
                     ok = false,
-                    detail = artError ?: e.cause?.message ?: e.message ?: e.javaClass.simpleName,
+                    detail = e.cause?.message ?: e.message ?: e.javaClass.simpleName,
                     beforeOatBytes = beforeOat,
                     elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
                 )
@@ -1184,17 +1564,33 @@ class SystemBridge(
     }
 
     private fun triggerBackgroundDexOpt(): Pair<Boolean, String> {
-        val artEntry = resolveLocalManager("com.android.server.art.ArtManagerLocal")
+        val artEntry = resolveArtManagerLocal()
         if (artEntry != null) {
             val (artLocalClass, artLocal) = artEntry
             val artOk = runCatching {
-                val m = artLocalClass.methods.firstOrNull {
+                // Check if a background dexopt job is already running
+                val running = artLocalClass.methods.firstOrNull {
+                    it.name == "getRunningBackgroundDexoptJob" && it.parameterTypes.isEmpty()
+                }?.invoke(artLocal)
+                if (running != null) {
+                    return@runCatching true to "系统 ART 后台整理任务已在运行中"
+                }
+                // Primary: startBackgroundDexoptJob() starts immediately without waiting for overnight charging+idle!
+                val startNow = artLocalClass.methods.firstOrNull {
+                    it.name == "startBackgroundDexoptJob" && it.parameterTypes.isEmpty()
+                }
+                if (startNow != null) {
+                    startNow.invoke(artLocal)
+                    return@runCatching true to "已立即启动系统 ART 后台整理任务（后台执行中）"
+                }
+                // Fallback: scheduleBackgroundDexoptJob()
+                val sched = artLocalClass.methods.firstOrNull {
                     it.name == "scheduleBackgroundDexoptJob" && it.parameterTypes.isEmpty()
                 } ?: return@runCatching null
-                m.invoke(artLocal)
-                true to "已调度系统 ART 后台整理任务"
+                sched.invoke(artLocal)
+                true to "已调度系统 ART 空闲整理任务（充电息屏时执行）"
             }.onFailure { err ->
-                logWarn("ArtManagerLocal.scheduleBackgroundDexoptJob failed", err.cause ?: err)
+                logWarn("ArtManagerLocal background dexopt failed", err.cause ?: err)
             }.getOrNull()
             if (artOk != null) return artOk
         }

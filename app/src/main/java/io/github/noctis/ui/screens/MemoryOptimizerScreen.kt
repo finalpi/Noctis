@@ -121,6 +121,11 @@ fun MemoryOptimizerScreen(
             vm.refreshMemoryOptSnapshot()
         }
     }
+    LaunchedEffect(state.hasBackend, state.apps.isNotEmpty()) {
+        if (state.hasBackend && state.apps.isNotEmpty() && state.artAppStatuses.isEmpty()) {
+            vm.refreshArtStatuses()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -772,8 +777,15 @@ fun MemoryOptimizerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("ZRAM 与虚拟内存参数", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            if (tuning.zramAlgorithm.isNotBlank()) {
-                                NoctisPillBadge("算法 ${tuning.zramAlgorithm}", ext.frost)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (tuning.zramAlgorithm.isNotBlank()) {
+                                    NoctisPillBadge("算法 ${tuning.zramAlgorithm}", ext.frost)
+                                }
+                                if (state.rootAvailable) {
+                                    NoctisPillBadge("Root 就绪", ext.emerald)
+                                } else {
+                                    NoctisPillBadge("需 Root 授权", ext.amber)
+                                }
                             }
                         }
                         val vmInfo = buildString {
@@ -786,7 +798,11 @@ fun MemoryOptimizerScreen(
                             }
                         }
                         Text(
-                            text = "当前内核值：$vmInfo（重启自动还原，无变砖风险）",
+                            text = if (state.rootAvailable) {
+                                "当前内核值：$vmInfo（重启自动还原，无变砖风险）"
+                            } else {
+                                "当前内核值：$vmInfo · 仅此项写 /proc/sys/vm 需为 Noctis 授权 Root；下方 Freezer、清缓存、TRIM 与上方 ART 均通过系统框架免 Root 运行"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = cs.onSurfaceVariant
                         )
@@ -816,9 +832,10 @@ fun MemoryOptimizerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text("原生内核 Freezer", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                val (frzText, frzColor) = when (tuning.freezerSetting) {
-                                    "enabled" -> "已强制启用" to ext.emerald
-                                    "disabled" -> "已关闭" to ext.rose
+                                val (frzText, frzColor) = when {
+                                    tuning.freezerSetting == "enabled" -> "已强制启用" to ext.emerald
+                                    tuning.freezerSetting == "disabled" -> "已关闭" to ext.rose
+                                    tuning.freezerActive -> "系统默认 · 已生效" to ext.emerald
                                     else -> "系统默认" to ext.frost
                                 }
                                 NoctisPillBadge(frzText, frzColor)
@@ -907,7 +924,15 @@ fun MemoryOptimizerScreen(
             initialSelected = rememberedPkgs,
             freezePkgs = cfg.smartFreezePkgs.map { it.packageName }.toSet(),
             onRefreshStatuses = { vm.refreshArtStatuses() },
-            onDismiss = { showAppPicker = false },
+            onSelectionChanged = { updated ->
+                vm.setArtSelectedPackages(updated)
+            },
+            onDismiss = {
+                showAppPicker = false
+                if (state.artSelectedPackages.isNotEmpty()) {
+                    vm.refreshArtStatuses(state.artSelectedPackages)
+                }
+            },
             onConfirm = { picked ->
                 showAppPicker = false
                 vm.setArtSelectedPackages(picked)
@@ -987,7 +1012,9 @@ private fun artStatusBadge(
         "speed", "everything" -> "全量已加速" to ext.emerald
         "speed-profile" -> "热点已加速" to ext.frost
         "space-profile", "space" -> "已瘦身" to ext.frost
-        "verify", "extract", "quicken", "assume-verified", "run-from-apk", "" -> "未优化" to ext.amber
+        "verify" -> "仅校验" to ext.amber
+        "extract", "quicken", "assume-verified", "run-from-apk", "run-from-apk-fallback" -> "未编译" to ext.amber
+        "" -> "未检测" to ext.frost
         else -> status.statusLabel to ext.frost
     }
 }
@@ -1001,16 +1028,23 @@ private fun ArtAppStatusPickerSheet(
     initialSelected: Set<String>,
     freezePkgs: Set<String>,
     onRefreshStatuses: () -> Unit,
+    onSelectionChanged: (Set<String>) -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit
 ) {
     val ext = LocalNoctisColors.current
     val cs = MaterialTheme.colorScheme
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var selected by remember(initialSelected) { mutableStateOf(initialSelected) }
+    val snapshotBeforeEdit = remember { initialSelected }
+    var selected by remember { mutableStateOf(initialSelected) }
     var query by remember { mutableStateOf("") }
     var filterTab by remember { mutableIntStateOf(0) } // 0=全部 1=未优化 2=已优化 3=大体积
     var showSystem by remember { mutableStateOf(false) }
+
+    fun updateSelection(next: Set<String>) {
+        selected = next
+        onSelectionChanged(next)
+    }
 
     val userZeroApps = remember(apps) {
         apps.filter { it.userPkg.userId == 0 }.distinctBy { it.userPkg.packageName }
@@ -1104,7 +1138,9 @@ private fun ArtAppStatusPickerSheet(
                         FilterChip(
                             selected = freezePkgs.all { it in selected },
                             onClick = {
-                                selected = if (freezePkgs.all { it in selected }) selected - freezePkgs else selected + freezePkgs
+                                updateSelection(
+                                    if (freezePkgs.all { it in selected }) selected - freezePkgs else selected + freezePkgs
+                                )
                             },
                             label = { Text("冻结名单", style = MaterialTheme.typography.labelSmall) }
                         )
@@ -1112,7 +1148,7 @@ private fun ArtAppStatusPickerSheet(
                 }
                 if (selected.isNotEmpty()) {
                     TextButton(
-                        onClick = { selected = emptySet() },
+                        onClick = { updateSelection(emptySet()) },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) {
                         Text("全清", style = MaterialTheme.typography.labelMedium)
@@ -1136,7 +1172,7 @@ private fun ArtAppStatusPickerSheet(
                         cornerRadius = 14.dp,
                         containerColor = if (checked) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer,
                         onClick = {
-                            selected = if (checked) selected - pkg else selected + pkg
+                            updateSelection(if (checked) selected - pkg else selected + pkg)
                         }
                     ) {
                         Row(
@@ -1187,18 +1223,21 @@ private fun ArtAppStatusPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = onDismiss,
+                    onClick = {
+                        updateSelection(snapshotBeforeEdit)
+                        onDismiss()
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("取消")
+                    Text("撤销改动")
                 }
                 Button(
                     onClick = { onConfirm(selected) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("确认选择 (${selected.size})")
+                    Text("完成 (${selected.size})")
                 }
             }
         }
@@ -1232,7 +1271,7 @@ private fun ArtCompileResultRow(
     }
     val sizeLine = when {
         !item.ok -> item.detail.ifBlank { "编译失败" }
-        item.skipped -> "系统判定已是最新（开启「强制重编」可重新编译）"
+        item.skipped -> item.detail.ifBlank { "系统判定已是最新（开启「强制重编」可刷新）" }
         item.beforeOatBytes >= 0L && item.afterOatBytes >= 0L -> {
             val beforeStr = MemoryOptPolicy.formatOatSize(item.beforeOatBytes)
             val afterStr = MemoryOptPolicy.formatOatSize(item.afterOatBytes)
@@ -1241,6 +1280,13 @@ private fun ArtCompileResultRow(
         }
         else -> item.detail
     }
+    val extraHintLine = if (
+        item.ok && !item.skipped &&
+        item.afterFilter.isNotBlank() &&
+        !item.afterFilter.equals(item.mode, ignoreCase = true) &&
+        item.detail.isNotBlank() &&
+        item.detail != sizeLine
+    ) item.detail else ""
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1279,10 +1325,20 @@ private fun ArtCompileResultRow(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = when {
                         !item.ok -> ext.rose
+                        item.skipped -> ext.amber
                         item.oatDeltaBytes < -16L * 1024L -> ext.emerald
                         else -> cs.onSurfaceVariant
                     },
-                    maxLines = 2,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (extraHintLine.isNotBlank()) {
+                Text(
+                    text = extraHintLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.amber,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
             }

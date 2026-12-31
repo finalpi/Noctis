@@ -123,7 +123,9 @@ data class ArtAppStatus(
             "speed", "everything" -> "全量已加速"
             "speed-profile" -> "热点已加速"
             "space-profile", "space" -> "已瘦身"
-            "verify", "extract", "quicken", "assume-verified", "run-from-apk", "" -> "未优化"
+            "verify" -> "仅校验 (verify)"
+            "extract", "quicken", "assume-verified", "run-from-apk", "run-from-apk-fallback" -> "未编译"
+            "" -> "未检测"
             else -> compilerFilter
         }
 }
@@ -147,6 +149,7 @@ data class SystemTuningSnapshot(
     val watermarkScaleFactor: Int = -1,
     val freezerSetting: String = "default", // enabled / disabled / default
     val cgroupFreezerSupported: Boolean = false,
+    val freezerActive: Boolean = false,
     val dataFreeMb: Long = 0L,
     val dataTotalMb: Long = 0L,
     val updatedAtMs: Long = 0L
@@ -177,6 +180,12 @@ object MemoryOptPolicy {
     private val PLUGIN_AUX_TOKENS = listOf(
         "plugin", "patch", "exdevice", "hotpot", "downloader", "download", "splash", "adservice"
     )
+    private val SYSTEM_WEBVIEW_PROVIDERS = setOf(
+        "com.google.android.webview",
+        "com.android.webview",
+        "com.google.android.trichromelibrary",
+        "com.android.trichromelibrary"
+    )
 
     /**
      * Classifies a running process name as a safe-to-reclaim idle parasitic child process.
@@ -187,6 +196,9 @@ object MemoryOptPolicy {
         if (colonIdx <= 0 || colonIdx >= processName.lastIndex) return null
         val basePkg = processName.substring(0, colonIdx)
         if (PolicyEngine.isProtectedCorePackage(basePkg)) return null
+        if (basePkg in SYSTEM_WEBVIEW_PROVIDERS || basePkg.startsWith("com.google.android.trichromelibrary")) {
+            return null
+        }
         val suffix = processName.substring(colonIdx + 1).lowercase()
         if (suffix.isBlank()) return null
 
@@ -230,6 +242,29 @@ object MemoryOptPolicy {
             "speed-profile", "space-profile", "verify", "speed", "quicken", "bg-dexopt" -> cleaned
             else -> null
         }
+    }
+
+    /**
+     * Relative optimization level matching AOSP ART CompilerFilter ordering.
+     * Used to decide when ArtFlags.FLAG_SHOULD_DOWNGRADE must be passed so downgrades
+     * (e.g. speed-profile -> space-profile or verify) are not silently skipped by artd.
+     */
+    fun compilerFilterRank(filter: String): Int = when (filter.trim().lowercase()) {
+        "verify" -> 1
+        "quicken" -> 2
+        "space-profile" -> 3
+        "space" -> 4
+        "speed-profile" -> 5
+        "speed" -> 6
+        "everything-profile" -> 7
+        "everything" -> 8
+        else -> 0
+    }
+
+    fun isCompilerFilterDowngrade(currentFilter: String, targetFilter: String): Boolean {
+        val cur = compilerFilterRank(currentFilter)
+        val dst = compilerFilterRank(targetFilter)
+        return cur > 0 && dst > 0 && cur > dst
     }
 
     fun formatOatSize(bytes: Long): String {

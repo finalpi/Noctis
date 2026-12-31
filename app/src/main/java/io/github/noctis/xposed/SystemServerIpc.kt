@@ -587,26 +587,13 @@ class SystemServerIpc(
         val memBefore = readMemInfo()
         val protectedPkgs = collectProtectedPackages(ams)
 
-        // 1. Send TRIM_MEMORY_COMPLETE (80) to non-foreground/non-protected user processes (NO kill!)
-        val procs = bridge.getRunningAppProcesses(ams)
-        var trimmed = 0
-        val seenProc = hashSetOf<String>()
-        for (p in procs) {
-            if (p.uid < 10000) continue
-            // Skip foreground / visible processes (importance <= IMPORTANCE_VISIBLE == 200)
-            if (p.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) continue
-            val pname = p.processName ?: continue
-            val basePkg = pname.substringBefore(':')
-            val userId = p.uid / 100000
-            if (basePkg in protectedPkgs) continue
-            if (PolicyEngine.isProtectedCorePackage(basePkg)) continue
-            if (UserPkg(userId, basePkg) in cfg.residentPkgs) continue
-            val dedupKey = "$userId:$pname"
-            if (!seenProc.add(dedupKey)) continue
-            if (bridge.trimProcessMemory(ams, pname, userId, 80)) {
-                trimmed++
-            }
-        }
+        // 1. Send TRIM_MEMORY_COMPLETE (80) directly via IApplicationThread.scheduleTrimMemory (NO kill!)
+        val trimmed = bridge.trimBackgroundProcesses(
+            ams = ams,
+            protectedPkgs = protectedPkgs,
+            residentPkgs = cfg.residentPkgs,
+            level = 80
+        )
 
         // 2. Trigger native CachedAppOptimizer ZRAM compaction (MADV_PAGEOUT) on background/cached processes
         val (compacted, compactorSupported) = bridge.compactBackgroundProcesses(
@@ -723,7 +710,7 @@ class SystemServerIpc(
     }
 
     private fun handleSysTuningSnapshot(): Bundle {
-        val t = bridge.readSystemTuningSnapshot()
+        val t = bridge.readSystemTuningSnapshot(amsProvider())
         val obj = JSONObject()
             .put("zramAlgorithm", t.zramAlgorithm)
             .put("swappiness", t.swappiness)
@@ -731,6 +718,7 @@ class SystemServerIpc(
             .put("watermarkScaleFactor", t.watermarkScaleFactor)
             .put("freezerSetting", t.freezerSetting)
             .put("cgroupFreezerSupported", t.cgroupFreezerSupported)
+            .put("freezerActive", t.freezerActive)
             .put("dataFreeMb", t.dataFreeMb)
             .put("dataTotalMb", t.dataTotalMb)
             .put("updatedAtMs", t.updatedAtMs)

@@ -19,6 +19,8 @@ class MemoryOptPolicyTest {
         assertNull(MemoryOptPolicy.classifyParasiticChild("com.tencent.mm"))
         assertNull(MemoryOptPolicy.classifyParasiticChild("com.android.systemui:foo"))
         assertNull(MemoryOptPolicy.classifyParasiticChild("io.github.noctis:tools"))
+        assertNull(MemoryOptPolicy.classifyParasiticChild("com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0"))
+        assertNull(MemoryOptPolicy.classifyParasiticChild("com.android.webview:sandboxed_process0"))
 
         assertEquals("小程序", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:appbrand0"))
         assertEquals("小程序", MemoryOptPolicy.classifyParasiticChild("com.tencent.mm:appbrand2"))
@@ -116,5 +118,26 @@ class MemoryOptPolicyTest {
 
         assertEquals("lz4", MemoryOptPolicy.parseActiveZramAlgorithm("lzo lzo-rle [lz4] zstd"))
         assertEquals("zstd", MemoryOptPolicy.parseActiveZramAlgorithm("[zstd] lz4"))
+    }
+
+    @Test
+    fun compilerFilterDowngradeAndStatusLabelsWork() {
+        assertTrue(MemoryOptPolicy.isCompilerFilterDowngrade("speed", "speed-profile"))
+        assertTrue(MemoryOptPolicy.isCompilerFilterDowngrade("speed-profile", "space-profile"))
+        assertTrue(MemoryOptPolicy.isCompilerFilterDowngrade("speed-profile", "verify"))
+        assertTrue(MemoryOptPolicy.isCompilerFilterDowngrade("space-profile", "verify"))
+
+        assertFalse(MemoryOptPolicy.isCompilerFilterDowngrade("verify", "speed-profile"))
+        assertFalse(MemoryOptPolicy.isCompilerFilterDowngrade("speed-profile", "speed"))
+        assertFalse(MemoryOptPolicy.isCompilerFilterDowngrade("speed-profile", "speed-profile"))
+        assertFalse(MemoryOptPolicy.isCompilerFilterDowngrade("", "verify"))
+        assertFalse(MemoryOptPolicy.isCompilerFilterDowngrade("run-from-apk", "verify"))
+
+        assertEquals("全量已加速", io.github.noctis.model.ArtAppStatus("a", "speed").statusLabel)
+        assertEquals("热点已加速", io.github.noctis.model.ArtAppStatus("a", "speed-profile").statusLabel)
+        assertEquals("已瘦身", io.github.noctis.model.ArtAppStatus("a", "space-profile").statusLabel)
+        assertEquals("仅校验 (verify)", io.github.noctis.model.ArtAppStatus("a", "verify").statusLabel)
+        assertEquals("未编译", io.github.noctis.model.ArtAppStatus("a", "run-from-apk").statusLabel)
+        assertEquals("未检测", io.github.noctis.model.ArtAppStatus("a", "").statusLabel)
     }
 }

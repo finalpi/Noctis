@@ -793,6 +793,7 @@ object SystemRpcClient {
             watermarkScaleFactor = o.optInt("watermarkScaleFactor", -1),
             freezerSetting = o.optString("freezerSetting", "default"),
             cgroupFreezerSupported = o.optBoolean("cgroupFreezerSupported", false),
+            freezerActive = o.optBoolean("freezerActive", false),
             dataFreeMb = o.optLong("dataFreeMb", 0L),
             dataTotalMb = o.optLong("dataTotalMb", 0L),
             updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())

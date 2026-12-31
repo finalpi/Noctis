@@ -198,13 +198,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             artSelectedMode = ArtCompileMode.fromFilter(artPrefs.getString("art_mode", ArtCompileMode.SPEED_PROFILE.filter)),
             artForceCompile = artPrefs.getBoolean("art_force", true),
-            artSelectedPackages = artPrefs.getStringSet("art_selected_pkgs", emptySet()).orEmpty().toSet()
+            artSelectedPackages = loadPersistedArtPackages()
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
     private val pendingConfigSaves = Channel<NoctisConfig>(Channel.CONFLATED)
+    @Volatile
+    private var lastSyncedConfigTs: Long = 0L
     private var updateInstallJob: Job? = null
     private var artCompileJob: Job? = null
+
+    private fun loadPersistedArtPackages(): Set<String> {
+        val rawJson = artPrefs.getString("art_selected_pkgs_json", null)
+        if (!rawJson.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = org.json.JSONArray(rawJson)
+                buildSet {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return artPrefs.getStringSet("art_selected_pkgs", emptySet()).orEmpty()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
 
     init {
         XposedBridgeClient.init()
@@ -213,11 +234,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             for (cfgToSave in pendingConfigSaves) {
-                // Coalesce rapid consecutive switch toggles without blocking UI or spawning parallel saves
-                delay(120)
+                // Short coalesce for rapid consecutive switch toggles without losing edits on quick exit
+                delay(40)
                 val latest = pendingConfigSaves.tryReceive().getOrNull() ?: cfgToSave
                 runCatching {
                     repo.save(latest, mirrorToSystemViaRoot = _uiState.value.rootAvailable)
+                    if (latest.updatedAtMs > lastSyncedConfigTs) {
+                        lastSyncedConfigTs = latest.updatedAtMs
+                    }
                 }
             }
         }
@@ -291,13 +315,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             result.onSuccess { loaded ->
-                _uiState.update {
-                    it.copy(
+                var needsResync: NoctisConfig? = null
+                _uiState.update { cur ->
+                    // Never clobber newer user edits made while refreshAll() was in flight!
+                    val mergedCfg = if (cur.config.updatedAtMs > loaded.cfg.updatedAtMs) {
+                        needsResync = cur.config
+                        cur.config
+                    } else {
+                        loaded.cfg
+                    }
+                    cur.copy(
                         loading = false,
                         lspEngineActive = loaded.lsp,
                         ipcPing = loaded.ping,
                         rootAvailable = loaded.root,
-                        config = loaded.cfg,
+                        config = mergedCfg,
                         apps = loaded.apps,
                         installedProxyApps = loaded.proxyApps,
                         runtimeStatus = loaded.status,
@@ -309,6 +341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cachedApps = loaded.cachedApps
                     )
                 }
+                needsResync?.let { pendingConfigSaves.trySend(it) }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
@@ -581,6 +614,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Immediately persist to SharedPreferences so an instant refresh never loses changes
         repo.saveLocalImmediate(updated)
         pendingConfigSaves.trySend(updated)
+    }
+
+    /**
+     * Synchronously commits any pending config edits to disk and pushes to system_server IPC
+     * when the Activity pauses/stops, preventing loss if the user exits immediately after editing.
+     */
+    fun flushPendingConfigSave() {
+        val cur = _uiState.value
+        val cfg = cur.config
+        if (cfg.updatedAtMs <= 0L || cfg.updatedAtMs <= lastSyncedConfigTs) return
+        repo.saveLocalImmediate(cfg, synchronous = true)
+        val rootAvail = cur.rootAvailable
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                repo.save(cfg, mirrorToSystemViaRoot = rootAvail)
+                if (cfg.updatedAtMs > lastSyncedConfigTs) {
+                    lastSyncedConfigTs = cfg.updatedAtMs
+                }
+            }
+        }
     }
 
     fun togglePkgRule(kind: PkgSetRuleKind, target: UserPkg) {
@@ -2466,7 +2519,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SystemRpcClient.readTrafficSnapshot(ctx)
             }
             if (snap != null) {
-                val recentlyEdited = (System.currentTimeMillis() - lastLocalTrafficEditMs) < 1600L
+                val recentlyEdited = (System.currentTimeMillis() - lastLocalTrafficEditMs) < 3000L
                 _uiState.update { st ->
                     val syncedCfg = if (!recentlyEdited &&
                         snap.livePosXDp >= 0 &&
@@ -2968,18 +3021,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setArtSelectedMode(mode: ArtCompileMode) {
-        artPrefs.edit().putString("art_mode", mode.filter).apply()
+        artPrefs.edit().putString("art_mode", mode.filter).commit()
         _uiState.update { it.copy(artSelectedMode = mode) }
     }
 
     fun setArtForceCompile(force: Boolean) {
-        artPrefs.edit().putBoolean("art_force", force).apply()
+        artPrefs.edit().putBoolean("art_force", force).commit()
         _uiState.update { it.copy(artForceCompile = force) }
     }
 
     fun setArtSelectedPackages(packages: Set<String>) {
-        val clean = packages.filter { it.isNotBlank() }.toSet()
-        artPrefs.edit().putStringSet("art_selected_pkgs", clean).apply()
+        val clean = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val json = org.json.JSONArray(clean.sorted()).toString()
+        artPrefs.edit()
+            .putString("art_selected_pkgs_json", json)
+            .putStringSet("art_selected_pkgs", HashSet(clean))
+            .commit()
         _uiState.update { it.copy(artSelectedPackages = clean) }
     }
 

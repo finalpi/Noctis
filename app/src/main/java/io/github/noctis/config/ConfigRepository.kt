@@ -12,9 +12,10 @@ class ConfigRepository(context: Context) {
     private val localPrefs = appContext
         .getSharedPreferences(ConfigCodec.PREF_GROUP, Context.MODE_PRIVATE)
 
-    fun saveLocalImmediate(config: NoctisConfig) {
+    fun saveLocalImmediate(config: NoctisConfig, synchronous: Boolean = false) {
         val json = ConfigCodec.encodeConfig(config)
-        localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json).apply()
+        val editor = localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json)
+        if (synchronous) editor.commit() else editor.apply()
     }
 
     fun load(rootFallback: Boolean = false): NoctisConfig {
@@ -29,7 +30,7 @@ class ConfigRepository(context: Context) {
         val best = listOfNotNull(localCfg, remoteCfg, ipcCfg).maxByOrNull { it.updatedAtMs }
         if (best != null) {
             if (ipcCfg != null && (localCfg == null || ipcCfg.updatedAtMs > localCfg.updatedAtMs)) {
-                localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, ConfigCodec.encodeConfig(ipcCfg)).apply()
+                localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, ConfigCodec.encodeConfig(ipcCfg)).commit()
             } else if (ipcCfg != null && best.updatedAtMs > ipcCfg.updatedAtMs) {
                 SystemRpcClient.saveConfig(appContext, ConfigCodec.encodeConfig(best))
             }
@@ -39,7 +40,7 @@ class ConfigRepository(context: Context) {
         if (rootFallback) {
             val sysJson = RootAppController.readSystemConfigJson()
             if (!sysJson.isNullOrBlank()) {
-                localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, sysJson).apply()
+                localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, sysJson).commit()
                 XposedBridgeClient.syncConfig(sysJson)
                 return ConfigCodec.decodeConfig(sysJson)
             }
@@ -50,7 +51,7 @@ class ConfigRepository(context: Context) {
     fun save(config: NoctisConfig, mirrorToSystemViaRoot: Boolean): SaveResult {
         val stamped = if (config.updatedAtMs > 0L) config else config.copy(updatedAtMs = System.currentTimeMillis())
         val json = ConfigCodec.encodeConfig(stamped)
-        localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json).apply()
+        localPrefs.edit().putString(ConfigCodec.KEY_CONFIG_JSON, json).commit()
         val syncedIpc = SystemRpcClient.saveConfig(appContext, json)
         val syncedRemote = XposedBridgeClient.syncConfig(json)
         val mirroredRoot = if (!syncedIpc && mirrorToSystemViaRoot) {

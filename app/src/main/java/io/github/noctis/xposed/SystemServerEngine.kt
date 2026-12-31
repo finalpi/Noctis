@@ -357,7 +357,12 @@ class SystemServerEngine(
             val raw = prefs.getString(ConfigCodec.KEY_CONFIG_JSON, null)
             if (!raw.isNullOrBlank()) {
                 val prevCfg = config
-                config = ConfigCodec.decodeConfig(raw)
+                val decoded = ConfigCodec.decodeConfig(raw)
+                // Never roll back a newer ipc_live config when a stale RemotePreferences callback arrives
+                if (decoded.updatedAtMs > 0L && prevCfg.updatedAtMs > 0L && decoded.updatedAtMs < prevCfg.updatedAtMs) {
+                    return
+                }
+                config = decoded
                 statusWriter.setConfigSource(reason)
                 statusWriter.recordEvent(
                     RuntimeStatusWriter.EVENT_SYSTEM,
@@ -2204,20 +2209,7 @@ class SystemServerEngine(
         var trimmed = 0
         var compacted = 0
         if (cfg.memAutoTrimOnScreenOff) {
-            val seen = hashSetOf<String>()
-            for (p in procs) {
-                if (p.uid < 10000) continue
-                if (p.importance <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE) continue
-                val pname = p.processName ?: continue
-                val basePkg = pname.substringBefore(':')
-                val userId = p.uid / 100000
-                if (basePkg in protectedPkgs) continue
-                if (PolicyEngine.isProtectedCorePackage(basePkg)) continue
-                if (UserPkg(userId, basePkg) in cfg.residentPkgs) continue
-                if (seen.add("$userId:$pname") && bridge.trimProcessMemory(ams, pname, userId, 80)) {
-                    trimmed++
-                }
-            }
+            trimmed = bridge.trimBackgroundProcesses(ams, protectedPkgs, cfg.residentPkgs, 80)
             compacted = bridge.compactBackgroundProcesses(ams, protectedPkgs, cfg.residentPkgs).first
         }
         if (trimmed > 0 || compacted > 0 || killedChildren > 0) {

@@ -642,7 +642,8 @@ object RootAdvancedController {
         }
 
         val (beforeFilter, beforeBytes) = probePackageArtMetricsRoot(packageName)
-        val fFlag = if (force) "-f " else ""
+        val effectiveForce = force || MemoryOptPolicy.isCompilerFilterDowngrade(beforeFilter, safeFilter)
+        val fFlag = if (effectiveForce) "-f " else ""
         val compileStartMs = System.currentTimeMillis()
         val cmd = "cmd package compile -m $safeFilter $fFlag${RootShell.quoteArg(packageName)}"
         val res = RootShell.exec(cmd, timeoutSeconds = 120)
