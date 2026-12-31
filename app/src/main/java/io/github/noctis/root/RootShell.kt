@@ -20,47 +20,60 @@ object RootShell {
     }
 
     fun exec(script: String, timeoutSeconds: Long = 20): ShellResult {
+        var process: Process? = null
         return try {
-            val process = ProcessBuilder("su", "-c", script).start()
+            val proc = ProcessBuilder("su", "-c", script).start()
+            process = proc
             val stdoutBuf = StringBuilder()
             val stderrBuf = StringBuilder()
 
             val outThread = Thread {
-                BufferedReader(InputStreamReader(process.inputStream, Charsets.UTF_8)).use { br ->
-                    var line = br.readLine()
-                    while (line != null) {
-                        stdoutBuf.append(line).append('\n')
-                        line = br.readLine()
+                try {
+                    BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8)).use { br ->
+                        var line = br.readLine()
+                        while (line != null) {
+                            stdoutBuf.append(line).append('\n')
+                            line = br.readLine()
+                        }
                     }
+                } catch (_: Throwable) {
+                    // Ignore InterruptedIOException / IOException when stream is closed on timeout
                 }
-            }
+            }.apply { isDaemon = true }
+
             val errThread = Thread {
-                BufferedReader(InputStreamReader(process.errorStream, Charsets.UTF_8)).use { br ->
-                    var line = br.readLine()
-                    while (line != null) {
-                        stderrBuf.append(line).append('\n')
-                        line = br.readLine()
+                try {
+                    BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { br ->
+                        var line = br.readLine()
+                        while (line != null) {
+                            stderrBuf.append(line).append('\n')
+                            line = br.readLine()
+                        }
                     }
+                } catch (_: Throwable) {
+                    // Ignore InterruptedIOException / IOException when stream is closed on timeout
                 }
-            }
+            }.apply { isDaemon = true }
+
             outThread.start()
             errThread.start()
 
-            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
             if (!finished) {
-                process.destroyForcibly()
-                outThread.join(500)
-                errThread.join(500)
+                runCatching { proc.destroyForcibly() }
+                runCatching { outThread.join(400) }
+                runCatching { errThread.join(400) }
                 return ShellResult(-1, stdoutBuf.toString().trim(), "Timeout after ${timeoutSeconds}s")
             }
-            outThread.join(1000)
-            errThread.join(1000)
+            runCatching { outThread.join(1000) }
+            runCatching { errThread.join(1000) }
             ShellResult(
-                exitCode = process.exitValue(),
+                exitCode = proc.exitValue(),
                 stdout = stdoutBuf.toString().trimEnd('\r', '\n'),
                 stderr = stderrBuf.toString().trimEnd('\r', '\n')
             )
         } catch (t: Throwable) {
+            runCatching { process?.destroyForcibly() }
             ShellResult(-1, "", t.message ?: t.javaClass.simpleName)
         }
     }

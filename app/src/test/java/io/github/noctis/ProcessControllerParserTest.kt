@@ -85,39 +85,37 @@ class ProcessControllerParserTest {
     @Test
     fun parsesNativeBackgroundDaemonsLikeMihomoAndDeduplicatesAmsPids() {
         val sample = """
-            cpu  1000 0 500 8500 0 0 0 0 0 0
-            ===UPTIME===
-            3600.50 12000.00
-            ===SELF===
             99999 99998
-            ===NATIVE===
-            4257|0|150948|0|1200|10000|mihomo|/data/adb/clash/bin/mihomo -d /data/adb/clash/mihomo -f /data/adb/clash/mihomo/config.yaml
-            2852|0|186712|0|900|5000|app_process64|app_process64 /system/bin --nice-name=lspd lspd
-            30668|10329|620252|0|8000|20000|com.tencent.mm|com.tencent.mm
-            99999|0|1024|0|10|359900|sh|sh -c echo ===NATIVE===
+            ===PS===
+              PID   UID    RSS %CPU     ELAPSED ARGS
+                2     0      0  0.0    08:59:06 [kthreadd]
+             4257     0 151460  3.9    01:23:15 mihomo -d /data/adb/clash/mihomo -f /data/adb/clash/mihomo/config.yaml
+             2852     0 201144  0.2  2-08:58:39 app_process64 /system/bin --nice-name=lspd lspd
+            30668 10329 620252  1.2    03:10:00 com.tencent.mm
+            99999     0   3616 12.0       00:00 sh -c echo ===PS===
+            99997     0   4736 10.0       00:00 ps -A -w -o PID,UID,RSS,%CPU,ETIME,ARGS
         """.trimIndent()
 
-        val (groups, nextCpu, nextTicks) = RootProcessController.parseNativeProcSnapshot(
+        val groups = RootProcessController.parseNativePsSnapshot(
             stdout = sample,
-            existingPids = setOf(30668), // already reported by AMS
-            prevCpuTotal = 9000L,
-            prevTicks = mapOf(4257 to 1150L)
+            existingPids = setOf(30668) // already reported by AMS
         )
 
-        assertEquals(10000L, nextCpu)
-        assertEquals(1200L, nextTicks[4257])
-        assertEquals(2, groups.size) // mihomo + lspd (30668 deduplicated, 99999 self skipped)
+        assertEquals(2, groups.size) // mihomo + lspd (kernel thread, AMS pid, self sh & ps excluded)
 
         val mihomo = groups.firstOrNull { it.label == "mihomo" }
         assertNotNull(mihomo)
         assertTrue(mihomo!!.isNative)
         assertEquals(0, mihomo.linuxUid)
-        assertEquals(150948L, mihomo.totalMemKb)
-        assertEquals(5.0f, mihomo.totalCpuPercent, 0.1f) // (1200 - 1150) / (10000 - 9000) * 100 = 5%
+        assertEquals(151460L, mihomo.totalMemKb)
+        assertEquals(3.9f, mihomo.totalCpuPercent, 0.05f)
+        assertEquals(4995L, mihomo.maxRunningSeconds) // 1*3600 + 23*60 + 15
         assertTrue(mihomo.processes.single().cmdline.contains("config.yaml"))
 
         val lspd = groups.firstOrNull { it.label == "lspd" }
         assertNotNull(lspd)
         assertTrue(lspd!!.isNative)
+        assertEquals(2L * 86400L + 8L * 3600L + 58L * 60L + 39L, lspd.maxRunningSeconds)
+        assertEquals(260L, RootProcessController.parseElapsedTimeSeconds("04:20"))
     }
 }

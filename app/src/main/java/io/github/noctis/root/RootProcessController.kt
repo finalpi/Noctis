@@ -94,12 +94,6 @@ object RootProcessController {
     @Volatile
     private var prevCpuTotalForPids: Long = 0L
 
-    @Volatile
-    private var prevNativePidTicks: Map<Int, Long> = emptyMap()
-
-    @Volatile
-    private var prevNativeCpuTotal: Long = 0L
-
     const val NATIVE_PKG_PREFIX = "native:"
 
     private val LRU_LINE_REGEX = Regex(
@@ -322,60 +316,121 @@ object RootProcessController {
         RootShell.exec("kill -15 $pid 2>/dev/null; sleep 0.15; [ -d /proc/$pid ] && kill -9 $pid 2>/dev/null; true", timeoutSeconds = 6)
 
     /**
-     * Fast single-pass scan of non-AMS userspace/native background daemons (e.g. mihomo, lspd, sshd,
-     * TrickyStoreOSS, surfaceflinger, netd, etc.) via root /proc traversal (~40ms, zero per-PID forks).
+     * Ultra-fast single-binary scan (~40ms) of non-AMS userspace/native background daemons
+     * (e.g. mihomo, lspd, sshd, TrickyStoreOSS, surfaceflinger, netd) via `toybox ps`.
+     * Zero shell loops, zero per-PID forks.
      */
     fun loadNativeProcessesSupplement(existingPids: Set<Int>): List<RunningAppGroup> {
         val script = """
-            head -n 1 /proc/stat
-            echo "===UPTIME==="
-            cat /proc/uptime
-            echo "===SELF==="
             echo "${'$'}${'$'} ${'$'}PPID"
-            echo "===NATIVE==="
-            for D in /proc/[0-9]*; do
-              PID=${'$'}{D#/proc/}
-              [ -r "${'$'}D/cmdline" ] || continue
-              CMD=${'$'}(tr '\0' ' ' < "${'$'}D/cmdline" 2>/dev/null)
-              [ -n "${'$'}CMD" ] || continue
-              [ -r "${'$'}D/stat" ] || continue
-              read -r S < "${'$'}D/stat" 2>/dev/null || continue
-              AFTER=${'$'}{S##*)}
-              set -- ${'$'}AFTER
-              TICKS=${'$'}((${'$'}{12} + ${'$'}{13}))
-              START=${'$'}{20}
-              UIDV=0; ANON=0; SHM=0; SWAP=0; RSS=0; COMM=""
-              if [ -r "${'$'}D/status" ]; then
-                while read -r K V REST; do
-                  case "${'$'}K" in
-                    Name:) COMM=${'$'}V ;;
-                    Uid:) UIDV=${'$'}V ;;
-                    RssAnon:) ANON=${'$'}V ;;
-                    RssShmem:) SHM=${'$'}V ;;
-                    VmSwap:) SWAP=${'$'}V ;;
-                    VmRSS:) RSS=${'$'}V ;;
-                  esac
-                done < "${'$'}D/status"
-              fi
-              MEM=${'$'}((ANON + SHM + SWAP))
-              [ "${'$'}MEM" -le 0 ] && MEM=${'$'}RSS
-              [ "${'$'}MEM" -le 0 ] && continue
-              printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "${'$'}PID" "${'$'}UIDV" "${'$'}MEM" "${'$'}SWAP" "${'$'}TICKS" "${'$'}START" "${'$'}COMM" "${'$'}CMD"
-            done
+            echo "===PS==="
+            ps -A -w -o PID,UID,RSS,%CPU,ETIME,ARGS 2>/dev/null
         """.trimIndent()
-        val res = RootShell.exec(script, timeoutSeconds = 8)
+        val res = RootShell.exec(script, timeoutSeconds = 6)
         if (!res.isSuccess || res.stdout.isBlank()) return emptyList()
-        val (groups, nextCpuTotal, nextTicks) = parseNativeProcSnapshot(
-            stdout = res.stdout,
-            existingPids = existingPids,
-            prevCpuTotal = prevNativeCpuTotal,
-            prevTicks = prevNativePidTicks
-        )
-        if (nextCpuTotal > 0L) {
-            prevNativeCpuTotal = nextCpuTotal
-            prevNativePidTicks = nextTicks
+        return parseNativePsSnapshot(res.stdout, existingPids)
+    }
+
+    internal fun parseElapsedTimeSeconds(raw: String): Long {
+        val s = raw.trim()
+        if (s.isEmpty()) return 0L
+        var days = 0L
+        val timePart = if ('-' in s) {
+            days = s.substringBefore('-').toLongOrNull() ?: 0L
+            s.substringAfter('-')
+        } else s
+        val cols = timePart.split(':').mapNotNull { it.toLongOrNull() }
+        val hms = when (cols.size) {
+            3 -> cols[0] * 3600L + cols[1] * 60L + cols[2]
+            2 -> cols[0] * 60L + cols[1]
+            1 -> cols[0]
+            else -> 0L
         }
-        return groups
+        return (days * 86400L + hms).coerceAtLeast(0L)
+    }
+
+    internal fun parseNativePsSnapshot(
+        stdout: String,
+        existingPids: Set<Int>
+    ): List<RunningAppGroup> {
+        val skipPids = HashSet<Int>(existingPids)
+        val grouped = linkedMapOf<String, MutableList<RunningProcessEntry>>()
+        val labelByKey = hashMapOf<String, String>()
+        val uidByKey = hashMapOf<String, Int>()
+        var inPs = false
+
+        val psLineRegex = Regex("""^\s*(\d+)\s+(\d+)\s+(\d+)\s+([0-9.]+)\s+([0-9:-]+)\s+(.+)$""")
+
+        for (raw in stdout.lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line == "===PS===") {
+                inPs = true
+                continue
+            }
+            if (!inPs) {
+                line.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }.forEach { skipPids += it }
+                continue
+            }
+            if (line.startsWith("PID")) continue
+
+            val m = psLineRegex.matchEntire(line) ?: continue
+            val pid = m.groupValues[1].toIntOrNull() ?: continue
+            if (pid in skipPids) continue
+            val linuxUid = m.groupValues[2].toIntOrNull() ?: 0
+            val memKb = m.groupValues[3].toLongOrNull() ?: 0L
+            if (memKb <= 0L) continue
+            val cpuPct = (m.groupValues[4].toFloatOrNull() ?: 0f).coerceIn(0f, 100f)
+            val runSec = parseElapsedTimeSeconds(m.groupValues[5])
+            val cmdline = m.groupValues[6].trim()
+            if (cmdline.isEmpty() || cmdline.startsWith("[")) continue // kernel thread
+            // Skip our own ps/sh inspection subshells and Noctis itself
+            if (cmdline.startsWith("ps -A -w -o PID,UID,RSS") || cmdline.contains("===PS===")) continue
+            if (cmdline.startsWith("io.github.noctis")) continue
+
+            val displayName = extractNativeDisplayName("", cmdline)
+            val pkgKey = "$NATIVE_PKG_PREFIX${displayName.lowercase(Locale.ROOT)}"
+            val userId = if (linuxUid >= 100_000) linuxUid / 100_000 else 0
+            labelByKey.putIfAbsent(pkgKey, displayName)
+            uidByKey.putIfAbsent(pkgKey, linuxUid)
+            grouped.getOrPut(pkgKey) { mutableListOf() } += RunningProcessEntry(
+                pid = pid,
+                userId = userId,
+                packageName = pkgKey,
+                processName = cmdline.take(180),
+                adjLabel = if (linuxUid == 0) "ROOT" else "NAT",
+                procState = "NAT",
+                isCached = false,
+                memKb = memKb,
+                swapKb = 0L,
+                cpuPercent = cpuPct,
+                runningSeconds = runSec,
+                services = emptyList(),
+                isNative = true,
+                linuxUid = linuxUid,
+                cmdline = cmdline
+            )
+        }
+
+        return grouped.map { (pkgKey, procs) ->
+            val sorted = procs.sortedByDescending { it.memKb }
+            val uid = uidByKey[pkgKey] ?: 0
+            val userId = if (uid >= 100_000) uid / 100_000 else 0
+            RunningAppGroup(
+                userPkg = UserPkg(userId, pkgKey),
+                label = labelByKey[pkgKey] ?: pkgKey.removePrefix(NATIVE_PKG_PREFIX),
+                isSystem = true,
+                isFrozen = false,
+                isPlayingAudio = false,
+                allProcessesCached = false,
+                totalMemKb = sorted.sumOf { it.memKb },
+                totalCpuPercent = sorted.sumOf { it.cpuPercent.toDouble() }.toFloat().coerceIn(0f, 100f),
+                maxRunningSeconds = sorted.maxOfOrNull { it.runningSeconds } ?: 0L,
+                processes = sorted,
+                isNative = true,
+                linuxUid = uid
+            )
+        }.sortedByDescending { it.totalMemKb }
     }
 
     /**
@@ -443,118 +498,6 @@ object RootProcessController {
             return baseFromArg0
         }
         return comm.trim().ifBlank { "native" }
-    }
-
-    internal fun parseNativeProcSnapshot(
-        stdout: String,
-        existingPids: Set<Int>,
-        prevCpuTotal: Long,
-        prevTicks: Map<Int, Long>
-    ): Triple<List<RunningAppGroup>, Long, Map<Int, Long>> {
-        var section = "CPU"
-        var curCpuTotal = 0L
-        var uptimeSec = 0L
-        val skipPids = HashSet<Int>(existingPids)
-        val newTicks = hashMapOf<Int, Long>()
-        val grouped = linkedMapOf<String, MutableList<RunningProcessEntry>>()
-        val labelByKey = hashMapOf<String, String>()
-        val uidByKey = hashMapOf<String, Int>()
-
-        for (raw in stdout.lineSequence()) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            when (line) {
-                "===UPTIME===" -> { section = "UPTIME"; continue }
-                "===SELF===" -> { section = "SELF"; continue }
-                "===NATIVE===" -> { section = "NATIVE"; continue }
-            }
-            when (section) {
-                "CPU" -> {
-                    if (line.startsWith("cpu ")) {
-                        curCpuTotal = parseProcStatCpuLine(line)?.total ?: 0L
-                    }
-                }
-                "UPTIME" -> {
-                    uptimeSec = line.substringBefore(' ').substringBefore('.').toLongOrNull() ?: uptimeSec
-                }
-                "SELF" -> {
-                    line.split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }.forEach { skipPids += it }
-                }
-                "NATIVE" -> {
-                    val parts = line.split('|', limit = 8)
-                    if (parts.size < 8) continue
-                    val pid = parts[0].toIntOrNull() ?: continue
-                    if (pid in skipPids) continue
-                    val linuxUid = parts[1].toIntOrNull() ?: 0
-                    val memKb = parts[2].toLongOrNull() ?: 0L
-                    val swapKb = parts[3].toLongOrNull() ?: 0L
-                    val ticks = parts[4].toLongOrNull() ?: -1L
-                    val startTicks = parts[5].toLongOrNull() ?: 0L
-                    val comm = parts[6].trim()
-                    val cmdline = parts[7].trim()
-                    if (cmdline.isBlank() || memKb <= 0L) continue
-                    // Skip transient helper shells spawned by our own inspection
-                    if (cmdline.contains("===NATIVE===") || (comm == "tr" && cmdline.startsWith("tr "))) continue
-                    // Skip Noctis itself
-                    if (cmdline.startsWith("io.github.noctis")) continue
-
-                    if (ticks >= 0L) newTicks[pid] = ticks
-                    val cpuDelta = (curCpuTotal - prevCpuTotal).coerceAtLeast(0L)
-                    val cpuPct = if (ticks >= 0L && prevCpuTotal > 0L && cpuDelta > 0L && prevTicks.containsKey(pid)) {
-                        val dt = (ticks - (prevTicks[pid] ?: ticks)).coerceAtLeast(0L)
-                        ((dt.toDouble() / cpuDelta.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
-                    } else 0f
-                    val runSec = if (uptimeSec > 0L && startTicks > 0L) {
-                        (uptimeSec - startTicks / 100L).coerceAtLeast(0L)
-                    } else 0L
-
-                    val displayName = extractNativeDisplayName(comm, cmdline)
-                    val pkgKey = "$NATIVE_PKG_PREFIX${displayName.lowercase(Locale.ROOT)}"
-                    val userId = if (linuxUid >= 100_000) linuxUid / 100_000 else 0
-                    labelByKey.putIfAbsent(pkgKey, displayName)
-                    uidByKey.putIfAbsent(pkgKey, linuxUid)
-                    grouped.getOrPut(pkgKey) { mutableListOf() } += RunningProcessEntry(
-                        pid = pid,
-                        userId = userId,
-                        packageName = pkgKey,
-                        processName = cmdline.take(180),
-                        adjLabel = if (linuxUid == 0) "ROOT" else "NAT",
-                        procState = "NAT",
-                        isCached = false,
-                        memKb = memKb,
-                        swapKb = swapKb,
-                        cpuPercent = cpuPct,
-                        runningSeconds = runSec,
-                        services = emptyList(),
-                        isNative = true,
-                        linuxUid = linuxUid,
-                        cmdline = cmdline
-                    )
-                }
-            }
-        }
-
-        val groups = grouped.map { (pkgKey, procs) ->
-            val sorted = procs.sortedByDescending { it.memKb }
-            val uid = uidByKey[pkgKey] ?: 0
-            val userId = if (uid >= 100_000) uid / 100_000 else 0
-            RunningAppGroup(
-                userPkg = UserPkg(userId, pkgKey),
-                label = labelByKey[pkgKey] ?: pkgKey.removePrefix(NATIVE_PKG_PREFIX),
-                isSystem = true,
-                isFrozen = false,
-                isPlayingAudio = false,
-                allProcessesCached = false,
-                totalMemKb = sorted.sumOf { it.memKb },
-                totalCpuPercent = sorted.sumOf { it.cpuPercent.toDouble() }.toFloat().coerceIn(0f, 100f),
-                maxRunningSeconds = sorted.maxOfOrNull { it.runningSeconds } ?: 0L,
-                processes = sorted,
-                isNative = true,
-                linuxUid = uid
-            )
-        }.sortedByDescending { it.totalMemKb }
-
-        return Triple(groups, curCpuTotal, newTicks)
     }
 
     fun stopSingleService(userId: Int, packageName: String, className: String): ShellResult {
