@@ -2701,6 +2701,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(message = "已恢复所有被忽略的建议") }
     }
 
+    /**
+     * Lazily checks/requests Root permission on-demand without popping up a Superuser dialog
+     * during normal app startup when LSPosed system_server IPC is already active.
+     */
+    private fun ensureRootAvailableOnDemand(): Boolean {
+        if (_uiState.value.rootAvailable) return true
+        val ok = RootShell.isRootAvailable()
+        if (ok) {
+            _uiState.update { it.copy(rootAvailable = true) }
+        }
+        return ok
+    }
+
     fun refreshMemoryOptSnapshot() {
         val st = _uiState.value
         val ctx = getApplication<Application>()
@@ -2714,7 +2727,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     null
                 }
-                val t = RootAdvancedController.readSystemTuningSnapshot(st.rootAvailable)
+                val t = (if (st.lspEngineActive) SystemRpcClient.fetchSystemTuningSnapshot(ctx) else null)
+                    ?: RootAdvancedController.readSystemTuningSnapshot(st.rootAvailable)
                 s to t
             }
             _uiState.update {
@@ -2743,7 +2757,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var map = if (st.lspEngineActive) {
                     SystemRpcClient.fetchArtStatuses(ctx, pkgs)
                 } else null
-                if ((map == null || map.isEmpty()) && st.rootAvailable) {
+                if ((map == null || map.isEmpty()) && ensureRootAvailableOnDemand()) {
                     map = RootAdvancedController.probeArtStatusesRoot(pkgs)
                 }
                 map.orEmpty()
@@ -2758,14 +2772,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyZramTuningPreset(preset: ZramTuningPreset) {
-        val st = _uiState.value
-        if (!st.rootAvailable) {
-            _uiState.update { it.copy(message = "内核 ZRAM/虚拟内存参数调节需要 Root 权限") }
-            return
-        }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             val (res, tuning) = withContext(Dispatchers.IO) {
+                if (!ensureRootAvailableOnDemand()) {
+                    return@withContext (false to "写入 /proc/sys/vm 内核参数需要 Root，请在 Magisk / KernelSU 中为 Noctis 授权后重试") to
+                        (SystemRpcClient.fetchSystemTuningSnapshot(ctx) ?: _uiState.value.systemTuning)
+                }
                 val r = RootAdvancedController.applyZramTuningPresetRoot(preset)
                 val t = RootAdvancedController.readSystemTuningSnapshot(true)
                 r to t
@@ -2782,16 +2796,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCachedAppsFreezer(enabled: Boolean) {
         val st = _uiState.value
-        if (!st.rootAvailable) {
-            _uiState.update { it.copy(message = "设置原生 Freezer 需要 Root 权限") }
-            return
-        }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             val (res, tuning) = withContext(Dispatchers.IO) {
-                val r = RootAdvancedController.setCachedAppsFreezerRoot(enabled)
-                val t = RootAdvancedController.readSystemTuningSnapshot(true)
-                r to t
+                var r = if (st.lspEngineActive) {
+                    SystemRpcClient.setCachedAppsFreezer(ctx, enabled)
+                } else null
+                if (r?.first != true && ensureRootAvailableOnDemand()) {
+                    r = RootAdvancedController.setCachedAppsFreezerRoot(enabled)
+                }
+                val finalRes = r ?: (false to "设置失败：请重启加载新版系统框架或为 Noctis 授权 Root")
+                val t = (if (st.lspEngineActive) SystemRpcClient.fetchSystemTuningSnapshot(ctx) else null)
+                    ?: RootAdvancedController.readSystemTuningSnapshot(_uiState.value.rootAvailable)
+                finalRes to t
             }
             _uiState.update {
                 it.copy(
@@ -2805,16 +2823,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runTrimCaches() {
         val st = _uiState.value
-        if (!st.rootAvailable) {
-            _uiState.update { it.copy(message = "系统级缓存回收（pm trim-caches）需要 Root 权限") }
-            return
-        }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, message = "正在安全回收全部应用缓存（不删数据）...") }
             val (res, tuning) = withContext(Dispatchers.IO) {
-                val r = RootAdvancedController.runTrimCachesRoot()
-                val t = RootAdvancedController.readSystemTuningSnapshot(true)
-                r to t
+                var r = if (st.lspEngineActive) {
+                    SystemRpcClient.runTrimCaches(ctx)
+                } else null
+                if (r?.ok != true && ensureRootAvailableOnDemand()) {
+                    r = RootAdvancedController.runTrimCachesRoot()
+                }
+                val finalRes = r ?: StorageMaintenanceResult(
+                    action = "trim-caches",
+                    ok = false,
+                    detail = "缓存回收失败：请重启加载新版系统框架或为 Noctis 授权 Root"
+                )
+                val t = (if (st.lspEngineActive) SystemRpcClient.fetchSystemTuningSnapshot(ctx) else null)
+                    ?: RootAdvancedController.readSystemTuningSnapshot(_uiState.value.rootAvailable)
+                finalRes to t
             }
             _uiState.update {
                 it.copy(
@@ -2829,16 +2855,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun runFsTrim() {
         val st = _uiState.value
-        if (!st.rootAvailable) {
-            _uiState.update { it.copy(message = "闪存 TRIM 整理（sm fstrim）需要 Root 权限") }
-            return
-        }
+        val ctx = getApplication<Application>()
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true, message = "正在执行闪存 TRIM 整理...") }
             val (res, tuning) = withContext(Dispatchers.IO) {
-                val r = RootAdvancedController.runFsTrimRoot()
-                val t = RootAdvancedController.readSystemTuningSnapshot(true)
-                r to t
+                var r = if (st.lspEngineActive) {
+                    SystemRpcClient.runFsTrim(ctx)
+                } else null
+                if (r?.ok != true && ensureRootAvailableOnDemand()) {
+                    r = RootAdvancedController.runFsTrimRoot()
+                }
+                val finalRes = r ?: StorageMaintenanceResult(
+                    action = "fstrim",
+                    ok = false,
+                    detail = "闪存 TRIM 失败：请重启加载新版系统框架或为 Noctis 授权 Root"
+                )
+                val t = (if (st.lspEngineActive) SystemRpcClient.fetchSystemTuningSnapshot(ctx) else null)
+                    ?: RootAdvancedController.readSystemTuningSnapshot(_uiState.value.rootAvailable)
+                finalRes to t
             }
             _uiState.update {
                 it.copy(
@@ -2993,7 +3027,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         var r = if (st.lspEngineActive) {
                             SystemRpcClient.runArtCompile(ctx, pkg, mode.filter, force)
                         } else null
-                        if (r?.ok != true && st.rootAvailable) {
+                        if (r?.ok != true && ensureRootAvailableOnDemand()) {
                             r = RootAdvancedController.runArtCompileRoot(pkg, mode.filter, force)
                         }
                         r ?: ArtCompileResult(
@@ -3099,7 +3133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var r = if (st.lspEngineActive) {
                     SystemRpcClient.runArtCompile(ctx, "", "bg-dexopt", false)
                 } else null
-                if (r?.ok != true && st.rootAvailable) {
+                if (r?.ok != true && ensureRootAvailableOnDemand()) {
                     r = RootAdvancedController.runArtCompileRoot("", "bg-dexopt", false)
                 }
                 r

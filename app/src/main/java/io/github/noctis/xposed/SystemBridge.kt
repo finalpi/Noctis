@@ -34,8 +34,11 @@ import android.view.WindowManager
 import android.widget.Toast
 import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileResult
+import io.github.noctis.model.MemoryOptPolicy
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.StorageMaintenanceResult
+import io.github.noctis.model.SystemTuningSnapshot
 import io.github.noctis.model.UserPkg
 import java.io.File
 import java.lang.reflect.Field
@@ -867,6 +870,133 @@ class SystemBridge(
                 }
             }
             out
+        }
+    }
+
+    fun readSystemTuningSnapshot(): SystemTuningSnapshot {
+        return withClearedIdentity {
+            val (freeMb, totalMb) = runCatching {
+                val sf = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+                (sf.availableBytes / (1024L * 1024L)) to (sf.totalBytes / (1024L * 1024L))
+            }.getOrDefault(0L to 0L)
+
+            val swappiness = runCatching { File("/proc/sys/vm/swappiness").readText().trim().toInt() }.getOrDefault(-1)
+            val pageCluster = runCatching { File("/proc/sys/vm/page-cluster").readText().trim().toInt() }.getOrDefault(-1)
+            val watermark = runCatching { File("/proc/sys/vm/watermark_scale_factor").readText().trim().toInt() }.getOrDefault(-1)
+            val zramAlgo = runCatching {
+                MemoryOptPolicy.parseActiveZramAlgorithm(File("/sys/block/zram0/comp_algorithm").readText())
+            }.getOrDefault("")
+            val rawFrz = runCatching {
+                val cr = resolveSystemContext()?.contentResolver ?: return@runCatching "default"
+                android.provider.Settings.Global.getString(cr, "cached_apps_freezer").orEmpty().lowercase()
+            }.getOrDefault("default")
+            val normFrz = when (rawFrz) {
+                "enabled" -> "enabled"
+                "disabled" -> "disabled"
+                else -> "default"
+            }
+            val cgroupSupported = File("/sys/fs/cgroup/uid_0/cgroup.freeze").exists() ||
+                File("/sys/fs/cgroup/cgroup.procs").exists()
+
+            SystemTuningSnapshot(
+                zramAlgorithm = zramAlgo,
+                swappiness = swappiness,
+                pageCluster = pageCluster,
+                watermarkScaleFactor = watermark,
+                freezerSetting = normFrz,
+                cgroupFreezerSupported = cgroupSupported,
+                dataFreeMb = freeMb,
+                dataTotalMb = totalMb,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun setCachedAppsFreezer(enabled: Boolean): Pair<Boolean, String> {
+        return withClearedIdentity {
+            runCatching {
+                val cr = resolveSystemContext()?.contentResolver ?: return@runCatching false to "系统 Context 不可用"
+                val value = if (enabled) "enabled" else "default"
+                val ok = android.provider.Settings.Global.putString(cr, "cached_apps_freezer", value)
+                if (ok) {
+                    true to if (enabled) "已开启系统原生 Freezer（重开应用或重启后全面生效）" else "已恢复系统默认 Freezer 策略"
+                } else {
+                    false to "写入 cached_apps_freezer 失败"
+                }
+            }.getOrElse { e ->
+                false to (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    fun trimCachesViaSystem(): StorageMaintenanceResult {
+        return withClearedIdentity {
+            val start = SystemClock.elapsedRealtime()
+            val beforeFree = runCatching {
+                android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes / (1024L * 1024L)
+            }.getOrDefault(0L)
+            val ok = runCatching {
+                val pm = getIPackageManager() ?: return@runCatching false
+                val m = pm.javaClass.methods.firstOrNull {
+                    it.name == "freeStorageAndNotify" && it.parameterTypes.size == 4
+                } ?: pm.javaClass.methods.firstOrNull {
+                    it.name == "freeStorageAndNotify" && it.parameterTypes.size == 3
+                } ?: return@runCatching false
+                val targetBytes = 1024L * 1024L * 1024L * 999L
+                if (m.parameterTypes.size == 4) {
+                    m.invoke(pm, null, targetBytes, 0, null)
+                } else {
+                    m.invoke(pm, null, targetBytes, null)
+                }
+                true
+            }.getOrDefault(false)
+            val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+            val afterFree = runCatching {
+                android.os.StatFs(android.os.Environment.getDataDirectory().path).availableBytes / (1024L * 1024L)
+            }.getOrDefault(beforeFree)
+            val freedMb = (afterFree - beforeFree).coerceAtLeast(0L)
+            StorageMaintenanceResult(
+                action = "trim-caches",
+                ok = ok,
+                freedMb = freedMb,
+                elapsedMs = elapsed,
+                detail = if (ok) {
+                    if (freedMb > 0L) "安全回收系统缓存 ${freedMb} MB（不删账号与聊天记录）"
+                    else "已完成系统缓存回收（当前已较干净）"
+                } else {
+                    "系统接口不支持 freeStorageAndNotify"
+                }
+            )
+        }
+    }
+
+    fun runFsTrimViaSystem(): StorageMaintenanceResult {
+        return withClearedIdentity {
+            val start = SystemClock.elapsedRealtime()
+            val ok = runCatching {
+                val sm = Class.forName("android.os.ServiceManager", false, classLoader)
+                val binder = sm.getMethod("getService", String::class.java).invoke(null, "mount") as? IBinder
+                    ?: return@runCatching false
+                val stub = Class.forName("android.os.storage.IStorageManager\$Stub", false, classLoader)
+                val iface = stub.getMethod("asInterface", IBinder::class.java).invoke(null, binder)
+                    ?: return@runCatching false
+                val runMaint = iface.javaClass.methods.firstOrNull {
+                    it.name == "runMaintenance" && it.parameterTypes.isEmpty()
+                } ?: return@runCatching false
+                runMaint.invoke(iface)
+                true
+            }.getOrDefault(false)
+            val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(0L)
+            StorageMaintenanceResult(
+                action = "fstrim",
+                ok = ok,
+                elapsedMs = elapsed,
+                detail = if (ok) {
+                    "闪存 TRIM 整理完成（耗时 ${MemoryOptPolicy.formatElapsedSec(elapsed)}）"
+                } else {
+                    "触发 IStorageManager.runMaintenance 失败"
+                }
+            )
         }
     }
 

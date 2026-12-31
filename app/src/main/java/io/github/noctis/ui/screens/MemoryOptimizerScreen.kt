@@ -836,7 +836,7 @@ fun MemoryOptimizerScreen(
                         Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = tuning.freezerSetting == "enabled",
-                            enabled = !state.busy && state.rootAvailable,
+                            enabled = !state.busy && state.hasBackend,
                             onCheckedChange = { vm.setCachedAppsFreezer(it) }
                         )
                     }
@@ -867,7 +867,7 @@ fun MemoryOptimizerScreen(
                         ) {
                             FilledTonalButton(
                                 onClick = { vm.runTrimCaches() },
-                                enabled = !state.busy && state.rootAvailable,
+                                enabled = !state.busy && state.hasBackend,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -877,7 +877,7 @@ fun MemoryOptimizerScreen(
                             }
                             OutlinedButton(
                                 onClick = { vm.runFsTrim() },
-                                enabled = !state.busy && state.rootAvailable,
+                                enabled = !state.busy && state.hasBackend,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {

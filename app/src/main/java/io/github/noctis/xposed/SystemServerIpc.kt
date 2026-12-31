@@ -220,6 +220,10 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_MEM_CLEAN_CHILDREN -> handleCleanParasiticChildren(args)
             NoctisRpcProtocol.CMD_MEM_DEXOPT -> handleArtDexOpt(args)
             NoctisRpcProtocol.CMD_MEM_ART_STATUS -> handleArtStatus(args)
+            NoctisRpcProtocol.CMD_SYS_TUNING_SNAPSHOT -> handleSysTuningSnapshot()
+            NoctisRpcProtocol.CMD_SYS_SET_FREEZER -> handleSysSetFreezer(args)
+            NoctisRpcProtocol.CMD_SYS_TRIM_CACHES -> handleSysTrimCaches()
+            NoctisRpcProtocol.CMD_SYS_FSTRIM -> handleSysFsTrim()
             NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
             NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT -> okJson(onTrafficSnapshot())
             NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE,
@@ -716,6 +720,49 @@ class SystemServerIpc(
             out.put(pkg, JSONObject().put("filter", st.compilerFilter).put("bytes", st.oatBytes))
         }
         return okJson(out.toString())
+    }
+
+    private fun handleSysTuningSnapshot(): Bundle {
+        val t = bridge.readSystemTuningSnapshot()
+        val obj = JSONObject()
+            .put("zramAlgorithm", t.zramAlgorithm)
+            .put("swappiness", t.swappiness)
+            .put("pageCluster", t.pageCluster)
+            .put("watermarkScaleFactor", t.watermarkScaleFactor)
+            .put("freezerSetting", t.freezerSetting)
+            .put("cgroupFreezerSupported", t.cgroupFreezerSupported)
+            .put("dataFreeMb", t.dataFreeMb)
+            .put("dataTotalMb", t.dataTotalMb)
+            .put("updatedAtMs", t.updatedAtMs)
+        return okJson(obj.toString())
+    }
+
+    private fun handleSysSetFreezer(args: Bundle): Bundle {
+        val enabled = args.getBoolean(NoctisRpcProtocol.KEY_ACTIVE, false)
+        val (ok, detail) = bridge.setCachedAppsFreezer(enabled)
+        return okJson(JSONObject().put("ok", ok).put("detail", detail).toString())
+    }
+
+    private fun handleSysTrimCaches(): Bundle {
+        val r = bridge.trimCachesViaSystem()
+        val obj = JSONObject()
+            .put("action", r.action)
+            .put("ok", r.ok)
+            .put("freedMb", r.freedMb)
+            .put("elapsedMs", r.elapsedMs)
+            .put("detail", r.detail)
+        return okJson(obj.toString())
+    }
+
+    private fun handleSysFsTrim(): Bundle {
+        val r = bridge.runFsTrimViaSystem()
+        val obj = JSONObject()
+            .put("action", r.action)
+            .put("ok", r.ok)
+            .put("freedMb", r.freedMb)
+            .put("elapsedMs", r.elapsedMs)
+            .put("detail", r.detail)
+        return okJson(obj.toString())
     }
 
     private fun handleDrainTelemetry(args: Bundle): Bundle {

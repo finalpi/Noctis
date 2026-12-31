@@ -18,6 +18,8 @@ import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.RuntimeStatus
+import io.github.noctis.model.StorageMaintenanceResult
+import io.github.noctis.model.SystemTuningSnapshot
 import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.AndroidUserRecord
@@ -778,6 +780,57 @@ object SystemRpcClient {
             )
         }
         return out
+    }
+
+    fun fetchSystemTuningSnapshot(context: Context): SystemTuningSnapshot? {
+        val res = call(context, NoctisRpcProtocol.CMD_SYS_TUNING_SNAPSHOT) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        return SystemTuningSnapshot(
+            zramAlgorithm = o.optString("zramAlgorithm", ""),
+            swappiness = o.optInt("swappiness", -1),
+            pageCluster = o.optInt("pageCluster", -1),
+            watermarkScaleFactor = o.optInt("watermarkScaleFactor", -1),
+            freezerSetting = o.optString("freezerSetting", "default"),
+            cgroupFreezerSupported = o.optBoolean("cgroupFreezerSupported", false),
+            dataFreeMb = o.optLong("dataFreeMb", 0L),
+            dataTotalMb = o.optLong("dataTotalMb", 0L),
+            updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())
+        )
+    }
+
+    fun setCachedAppsFreezer(context: Context, enabled: Boolean): Pair<Boolean, String>? {
+        val args = Bundle().apply { putBoolean(NoctisRpcProtocol.KEY_ACTIVE, enabled) }
+        val res = call(context, NoctisRpcProtocol.CMD_SYS_SET_FREEZER, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        return o.optBoolean("ok", false) to o.optString("detail", "")
+    }
+
+    fun runTrimCaches(context: Context): StorageMaintenanceResult? {
+        val res = call(context, NoctisRpcProtocol.CMD_SYS_TRIM_CACHES) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        return StorageMaintenanceResult(
+            action = o.optString("action", "trim-caches"),
+            ok = o.optBoolean("ok", false),
+            freedMb = o.optLong("freedMb", 0L),
+            elapsedMs = o.optLong("elapsedMs", 0L),
+            detail = o.optString("detail", "")
+        )
+    }
+
+    fun runFsTrim(context: Context): StorageMaintenanceResult? {
+        val res = call(context, NoctisRpcProtocol.CMD_SYS_FSTRIM) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        return StorageMaintenanceResult(
+            action = o.optString("action", "fstrim"),
+            ok = o.optBoolean("ok", false),
+            freedMb = o.optLong("freedMb", 0L),
+            elapsedMs = o.optLong("elapsedMs", 0L),
+            detail = o.optString("detail", "")
+        )
     }
 
     fun drainTelemetryDelta(context: Context, clearOnly: Boolean = false): String? {
