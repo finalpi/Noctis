@@ -11,6 +11,7 @@ import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,8 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,8 +92,9 @@ import kotlinx.coroutines.delay
 import java.util.Locale
 
 private enum class ProcessFilterScope(val label: String) {
-    THIRD_PARTY("第三方"),
     ALL("全部"),
+    THIRD_PARTY("第三方"),
+    NATIVE("原生"),
     SYSTEM("系统"),
     DUAL_USER("双开")
 }
@@ -97,8 +102,8 @@ private enum class ProcessFilterScope(val label: String) {
 /**
  * Clean Process Management Screen:
  * - Single header card with live RAM/CPU/Swap + inline Boost button (NO colliding FAB!)
- * - Single search bar + sort pill + ONE segmented scope switcher (NO two stacked segmented bars!)
- * - Clean, breathable app rows with crisp tabular RAM/CPU metrics
+ * - Single search bar + sort pill + ONE segmented scope switcher (ALL / THIRD_PARTY / NATIVE / SYSTEM / DUAL)
+ * - Displays both Android app processes and native/root background daemons (e.g. mihomo, lspd, sshd)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,12 +114,13 @@ fun ProcessManageScreen(
     onOpenAppDetail: (ManagedAppInfo) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var filterScope by remember { mutableStateOf(ProcessFilterScope.THIRD_PARTY) }
+    var filterScope by remember { mutableStateOf(ProcessFilterScope.ALL) }
     var sortByCpu by remember { mutableStateOf(false) }
     var expandRunning by remember { mutableStateOf(true) }
     var expandCached by remember { mutableStateOf(true) }
     var expandNotRunning by remember { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
+    var pendingNativeKill by remember { mutableStateOf<RunningAppGroup?>(null) }
 
     LaunchedEffect(state.loadingProcesses) {
         if (!state.loadingProcesses && isPullRefreshing) {
@@ -132,9 +138,18 @@ fun ProcessManageScreen(
         }
     }
 
-    fun matchesScope(isSystem: Boolean, userId: Int): Boolean = when (filterScope) {
-        ProcessFilterScope.THIRD_PARTY -> !isSystem
+    fun matchesGroupScope(group: RunningAppGroup): Boolean = when (filterScope) {
         ProcessFilterScope.ALL -> true
+        ProcessFilterScope.THIRD_PARTY -> !group.isSystem && !group.isNative
+        ProcessFilterScope.NATIVE -> group.isNative
+        ProcessFilterScope.SYSTEM -> group.isSystem && !group.isNative
+        ProcessFilterScope.DUAL_USER -> group.userPkg.userId != 0
+    }
+
+    fun matchesAppScope(isSystem: Boolean, userId: Int): Boolean = when (filterScope) {
+        ProcessFilterScope.ALL -> true
+        ProcessFilterScope.THIRD_PARTY -> !isSystem
+        ProcessFilterScope.NATIVE -> false
         ProcessFilterScope.SYSTEM -> isSystem
         ProcessFilterScope.DUAL_USER -> userId != 0
     }
@@ -148,17 +163,23 @@ fun ProcessManageScreen(
         }
     }
 
+    fun matchesQuery(group: RunningAppGroup): Boolean {
+        if (q.isEmpty()) return true
+        if (group.label.lowercase().contains(q) || group.userPkg.packageName.lowercase().contains(q)) return true
+        return group.processes.any {
+            it.processName.lowercase().contains(q) || it.cmdline.lowercase().contains(q)
+        }
+    }
+
     val filteredRunning = remember(state.runningApps, filterScope, q, comparator) {
         state.runningApps
-            .filter { matchesScope(it.isSystem, it.userPkg.userId) }
-            .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
+            .filter { matchesGroupScope(it) && matchesQuery(it) }
             .sortedWith(comparator)
     }
 
     val filteredCached = remember(state.cachedApps, filterScope, q, comparator) {
         state.cachedApps
-            .filter { matchesScope(it.isSystem, it.userPkg.userId) }
-            .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
+            .filter { matchesGroupScope(it) && matchesQuery(it) }
             .sortedWith(comparator)
     }
 
@@ -168,7 +189,7 @@ fun ProcessManageScreen(
     val notRunningApps = remember(state.apps, runningKeySet, filterScope, q) {
         state.apps
             .filter { it.userPkg !in runningKeySet }
-            .filter { matchesScope(it.isSystem, it.userPkg.userId) }
+            .filter { matchesAppScope(it.isSystem, it.userPkg.userId) }
             .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.userPkg.packageName.lowercase().contains(q) }
             .sortedBy { it.label.lowercase() }
     }
@@ -287,7 +308,7 @@ fun ProcessManageScreen(
                         NoctisSearchBar(
                             query = query,
                             onQueryChange = { query = it },
-                            placeholder = "搜索运行中的应用或包名",
+                            placeholder = "搜索应用、包名或原生进程（如 mihomo）",
                             modifier = Modifier.weight(1f)
                         )
                         NoctisTogglePill(
@@ -323,7 +344,13 @@ fun ProcessManageScreen(
                                 vm.selectRunningApp(group)
                                 onOpenRunningDetail(group)
                             },
-                            onStopClick = { vm.forceStopRunningApp(group.userPkg, group.label) }
+                            onStopClick = {
+                                if (group.isNative) {
+                                    pendingNativeKill = group
+                                } else {
+                                    vm.forceStopRunningApp(group.userPkg, group.label)
+                                }
+                            }
                         )
                     }
                 }
@@ -397,13 +424,42 @@ fun ProcessManageScreen(
             if (filteredRunning.isEmpty() && filteredCached.isEmpty() && !state.loadingProcesses) {
                 item(key = "proc_empty") {
                     NoctisEmptyState(
-                        title = "当前筛选范围内暂无运行中应用",
-                        subtitle = "请确认已在 LSPosed 启用 Noctis 并重启手机，或切换筛选为「全部」",
+                        title = "当前筛选范围内暂无运行中进程",
+                        subtitle = "请确认系统服务已激活，或切换筛选范围为「全部」",
                         icon = Icons.Outlined.Memory
                     )
                 }
             }
         }
+    }
+
+    pendingNativeKill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingNativeKill = null },
+            title = { Text("终止原生后台进程？") },
+            text = {
+                Text(
+                    "确定要终止 ${target.label}（${target.processCount} 个进程，PID ${target.processes.joinToString(", ") { it.pid.toString() }}）吗？\n\n" +
+                        "终止代理核心（如 mihomo）或系统原生服务可能导致网络暂时中断或服务自动重启。"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingNativeKill = null
+                        vm.forceStopRunningApp(target.userPkg, target.label)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ext.rose)
+                ) {
+                    Text("确认终止")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingNativeKill = null }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 
@@ -462,7 +518,25 @@ private fun RunningAppRowCard(
                 .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 40.dp)
+            if (group.isNative) {
+                val badgeTint = if (group.linuxUid == 0) ext.violet else ext.frost
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(badgeTint.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Outlined.Terminal,
+                        contentDescription = "原生进程",
+                        tint = badgeTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            } else {
+                AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 40.dp)
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -473,14 +547,28 @@ private fun RunningAppRowCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (group.userPkg.userId != 0) NoctisPillBadge("双开${group.userPkg.userId}", ext.amber)
+                    if (group.isNative) {
+                        NoctisPillBadge("原生", ext.violet)
+                        if (group.linuxUid == 0) {
+                            NoctisPillBadge("root", ext.amber)
+                        }
+                    } else if (group.userPkg.userId != 0) {
+                        NoctisPillBadge("双开${group.userPkg.userId}", ext.amber)
+                    }
                     if (group.isPlayingAudio) {
                         Icon(Icons.Outlined.MusicNote, contentDescription = "正在播放音频", tint = ext.rose, modifier = Modifier.size(15.dp))
                     }
                 }
                 val parts = buildList {
-                    add("${group.processCount} 进程")
-                    if (group.serviceCount > 0) add("${group.serviceCount} 服务")
+                    if (group.isNative) {
+                        val firstPid = group.processes.firstOrNull()?.pid
+                        if (group.processCount == 1 && firstPid != null) add("PID $firstPid")
+                        else add("${group.processCount} 进程")
+                        if (group.linuxUid > 0) add("UID ${group.linuxUid}")
+                    } else {
+                        add("${group.processCount} 进程")
+                        if (group.serviceCount > 0) add("${group.serviceCount} 服务")
+                    }
                     if (group.totalCpuPercent >= 0.1f) {
                         add(String.format(Locale.US, "CPU %.1f%%", group.totalCpuPercent))
                     }
@@ -580,12 +668,31 @@ fun RunningAppDetailScreen(
             NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 46.dp)
+                        if (group.isNative) {
+                            val badgeTint = if (group.linuxUid == 0) ext.violet else ext.frost
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(badgeTint.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Outlined.Terminal, contentDescription = "原生进程", tint = badgeTint, modifier = Modifier.size(24.dp))
+                            }
+                        } else {
+                            AppIconImage(group.userPkg.packageName, group.label, group.isFrozen, size = 46.dp)
+                        }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(group.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(group.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                                if (group.isNative) {
+                                    NoctisPillBadge("原生进程", ext.violet)
+                                    if (group.linuxUid == 0) NoctisPillBadge("root", ext.amber)
+                                }
+                            }
                             Text(
-                                "${group.userPkg.packageName} · User ${group.userPkg.userId}",
+                                text = if (group.isNative) "UID ${group.linuxUid} · 原生后台守护进程" else "${group.userPkg.packageName} · User ${group.userPkg.userId}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -594,7 +701,7 @@ fun RunningAppDetailScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .combinedClickable(
                                         onClick = {},
-                                        onLongClick = { copyText("Package", group.userPkg.packageName) }
+                                        onLongClick = { copyText("Process", if (group.isNative) group.label else group.userPkg.packageName) }
                                     )
                             )
                         }
@@ -619,7 +726,7 @@ fun RunningAppDetailScreen(
                         ) {
                             Icon(Icons.Outlined.StopCircle, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("强行停止", maxLines = 1)
+                            Text(if (group.isNative) "终止进程" else "强行停止", maxLines = 1)
                         }
                         if (managedApp != null) {
                             FilledTonalButton(
@@ -648,7 +755,11 @@ fun RunningAppDetailScreen(
                             Spacer(Modifier.width(4.dp))
                         }
                         Text(
-                            text = if (proc.isMain) "主进程" else "子进程",
+                            text = when {
+                                proc.isNative -> "原生进程"
+                                proc.isMain -> "主进程"
+                                else -> "子进程"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -683,8 +794,9 @@ fun RunningAppDetailScreen(
                         }
                     }
 
+                    val displayCmd = proc.cmdline.ifBlank { proc.processName }
                     Text(
-                        text = proc.processName,
+                        text = displayCmd,
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -693,7 +805,7 @@ fun RunningAppDetailScreen(
                             .clip(RoundedCornerShape(6.dp))
                             .combinedClickable(
                                 onClick = {},
-                                onLongClick = { copyText("Process", proc.processName) }
+                                onLongClick = { copyText("Process", displayCmd) }
                             )
                             .padding(vertical = 2.dp)
                     )

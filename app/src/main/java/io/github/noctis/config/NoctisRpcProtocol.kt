@@ -41,6 +41,10 @@ object NoctisRpcProtocol {
     const val KEY_APK_SIZE = "apk_size"
     const val KEY_RELAUNCH = "relaunch"
     const val KEY_FORCE = "force"
+    const val KEY_RANGE = "range"
+    const val KEY_NET_FILTER = "net_filter"
+    const val KEY_START_MS = "start_ms"
+    const val KEY_END_MS = "end_ms"
 
     // RPC commands
     const val CMD_PING = "ping"
@@ -95,6 +99,7 @@ object NoctisRpcProtocol {
     const val CMD_SYS_FSTRIM = "sys_fstrim"
     const val CMD_DRAIN_TELEMETRY = "drain_telemetry"
     const val CMD_TRAFFIC_SNAPSHOT = "traffic_snapshot"
+    const val CMD_TRAFFIC_HISTORY = "traffic_history"
     const val CMD_REPORT_SYSTEMUI_TRAFFIC = "report_systemui_traffic"
     const val CMD_GET_TRAFFIC_STATE = "get_traffic_state"
 

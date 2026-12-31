@@ -40,6 +40,9 @@ import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.SensorOffMode
 import io.github.noctis.model.StorageMaintenanceResult
 import io.github.noctis.model.SystemTuningSnapshot
+import io.github.noctis.model.TrafficHistoryRange
+import io.github.noctis.model.TrafficHistoryReport
+import io.github.noctis.model.TrafficNetworkFilter
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficSnapshot
 import io.github.noctis.model.TrampolineRule
@@ -58,6 +61,7 @@ import io.github.noctis.root.ComponentType
 import io.github.noctis.root.ExactProcessMem
 import io.github.noctis.root.FreezeBatchResult
 import io.github.noctis.root.ManagedAppInfo
+import io.github.noctis.root.ProcessSnapshot
 import io.github.noctis.root.RecentUsageItem
 import io.github.noctis.root.RootAdvancedController
 import io.github.noctis.root.RootAppController
@@ -185,6 +189,8 @@ data class MainUiState(
     val behaviorStorageBytes: Long = 0L,
     val loadingInsights: Boolean = false,
     val trafficSnapshot: TrafficSnapshot? = null,
+    val trafficHistory: TrafficHistoryReport? = null,
+    val loadingTrafficHistory: Boolean = false,
     val message: String? = null
 ) {
     val hasBackend: Boolean get() = lspEngineActive || rootAvailable
@@ -293,11 +299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else if (root) {
                         RootAdvancedController.listAndroidUsersDetailed()
                     } else listOf(AndroidUserRecord(0, "主空间", true))
-                    val procSnap = if (lsp) {
-                        SystemRpcClient.loadProcessSnapshot(ctx, apps)
-                    } else if (root) {
-                        RootProcessController.loadProcessSnapshot(apps)
-                    } else null
+                    val procSnap = loadMergedProcessSnapshot(ctx, apps, lsp, root)
                     val overview = procSnap?.overview ?: SystemOverviewStats()
                     LoadedBundle(
                         lsp = lsp,
@@ -392,6 +394,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    @Volatile
+    private var cachedNativeRootAvailable: Boolean? = null
+
+    private fun isNativeRootSupplementAvailable(rootFallback: Boolean): Boolean {
+        if (rootFallback) {
+            cachedNativeRootAvailable = true
+            return true
+        }
+        val cached = cachedNativeRootAvailable
+        if (cached != null) return cached
+        val probed = runCatching { RootShell.isRootAvailable() }.getOrDefault(false)
+        cachedNativeRootAvailable = probed
+        return probed
+    }
+
+    private fun loadMergedProcessSnapshot(
+        ctx: Application,
+        apps: List<ManagedAppInfo>,
+        lsp: Boolean,
+        root: Boolean
+    ): ProcessSnapshot? {
+        val base = if (lsp) {
+            SystemRpcClient.loadProcessSnapshot(ctx, apps)
+        } else if (root) {
+            RootProcessController.loadProcessSnapshot(apps)
+        } else null
+        if (base == null) return null
+        if (!isNativeRootSupplementAvailable(root)) return base
+        val existingPids = HashSet<Int>(128)
+        base.runningApps.forEach { g -> g.processes.forEach { existingPids += it.pid } }
+        base.cachedApps.forEach { g -> g.processes.forEach { existingPids += it.pid } }
+        val nativeGroups = runCatching {
+            RootProcessController.loadNativeProcessesSupplement(existingPids)
+        }.getOrDefault(emptyList())
+        return RootProcessController.mergeNativeGroups(base, nativeGroups)
+    }
+
     fun refreshProcessSnapshot(showLoading: Boolean = true) {
         val st = _uiState.value
         if (!st.hasBackend) return
@@ -400,11 +439,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (showLoading) _uiState.update { it.copy(loadingProcesses = true) }
             val snap = withContext(Dispatchers.IO) {
                 runCatching {
-                    if (st.lspEngineActive) {
-                        SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps)
-                    } else {
-                        RootProcessController.loadProcessSnapshot(_uiState.value.apps)
-                    }
+                    loadMergedProcessSnapshot(ctx, _uiState.value.apps, st.lspEngineActive, st.rootAvailable)
                 }.getOrNull()
             }
             if (snap != null) {
@@ -429,10 +464,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!st.hasBackend) return
         val ctx = getApplication<Application>()
         if (st.lspEngineActive) {
-            // Binder IPC snapshot takes ~15ms and updates CPU %, RAM, Swap, running/cached processes & services in one shot
+            // Binder IPC snapshot + optional root native daemon supplement updates RAM, CPU %, apps & native processes
             viewModelScope.launch {
                 val snap = withContext(Dispatchers.IO) {
-                    runCatching { SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps) }.getOrNull()
+                    runCatching {
+                        loadMergedProcessSnapshot(ctx, _uiState.value.apps, lsp = true, root = st.rootAvailable)
+                    }.getOrNull()
                 } ?: return@launch
                 _uiState.update { cur ->
                     cur.copy(
@@ -482,7 +519,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch {
                 val exact = withContext(Dispatchers.IO) {
                     runCatching {
-                        if (st.lspEngineActive) {
+                        if (group.isNative && isNativeRootSupplementAvailable(st.rootAvailable)) {
+                            RootProcessController.readExactProcessMemory(pids)
+                        } else if (st.lspEngineActive) {
                             SystemRpcClient.readExactMemoryForPids(ctx, pids) ?: emptyMap()
                         } else {
                             RootProcessController.readExactProcessMemory(pids)
@@ -504,8 +543,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val (ok, errMsg) = withContext(Dispatchers.IO) {
                 if (st.lspEngineActive) {
-                    val res = SystemRpcClient.killSingleProcess(ctx, pid, procName) == true
-                    res to if (res) "" else "系统拒绝终止或进程已退出"
+                    val ipcOk = SystemRpcClient.killSingleProcess(ctx, pid, procName) == true
+                    if (ipcOk) {
+                        true to ""
+                    } else if (isNativeRootSupplementAvailable(st.rootAvailable)) {
+                        val rootRes = RootProcessController.killSingleProcess(pid)
+                        rootRes.isSuccess to rootRes.stderr.ifBlank { rootRes.stdout }
+                    } else {
+                        false to "系统拒绝终止或进程已退出"
+                    }
                 } else {
                     val res = RootProcessController.killSingleProcess(pid)
                     res.isSuccess to res.stderr.ifBlank { res.stdout }
@@ -556,13 +602,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(busy = true) }
             val (ok, errMsg, snap) = withContext(Dispatchers.IO) {
-                if (st.lspEngineActive) {
+                if (userPkg.packageName.startsWith(RootProcessController.NATIVE_PKG_PREFIX)) {
+                    val targetPids = (_uiState.value.runningApps + _uiState.value.cachedApps)
+                        .firstOrNull { it.userPkg == userPkg }
+                        ?.processes?.map { it.pid }.orEmpty()
+                    var anyKilled = false
+                    var lastErr = "进程已退出或权限不足"
+                    for (pid in targetPids) {
+                        val killed = if (isNativeRootSupplementAvailable(st.rootAvailable)) {
+                            val r = RootProcessController.killSingleProcess(pid)
+                            if (!r.isSuccess) lastErr = r.stderr.ifBlank { r.stdout }.ifBlank { lastErr }
+                            r.isSuccess
+                        } else if (st.lspEngineActive) {
+                            SystemRpcClient.killSingleProcess(ctx, pid, label) == true
+                        } else false
+                        if (killed) anyKilled = true
+                    }
+                    val nextSnap = runCatching {
+                        loadMergedProcessSnapshot(ctx, _uiState.value.apps, st.lspEngineActive, st.rootAvailable)
+                    }.getOrNull()
+                    Triple(anyKilled, if (anyKilled) "" else lastErr, nextSnap)
+                } else if (st.lspEngineActive) {
                     val stopped = SystemRpcClient.forceStop(ctx, userPkg) == true
-                    val nextSnap = runCatching { SystemRpcClient.loadProcessSnapshot(ctx, _uiState.value.apps) }.getOrNull()
+                    val nextSnap = runCatching {
+                        loadMergedProcessSnapshot(ctx, _uiState.value.apps, lsp = true, root = st.rootAvailable)
+                    }.getOrNull()
                     Triple(stopped, if (stopped) "" else "系统服务返回失败", nextSnap)
                 } else {
                     val res = RootAppController.forceStop(userPkg)
-                    val nextSnap = runCatching { RootProcessController.loadProcessSnapshot(_uiState.value.apps) }.getOrNull()
+                    val nextSnap = runCatching {
+                        loadMergedProcessSnapshot(ctx, _uiState.value.apps, lsp = false, root = st.rootAvailable)
+                    }.getOrNull()
                     Triple(res.isSuccess, res.stderr, nextSnap)
                 }
             }
@@ -2541,6 +2611,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lspEngineActive = true
                     )
                 }
+            }
+        }
+    }
+
+    fun loadTrafficHistory(
+        range: TrafficHistoryRange,
+        networkFilter: TrafficNetworkFilter,
+        selectedBucketIndex: Int = -1,
+        overrideStartMs: Long = 0L,
+        overrideEndMs: Long = 0L
+    ) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            _uiState.update { it.copy(loadingTrafficHistory = true) }
+            val report = withContext(Dispatchers.IO) {
+                SystemRpcClient.readTrafficHistory(
+                    context = ctx,
+                    range = range,
+                    networkFilter = networkFilter,
+                    selectedBucketIndex = selectedBucketIndex,
+                    overrideStartMs = overrideStartMs,
+                    overrideEndMs = overrideEndMs
+                )
+            }
+            _uiState.update { st ->
+                st.copy(
+                    loadingTrafficHistory = false,
+                    trafficHistory = report ?: TrafficHistoryReport(
+                        range = range,
+                        networkFilter = networkFilter,
+                        selectedBucketIndex = selectedBucketIndex,
+                        error = if (st.lspEngineActive) "系统服务暂未返回历史统计（更新后需重载一次模块）" else "系统服务未连接"
+                    )
+                )
             }
         }
     }

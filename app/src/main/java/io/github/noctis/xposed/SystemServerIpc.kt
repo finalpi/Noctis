@@ -53,6 +53,7 @@ class SystemServerIpc(
     private val onTriggerImRelayPulse: () -> Int = { 0 },
     private val telemetry: BehaviorTelemetryCollector? = null,
     private val onTrafficSnapshot: () -> String = { "{}" },
+    private val onTrafficHistory: (range: String?, netFilter: String?, startMs: Long, endMs: Long) -> String = { _, _, _, _ -> "{}" },
     private val onSystemUiTrafficSync: (attached: Boolean, slot: String) -> String = { _, _ -> "{}" },
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
@@ -226,6 +227,13 @@ class SystemServerIpc(
             NoctisRpcProtocol.CMD_SYS_FSTRIM -> handleSysFsTrim()
             NoctisRpcProtocol.CMD_DRAIN_TELEMETRY -> handleDrainTelemetry(args)
             NoctisRpcProtocol.CMD_TRAFFIC_SNAPSHOT -> okJson(onTrafficSnapshot())
+            NoctisRpcProtocol.CMD_TRAFFIC_HISTORY -> {
+                val range = args.getString(NoctisRpcProtocol.KEY_RANGE)
+                val netFilter = args.getString(NoctisRpcProtocol.KEY_NET_FILTER)
+                val startMs = args.getLong(NoctisRpcProtocol.KEY_START_MS, 0L)
+                val endMs = args.getLong(NoctisRpcProtocol.KEY_END_MS, 0L)
+                okJson(onTrafficHistory(range, netFilter, startMs, endMs))
+            }
             NoctisRpcProtocol.CMD_GET_TRAFFIC_STATE,
             NoctisRpcProtocol.CMD_REPORT_SYSTEMUI_TRAFFIC -> {
                 val active = args.getBoolean(NoctisRpcProtocol.KEY_ACTIVE, false)
@@ -816,7 +824,9 @@ class SystemServerIpc(
         }
 
         val procArr = JSONArray()
+        val seenPids = hashSetOf<Int>()
         for (p in procs) {
+            seenPids += p.pid
             val uid = p.uid / 100000
             val pkg = p.pkgList?.firstOrNull() ?: p.processName?.substringBefore(':') ?: continue
             if (pkg.isBlank() || pkg == PolicyEngine.SELF_PACKAGE) continue
@@ -835,11 +845,13 @@ class SystemServerIpc(
             procArr.put(JSONObject().apply {
                 put("pid", p.pid)
                 put("uid", uid)
+                put("luid", p.uid)
                 put("pkg", pkg)
                 put("name", p.processName ?: pkg)
                 put("adj", stateLabel)
                 put("st", stateLabel)
                 put("cch", isCached)
+                put("nat", false)
                 put("mem", rssMap[p.pid] ?: 0L)
                 put("sw", swapMap[p.pid] ?: 0L)
                 put("cpu", cpuPct.toDouble())
@@ -847,6 +859,17 @@ class SystemServerIpc(
                 put("svcs", svcArr)
             })
         }
+
+        // Also scan /proc for readable native/background userspace processes not managed by AMS
+        scanNativeProcEntries(
+            seenPids = seenPids,
+            uptimeSec = uptimeSec,
+            prevTicksSnapshot = prevTicksSnapshot,
+            cpuTotalDelta = cpuTotalDelta,
+            newTicksMap = newTicksMap,
+            outArr = procArr
+        )
+
         prevPidTicks = newTicksMap
         prevCpuTotalForPids = curCpuTotal
 
@@ -1300,6 +1323,90 @@ class SystemServerIpc(
             }
         }
         return rss to swap
+    }
+
+    private fun scanNativeProcEntries(
+        seenPids: Set<Int>,
+        uptimeSec: Long,
+        prevTicksSnapshot: Map<Int, Long>,
+        cpuTotalDelta: Long,
+        newTicksMap: MutableMap<Int, Long>,
+        outArr: JSONArray
+    ) {
+        val entries = runCatching { File("/proc").listFiles() }.getOrNull() ?: return
+        var added = 0
+        for (dir in entries) {
+            if (added >= 160) break
+            val pid = dir.name.toIntOrNull() ?: continue
+            if (pid in seenPids) continue
+            val cmdRaw = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: continue
+            if (cmdRaw.isEmpty()) continue // kernel thread
+            val cmdline = String(cmdRaw, Charsets.UTF_8).replace('\u0000', ' ').trim()
+            if (cmdline.isBlank() || cmdline.startsWith(PolicyEngine.SELF_PACKAGE)) continue
+
+            var comm = ""
+            var linuxUid = 0
+            var anon = 0L
+            var shmem = 0L
+            var swap = 0L
+            var rss = 0L
+            runCatching {
+                File(dir, "status").forEachLine { line ->
+                    when {
+                        line.startsWith("Name:") -> comm = line.substringAfter(':').trim()
+                        line.startsWith("Uid:") -> linuxUid = line.substringAfter(':').trim().substringBefore('\t').substringBefore(' ').toIntOrNull() ?: 0
+                        line.startsWith("RssAnon:") -> anon = extractKb(line)
+                        line.startsWith("RssShmem:") -> shmem = extractKb(line)
+                        line.startsWith("VmSwap:") -> swap = extractKb(line)
+                        line.startsWith("VmRSS:") -> rss = extractKb(line)
+                    }
+                }
+            }
+            val memKb = (anon + shmem + swap).takeIf { it > 0L } ?: rss
+            if (memKb <= 0L) continue
+
+            val (ticks, startTicks) = readProcStatTicks(pid)
+            if (ticks >= 0L) newTicksMap[pid] = ticks
+            val cpuPct = if (ticks >= 0L && prevCpuTotalForPids > 0L && prevTicksSnapshot.containsKey(pid)) {
+                val dt = (ticks - (prevTicksSnapshot[pid] ?: ticks)).coerceAtLeast(0L)
+                ((dt.toFloat() / cpuTotalDelta.toFloat()) * 100f).coerceIn(0f, 100f)
+            } else 0f
+            val runningSec = if (startTicks > 0L) (uptimeSec - startTicks / 100L).coerceAtLeast(0L) else 0L
+
+            val displayName = extractNativeLabel(comm, cmdline)
+            val pkgKey = "native:${displayName.lowercase()}"
+            val userId = if (linuxUid >= 100_000) linuxUid / 100_000 else 0
+            outArr.put(JSONObject().apply {
+                put("pid", pid)
+                put("uid", userId)
+                put("luid", linuxUid)
+                put("pkg", pkgKey)
+                put("lbl", displayName)
+                put("name", cmdline.take(180))
+                put("cmd", cmdline.take(260))
+                put("adj", if (linuxUid == 0) "ROOT" else "NAT")
+                put("st", "NAT")
+                put("cch", false)
+                put("nat", true)
+                put("mem", memKb)
+                put("sw", swap)
+                put("cpu", cpuPct.toDouble())
+                put("sec", runningSec)
+                put("svcs", JSONArray())
+            })
+            added++
+        }
+    }
+
+    private fun extractNativeLabel(comm: String, cmdline: String): String {
+        val firstToken = cmdline.substringBefore(' ').trim()
+        val base = firstToken.substringAfterLast('/').trim()
+        val generic = base in setOf("app_process", "app_process64", "app_process32", "sh", "busybox", "toybox", "su", "python", "python3", "node")
+        if (generic) {
+            val arg = cmdline.split(Regex("\\s+")).drop(1).firstOrNull { !it.startsWith("-") && it != "/system/bin" }
+            if (!arg.isNullOrBlank()) return arg.substringAfterLast('/').take(48)
+        }
+        return base.takeIf { it.isNotBlank() && it.length <= 48 } ?: comm.ifBlank { "native" }
     }
 
     private fun readProcStatTicks(pid: Int): Pair<Long, Long> {

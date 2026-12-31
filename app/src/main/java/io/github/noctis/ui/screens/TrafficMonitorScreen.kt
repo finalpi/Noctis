@@ -111,6 +111,7 @@ import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisInlineOptionRow
 import io.github.noctis.ui.theme.NoctisPillBadge
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
 import io.github.noctis.ui.theme.NoctisUniformChipGrid
 import io.github.noctis.ui.theme.UniformChipItem
@@ -166,17 +167,34 @@ fun TrafficMonitorScreen(
     }
 
     val isNativeStatusBar = cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && snap.systemUiNativeActive
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = 实时监控, 1 = 历史统计
     var fineStepDp by remember { mutableIntStateOf(1) } // 1dp or 5dp fine nudge
     var simLightBg by remember { mutableStateOf(false) }
     var showCustomThresholdDialog by remember { mutableStateOf(false) }
 
     val speedHistory = remember { mutableStateListOf(0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeTab) {
+        if (activeTab != 0) return@LaunchedEffect
         while (true) {
             vm.refreshTrafficSnapshot()
             delay(if (state.lspEngineActive || state.trafficSnapshot != null) 1300L else 2500L)
         }
+    }
+
+    if (activeTab == 1) {
+        TrafficHistoryTabContent(
+            state = state,
+            vm = vm,
+            headerSlot = {
+                NoctisSegmentedControl(
+                    items = listOf("实时监控", "历史统计"),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it }
+                )
+            }
+        )
+        return
     }
 
     LaunchedEffect(snap.rxBytesPerSec, snap.txBytesPerSec) {
@@ -217,6 +235,14 @@ fun TrafficMonitorScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item(key = "traffic_top_switcher") {
+            NoctisSegmentedControl(
+                items = listOf("实时监控", "历史统计"),
+                selectedIndex = activeTab,
+                onSelect = { activeTab = it }
+            )
+        }
+
         // 1. Hero Live Speed Telemetry Card
         item(key = "traffic_hero") {
             AuroraGlassCard(
@@ -749,14 +775,13 @@ fun TrafficMonitorScreen(
                     onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(autoStatusBarColor = v) } }
                 )
 
-                if (!isNativeStatusBar) {
-                    NoctisDivider(insetStart = 16.dp)
-                    NoctisSwitchRow(
-                        title = "横屏全屏自动隐藏",
-                        checked = cfg.hideInLandscape,
-                        onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
-                    )
-                }
+                NoctisDivider(insetStart = 16.dp)
+                NoctisSwitchRow(
+                    title = "横屏全屏自动隐藏",
+                    subtitle = "系统状态栏隐藏时也会自动隐藏网速",
+                    checked = cfg.hideInLandscape,
+                    onCheckedChange = { v -> vm.updateTrafficOverlay { it.copy(hideInLandscape = v) } }
+                )
             }
         }
 

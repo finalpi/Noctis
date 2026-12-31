@@ -272,8 +272,8 @@ fun HomeGridScreen(
         state.apps.count { it.userPkg in cfg.smartFreezePkgs && !it.isFrozen }
     }
     val frozenCount = (cfg.smartFreezePkgs.size - activeFreezeCount).coerceAtLeast(0)
-    val runningThirdPartyCount = remember(state.runningApps, state.cachedApps) {
-        state.runningApps.count { !it.isSystem } + state.cachedApps.count { !it.isSystem }
+    val runningTotalCount = remember(state.runningApps, state.cachedApps) {
+        state.runningApps.size + state.cachedApps.size
     }
     val animatedCpu by animateIntAsState(
         targetValue = ov.cpuPercent.coerceIn(0, 100),
@@ -286,7 +286,7 @@ fun HomeGridScreen(
         label = "bento_frozen"
     )
     val animatedRunning by animateIntAsState(
-        targetValue = runningThirdPartyCount,
+        targetValue = runningTotalCount,
         animationSpec = tween(380, easing = NoctisMotion.NonlinearEasing),
         label = "bento_running"
     )
@@ -1296,13 +1296,20 @@ private fun RenderHomeWidgetCard(
         }
 
         HomeWidgetId.STAT_PROCESS -> {
+            val appActiveProcs = state.runningApps.count { !it.isNative }
+            val nativeProcs = state.runningApps.count { it.isNative }
             val activeProcs = state.runningApps.size
             val cachedProcs = state.cachedApps.size
             val totalProcs = (activeProcs + cachedProcs).coerceAtLeast(1)
+            val procSubtitle = if (nativeProcs > 0) {
+                "应用 $appActiveProcs · 原生 $nativeProcs · 缓存 $cachedProcs"
+            } else {
+                "活跃 $appActiveProcs · 缓存 $cachedProcs"
+            }
             AdaptiveDashboardCard(
                 isFullWidth = full,
                 title = "运行进程",
-                subtitle = "活跃 $activeProcs · 缓存 $cachedProcs",
+                subtitle = procSubtitle,
                 metricText = "$animatedRunning",
                 metricColor = MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.Memory,

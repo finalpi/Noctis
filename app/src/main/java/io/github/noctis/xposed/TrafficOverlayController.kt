@@ -1,5 +1,7 @@
 package io.github.noctis.xposed
 
+import android.app.usage.NetworkStats
+import android.app.usage.NetworkStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -33,11 +35,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.TrafficFontStyle
+import io.github.noctis.model.TrafficHistoryPolicy
+import io.github.noctis.model.TrafficHistoryRange
 import io.github.noctis.model.TrafficLayoutPolicy
+import io.github.noctis.model.TrafficNetworkFilter
 import io.github.noctis.model.TrafficOverlayConfig
 import io.github.noctis.model.TrafficOverlayLayout
 import io.github.noctis.model.TrafficOverlayStyle
 import io.github.noctis.model.TrafficStatsFormatter
+import io.github.noctis.model.TrafficUidLedger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -143,6 +149,14 @@ class TrafficOverlayController(
     @Volatile
     private var statusBarVisible: Boolean = true
 
+    // Event-driven per-UID daily traffic ledger (restores per-app multi-day history under mihomo/utun)
+    private val uidLedger = TrafficUidLedger()
+    private val uidLedgerLock = Any()
+    private var uidLedgerLoaded = false
+    private var lastLedgerCheckpointMs: Long = 0L
+    private var lastLedgerPersistMs: Long = 0L
+    private var lastLedgerNetType: String = ""
+
     // Sampling state (strictly owned by samplerLock)
     private val samplerLock = Any()
     private var lastSampleElapsedMs: Long = 0L
@@ -164,6 +178,15 @@ class TrafficOverlayController(
 
     @Volatile
     private var latestTopApps: List<SampledAppTraffic> = emptyList()
+
+    @Volatile
+    private var cachedTodayNetStatsRx: Long = 0L
+
+    @Volatile
+    private var cachedTodayNetStatsTx: Long = 0L
+
+    @Volatile
+    private var lastTodayNetStatsRefreshMs: Long = 0L
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -321,6 +344,9 @@ class TrafficOverlayController(
     fun onScreenOff() {
         screenInteractive = false
         workerHandlerProvider()?.removeCallbacks(tickRunnable)
+        workerHandlerProvider()?.post {
+            if (!destroyed) runCatching { recordUidLedgerCheckpoint(forcePersist = true) }
+        }
         uiHandler.post {
             rootView?.visibility = View.GONE
         }
@@ -331,6 +357,9 @@ class TrafficOverlayController(
         synchronized(samplerLock) {
             lastSampleElapsedMs = 0L
             idleSinceMs = 0L
+        }
+        workerHandlerProvider()?.post {
+            if (!destroyed) runCatching { recordUidLedgerCheckpoint(forcePersist = false) }
         }
         val cfg = configProvider()
         if (!cfg.enabled || destroyed) return
@@ -388,16 +417,21 @@ class TrafficOverlayController(
 
         val rxBps: Long
         val txBps: Long
-        val tRx: Long
-        val tTx: Long
+        val memTodayRx: Long
+        val memTodayTx: Long
         val netType: String
         synchronized(samplerLock) {
             rxBps = lastRxBps
             txBps = lastTxBps
-            tRx = todayRxBytes
-            tTx = todayTxBytes
+            memTodayRx = todayRxBytes
+            memTodayTx = todayTxBytes
             netType = currentNetworkType
         }
+
+        // Refresh kernel-accurate NetworkStatsManager today total (throttled to 12s, zero background overhead)
+        refreshTodayNetStatsIfNeeded(now)
+        val tRx = maxOf(cachedTodayNetStatsRx, memTodayRx)
+        val tTx = maxOf(cachedTodayNetStatsTx, memTodayTx)
 
         val appsArr = JSONArray()
         latestTopApps.take(15).forEach { item ->
@@ -436,6 +470,401 @@ class TrafficOverlayController(
             .put("lightSb", isLightStatusBar)
             .put("topApps", appsArr)
             .toString()
+    }
+
+    /**
+     * On-demand historical traffic query backed directly by Android's kernel NetworkStatsManager:
+     * - Zero background polling, zero extra database, survives reboots & screen-off
+     * - Separates Wi-Fi vs Mobile and Foreground vs Background traffic per UID
+     * - Supports drilling into a specific day / 2-hour slot via [overrideStartMs] / [overrideEndMs]
+     */
+    @Suppress("DEPRECATION")
+    fun buildHistoryJson(
+        rangeName: String?,
+        netFilterName: String?,
+        overrideStartMs: Long = 0L,
+        overrideEndMs: Long = 0L
+    ): String {
+        val range = TrafficHistoryRange.fromName(rangeName)
+        val filter = TrafficNetworkFilter.fromName(netFilterName)
+        val nowWallMs = System.currentTimeMillis()
+        val slots = TrafficHistoryPolicy.buildTimeSlots(range, nowWallMs)
+        val fullStartMs = slots.firstOrNull()?.startMs ?: TrafficHistoryPolicy.startOfLocalDay(nowWallMs)
+        val fullEndMs = nowWallMs
+        val appStartMs = if (overrideStartMs > 0L && overrideEndMs > overrideStartMs) overrideStartMs else fullStartMs
+        val appEndMs = if (overrideStartMs > 0L && overrideEndMs > overrideStartMs) minOf(overrideEndMs, nowWallMs) else fullEndMs
+
+        val sysCtx = contextProvider()
+            ?: return JSONObject().put("err", "systemContext 尚未就绪").toString()
+
+        return withClearedIdentity {
+            runCatching {
+                val nsm = sysCtx.getSystemService(NetworkStatsManager::class.java)
+                    ?: error("NetworkStatsManager 不可用")
+                val includeWifi = filter == TrafficNetworkFilter.ALL || filter == TrafficNetworkFilter.WIFI
+                val includeMobile = filter == TrafficNetworkFilter.ALL || filter == TrafficNetworkFilter.MOBILE
+
+                // 1. Trend buckets via lightweight querySummaryForDevice
+                val bucketsArr = JSONArray()
+                for (slot in slots) {
+                    var wRx = 0L
+                    var wTx = 0L
+                    var mRx = 0L
+                    var mTx = 0L
+                    if (slot.startMs < nowWallMs) {
+                        val sEnd = minOf(slot.endMs, nowWallMs)
+                        if (includeWifi) {
+                            queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_WIFI, slot.startMs, sEnd)?.let { (r, t) ->
+                                wRx = r; wTx = t
+                            }
+                        }
+                        if (includeMobile) {
+                            queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_MOBILE, slot.startMs, sEnd)?.let { (r, t) ->
+                                mRx = r; mTx = t
+                            }
+                        }
+                    }
+                    bucketsArr.put(
+                        JSONObject()
+                            .put("l", slot.label)
+                            .put("dl", slot.detailLabel)
+                            .put("s", slot.startMs)
+                            .put("e", slot.endMs)
+                            .put("wRx", wRx)
+                            .put("wTx", wTx)
+                            .put("mRx", mRx)
+                            .put("mTx", mTx)
+                    )
+                }
+
+                // 2. Per-UID breakdown (Wi-Fi / Mobile + Foreground / Background) for active window
+                class UidAcc {
+                    var wRx = 0L; var wTx = 0L; var mRx = 0L; var mTx = 0L
+                    var fg = 0L; var bg = 0L
+                    var fromProxyLedger = false
+                    val total: Long get() = wRx + wTx + mRx + mTx
+                }
+                val perUid = HashMap<Int, UidAcc>(96)
+
+                fun collectNetwork(netType: Int, isWifi: Boolean) {
+                    val stats = runCatching { nsm.querySummary(netType, null, appStartMs, appEndMs) }.getOrNull() ?: return
+                    val bucket = NetworkStats.Bucket()
+                    try {
+                        while (stats.hasNextBucket()) {
+                            if (!stats.getNextBucket(bucket)) break
+                            val rx = bucket.rxBytes.coerceAtLeast(0L)
+                            val tx = bucket.txBytes.coerceAtLeast(0L)
+                            if (rx == 0L && tx == 0L) continue
+                            val acc = perUid.getOrPut(bucket.uid) { UidAcc() }
+                            if (isWifi) {
+                                acc.wRx += rx
+                                acc.wTx += tx
+                            } else {
+                                acc.mRx += rx
+                                acc.mTx += tx
+                            }
+                            if (bucket.state == NetworkStats.Bucket.STATE_FOREGROUND) {
+                                acc.fg += rx + tx
+                            } else {
+                                acc.bg += rx + tx
+                            }
+                        }
+                    } finally {
+                        runCatching { stats.close() }
+                    }
+                }
+
+                if (appStartMs < appEndMs) {
+                    if (includeWifi) collectNetwork(ConnectivityManager.TYPE_WIFI, isWifi = true)
+                    if (includeMobile) collectNetwork(ConnectivityManager.TYPE_MOBILE, isWifi = false)
+                }
+
+                val nowMono = SystemClock.elapsedRealtime()
+                if (cachedUidMeta.isEmpty() || nowMono - lastUidMetaRefreshMs >= 60_000L) {
+                    refreshCachedUidMeta(nowMono)
+                }
+
+                // Always flush freshest mAppUidStatsMap delta into daily ledger on history query
+                runCatching { recordUidLedgerCheckpoint(forcePersist = true) }
+
+                // Detect transparent TUN/TPROXY proxy (e.g. mihomo running as uid=0 over utun)
+                val uid0Total = perUid[0]?.total ?: 0L
+                val rawUidSum = perUid.values.sumOf { it.total }
+                val proxyDominated = uid0Total >= 512L * 1024L &&
+                    rawUidSum > 0L &&
+                    (uid0Total.toDouble() / rawUidSum.toDouble()) >= 0.40
+
+                val isSubDaySlot = overrideStartMs > 0L &&
+                    overrideEndMs > overrideStartMs &&
+                    (overrideEndMs - overrideStartMs) < 12L * 3600_000L
+
+                var proxyRestoredCount = 0
+                if (proxyDominated && !isSubDaySlot && appStartMs < appEndMs) {
+                    val ledgerByUid = synchronized(uidLedgerLock) {
+                        ensureUidLedgerLoadedLocked()
+                        uidLedger.queryRange(appStartMs, appEndMs)
+                    }
+                    for ((uid, led) in ledgerByUid) {
+                        if (uid < 10_000) continue
+                        val ledWRx = if (includeWifi) led.wifiRx else 0L
+                        val ledWTx = if (includeWifi) led.wifiTx else 0L
+                        val ledMRx = if (includeMobile) led.mobileRx else 0L
+                        val ledMTx = if (includeMobile) led.mobileTx else 0L
+                        val ledTotal = ledWRx + ledWTx + ledMRx + ledMTx
+                        if (ledTotal <= 0L) continue
+
+                        val acc = perUid.getOrPut(uid) { UidAcc() }
+                        val prevTotal = acc.total
+                        if (includeWifi) {
+                            if (ledWRx > acc.wRx) acc.wRx = ledWRx
+                            if (ledWTx > acc.wTx) acc.wTx = ledWTx
+                        }
+                        if (includeMobile) {
+                            if (ledMRx > acc.mRx) acc.mRx = ledMRx
+                            if (ledMTx > acc.mTx) acc.mTx = ledMTx
+                        }
+                        if (acc.total > prevTotal) {
+                            acc.fromProxyLedger = true
+                            proxyRestoredCount++
+                        }
+                    }
+                }
+
+                val metaByUid = cachedUidMeta.associateBy { it.uid }
+                val pm = sysCtx.packageManager
+
+                var sumRx = 0L
+                var sumTx = 0L
+                var sumWifi = 0L
+                var sumMobile = 0L
+                var sumFg = 0L
+                var sumBg = 0L
+
+                val sortedEntries = perUid.entries
+                    .filter { it.value.total > 0L }
+                    .sortedByDescending { it.value.total }
+
+                val appsArr = JSONArray()
+                sortedEntries.forEachIndexed { idx, (uid, acc) ->
+                    sumRx += acc.wRx + acc.mRx
+                    sumTx += acc.wTx + acc.mTx
+                    sumWifi += acc.wRx + acc.wTx
+                    sumMobile += acc.mRx + acc.mTx
+                    // When transparent proxy (uid=0) dominates NetworkStats, exclude uid=0 from FG/BG totals
+                    // so proxy foreground traffic isn't misreported as 95%+ system background traffic.
+                    if (!(proxyDominated && uid == 0)) {
+                        sumFg += acc.fg
+                        sumBg += acc.bg
+                    }
+
+                    if (idx < 80) {
+                        val resolved = if (proxyDominated && uid == 0) {
+                            ResolvedHistoryUid("android.proxy", "透明代理 / 系统内核", true, 0)
+                        } else {
+                            resolveHistoryUidMeta(uid, metaByUid, pm)
+                        }
+                        appsArr.put(
+                            JSONObject()
+                                .put("uid", uid)
+                                .put("u", resolved.userId)
+                                .put("pkg", resolved.packageName)
+                                .put("label", resolved.label)
+                                .put("sys", resolved.isSystem)
+                                .put("wRx", acc.wRx)
+                                .put("wTx", acc.wTx)
+                                .put("mRx", acc.mRx)
+                                .put("mTx", acc.mTx)
+                                .put("fg", acc.fg)
+                                .put("bg", acc.bg)
+                                .put("pl", acc.fromProxyLedger)
+                        )
+                    }
+                }
+
+                // Cross-check device totals: when proxyDominated, lock hero totals to physical NICs
+                // so restored per-app entries + uid=0 proxy entry never double-count total bytes.
+                var devWifiRx = 0L; var devWifiTx = 0L; var devMobRx = 0L; var devMobTx = 0L
+                if (appStartMs < appEndMs) {
+                    if (includeWifi) {
+                        queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_WIFI, appStartMs, appEndMs)?.let { (r, t) ->
+                            devWifiRx = r; devWifiTx = t
+                        }
+                    }
+                    if (includeMobile) {
+                        queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_MOBILE, appStartMs, appEndMs)?.let { (r, t) ->
+                            devMobRx = r; devMobTx = t
+                        }
+                    }
+                }
+                val devRx = devWifiRx + devMobRx
+                val devTx = devWifiTx + devMobTx
+                val devWifi = devWifiRx + devWifiTx
+                val devMob = devMobRx + devMobTx
+
+                val finalRx = if (proxyDominated && devRx > 0L) devRx else maxOf(sumRx, devRx)
+                val finalTx = if (proxyDominated && devTx > 0L) devTx else maxOf(sumTx, devTx)
+                val finalWifi = if (proxyDominated && (devWifi > 0L || devMob > 0L)) devWifi else maxOf(sumWifi, devWifi)
+                val finalMobile = if (proxyDominated && (devWifi > 0L || devMob > 0L)) devMob else maxOf(sumMobile, devMob)
+
+                JSONObject()
+                    .put("range", range.name)
+                    .put("net", filter.name)
+                    .put("startMs", appStartMs)
+                    .put("endMs", appEndMs)
+                    .put("rx", finalRx)
+                    .put("tx", finalTx)
+                    .put("wifi", finalWifi)
+                    .put("mobile", finalMobile)
+                    .put("fg", sumFg)
+                    .put("bg", sumBg)
+                    .put("buckets", bucketsArr)
+                    .put("apps", appsArr)
+                    .put("proxy", proxyDominated)
+                    .put("restored", proxyRestoredCount)
+                    .put("ts", nowWallMs)
+                    .toString()
+            }.getOrElse { err ->
+                logWarn("TrafficOverlay buildHistoryJson failed", err)
+                JSONObject().put("err", err.message ?: err.javaClass.simpleName).toString()
+            }
+        }
+    }
+
+    private fun ensureUidLedgerLoadedLocked() {
+        if (uidLedgerLoaded) return
+        uidLedgerLoaded = true
+        runCatching {
+            val file = File(UID_LEDGER_PATH)
+            if (file.exists() && file.canRead()) {
+                uidLedger.loadFromJson(file.readText(Charsets.UTF_8))
+            }
+        }
+    }
+
+    private fun recordUidLedgerCheckpoint(forcePersist: Boolean) {
+        val nowMono = SystemClock.elapsedRealtime()
+        if (!forcePersist && nowMono - lastLedgerCheckpointMs < 20_000L) return
+        if (cachedUidMeta.isEmpty() || nowMono - lastUidMetaRefreshMs >= 90_000L) {
+            refreshCachedUidMeta(nowMono)
+        }
+        val metas = cachedUidMeta
+        if (metas.isEmpty()) return
+
+        val netType = detectActiveNetworkType()
+        val isWifi = netType == "WIFI" || netType == "ETHERNET"
+        val samples = HashMap<Int, Pair<Long, Long>>(metas.size)
+        for (meta in metas) {
+            val rx = runCatching { TrafficStats.getUidRxBytes(meta.uid) }.getOrDefault(-1L)
+            val tx = runCatching { TrafficStats.getUidTxBytes(meta.uid) }.getOrDefault(-1L)
+            if (rx >= 0L || tx >= 0L) {
+                samples[meta.uid] = rx.coerceAtLeast(0L) to tx.coerceAtLeast(0L)
+            }
+        }
+
+        val nowWall = System.currentTimeMillis()
+        val bootEpochSec = ((nowWall - nowMono) / 1000L).coerceAtLeast(0L)
+        val encodedToWrite: String? = synchronized(uidLedgerLock) {
+            ensureUidLedgerLoadedLocked()
+            val dirty = uidLedger.recordCheckpoint(
+                nowMs = nowWall,
+                currentBootEpochSec = bootEpochSec,
+                isWifi = isWifi,
+                uidTotals = samples
+            )
+            lastLedgerCheckpointMs = nowMono
+            lastLedgerNetType = netType
+            if (dirty && (forcePersist || nowMono - lastLedgerPersistMs >= 45_000L)) {
+                lastLedgerPersistMs = nowMono
+                uidLedger.encodeJson()
+            } else null
+        }
+
+        if (encodedToWrite != null) {
+            runCatching {
+                val target = File(UID_LEDGER_PATH)
+                target.parentFile?.mkdirs()
+                val tmp = File(UID_LEDGER_PATH + ".tmp")
+                tmp.writeText(encodedToWrite, Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(encodedToWrite, Charsets.UTF_8)
+                    tmp.delete()
+                }
+            }.onFailure { err ->
+                logWarn("TrafficOverlay persist uid ledger failed", err)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun refreshTodayNetStatsIfNeeded(nowMonoMs: Long) {
+        if (nowMonoMs - lastTodayNetStatsRefreshMs < 12_000L && lastTodayNetStatsRefreshMs > 0L) return
+        val sysCtx = contextProvider() ?: return
+        lastTodayNetStatsRefreshMs = nowMonoMs
+        withClearedIdentity {
+            runCatching {
+                val nsm = sysCtx.getSystemService(NetworkStatsManager::class.java) ?: return@runCatching
+                val nowWall = System.currentTimeMillis()
+                val startOfToday = TrafficHistoryPolicy.startOfLocalDay(nowWall)
+                var rx = 0L
+                var tx = 0L
+                queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_WIFI, startOfToday, nowWall)?.let { (r, t) ->
+                    rx += r; tx += t
+                }
+                queryDeviceBucketSafe(nsm, ConnectivityManager.TYPE_MOBILE, startOfToday, nowWall)?.let { (r, t) ->
+                    rx += r; tx += t
+                }
+                cachedTodayNetStatsRx = rx
+                cachedTodayNetStatsTx = tx
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun queryDeviceBucketSafe(
+        nsm: NetworkStatsManager,
+        networkType: Int,
+        startMs: Long,
+        endMs: Long
+    ): Pair<Long, Long>? = runCatching {
+        if (endMs <= startMs) return null
+        val b = nsm.querySummaryForDevice(networkType, null, startMs, endMs) ?: return null
+        b.rxBytes.coerceAtLeast(0L) to b.txBytes.coerceAtLeast(0L)
+    }.getOrNull()
+
+    private data class ResolvedHistoryUid(
+        val packageName: String,
+        val label: String,
+        val isSystem: Boolean,
+        val userId: Int
+    )
+
+    private fun resolveHistoryUidMeta(
+        uid: Int,
+        metaByUid: Map<Int, CachedUidMeta>,
+        pm: android.content.pm.PackageManager
+    ): ResolvedHistoryUid {
+        when (uid) {
+            NetworkStats.Bucket.UID_TETHERING -> return ResolvedHistoryUid("android.tethering", "个人热点与共享", true, 0)
+            NetworkStats.Bucket.UID_REMOVED -> return ResolvedHistoryUid("android.removed", "已卸载应用", true, 0)
+            0 -> return ResolvedHistoryUid("android", "系统内核", true, 0)
+            1000 -> return ResolvedHistoryUid("android", "Android 系统", true, 0)
+        }
+        if (uid < 10000) {
+            return ResolvedHistoryUid("android.uid.$uid", "系统组件 ($uid)", true, 0)
+        }
+        metaByUid[uid]?.let { m ->
+            return ResolvedHistoryUid(m.packageName, m.label, false, m.userId)
+        }
+        val userId = (uid / 100_000).coerceAtLeast(0)
+        val pkg = bridge.getPackagesForUid(uid).firstOrNull().orEmpty()
+        if (pkg.isBlank()) {
+            return ResolvedHistoryUid("uid.$uid", "未知应用 ($uid)", true, userId)
+        }
+        val label = runCatching {
+            val ai = pm.getApplicationInfo(pkg, android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS)
+            pm.getApplicationLabel(ai).toString()
+        }.getOrDefault(pkg.substringAfterLast('.'))
+        return ResolvedHistoryUid(pkg, label.ifBlank { pkg.substringAfterLast('.') }, false, userId)
     }
 
     private fun refreshDisplayCutoutMetrics() {
@@ -542,6 +971,12 @@ class TrafficOverlayController(
         }
 
         val totalBps = synchronized(samplerLock) { lastRxBps + lastTxBps }
+        // Opportunistic zero-polling checkpoint on network change (Wi-Fi <-> Cellular) or every 15 min
+        if ((netType != "NONE" && lastLedgerNetType.isNotEmpty() && netType != lastLedgerNetType) ||
+            (lastLedgerCheckpointMs > 0L && now - lastLedgerCheckpointMs >= 15L * 60_000L)
+        ) {
+            runCatching { recordUidLedgerCheckpoint(forcePersist = false) }
+        }
         val needScan = forceUidScan && (totalBps >= 2048L || now - lastSnapshotRequestMs < 8_000L || latestTopApps.isEmpty())
         if (needScan) {
             val uidDeltaMs = synchronized(samplerLock) {
@@ -554,14 +989,8 @@ class TrafficOverlayController(
         }
     }
 
-    private fun readTotalTrafficBytes(): Pair<Long, Long> {
-        val rx = runCatching { TrafficStats.getTotalRxBytes() }.getOrDefault(TrafficStats.UNSUPPORTED.toLong())
-        val tx = runCatching { TrafficStats.getTotalTxBytes() }.getOrDefault(TrafficStats.UNSUPPORTED.toLong())
-        if (rx >= 0L && tx >= 0L) return rx to tx
-        return runCatching {
-            TrafficStatsFormatter.parseProcNetDev(File("/proc/net/dev").readText(Charsets.UTF_8))
-        }.getOrDefault(0L to 0L)
-    }
+    private fun readTotalTrafficBytes(): Pair<Long, Long> =
+        PhysicalTrafficReader.readPhysicalTotalBytes()
 
     private fun detectActiveNetworkType(): String {
         val ctx = contextProvider() ?: return "NONE"
@@ -1124,5 +1553,6 @@ class TrafficOverlayController(
     companion object {
         private const val TYPE_SECURE_SYSTEM_OVERLAY = 2015
         private const val TYPE_NAVIGATION_BAR_PANEL = 2024
+        private const val UID_LEDGER_PATH = "/data/system/noctis/traffic_uid_history.json"
     }
 }

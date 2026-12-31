@@ -201,6 +201,9 @@ class SystemServerEngine(
         onTriggerImRelayPulse = ::triggerImRelayPulseNow,
         telemetry = telemetry,
         onTrafficSnapshot = { trafficOverlay.buildSnapshotJson() },
+        onTrafficHistory = { range, netFilter, startMs, endMs ->
+            trafficOverlay.buildHistoryJson(range, netFilter, startMs, endMs)
+        },
         onSystemUiTrafficSync = { active, slot ->
             trafficOverlay.onSystemUiHeartbeat(active, slot)
             trafficOverlay.buildTrafficStateForSystemUiJson()

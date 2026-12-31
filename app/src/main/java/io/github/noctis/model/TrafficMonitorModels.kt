@@ -1,6 +1,10 @@
 package io.github.noctis.model
 
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 enum class TrafficOverlayStyle {
     CAPSULE,
@@ -305,5 +309,183 @@ object TrafficLayoutPolicy {
         if (hideInLandscape && isLandscape) return true
         if (hideIdle) return true
         return false
+    }
+}
+
+enum class TrafficHistoryRange(val label: String, val days: Int) {
+    TODAY("今日", 1),
+    DAYS_7("近 7 天", 7),
+    DAYS_30("近 30 天", 30);
+
+    companion object {
+        fun fromName(raw: String?): TrafficHistoryRange =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: TODAY
+    }
+}
+
+enum class TrafficNetworkFilter(val label: String) {
+    ALL("全部"),
+    WIFI("Wi-Fi"),
+    MOBILE("移动数据");
+
+    companion object {
+        fun fromName(raw: String?): TrafficNetworkFilter =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ALL
+    }
+}
+
+enum class TrafficHistorySort(val label: String) {
+    TOTAL("按总流量"),
+    BACKGROUND("按后台偷跑")
+}
+
+data class TrafficTimeSlot(
+    val label: String,
+    val detailLabel: String,
+    val startMs: Long,
+    val endMs: Long
+)
+
+data class TrafficTrendBucket(
+    val label: String,
+    val detailLabel: String = label,
+    val startMs: Long,
+    val endMs: Long,
+    val wifiRxBytes: Long = 0L,
+    val wifiTxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
+    val mobileTxBytes: Long = 0L
+) {
+    val wifiTotalBytes: Long get() = wifiRxBytes + wifiTxBytes
+    val mobileTotalBytes: Long get() = mobileRxBytes + mobileTxBytes
+    val totalBytes: Long get() = wifiTotalBytes + mobileTotalBytes
+
+    fun totalFor(filter: TrafficNetworkFilter): Long = when (filter) {
+        TrafficNetworkFilter.ALL -> totalBytes
+        TrafficNetworkFilter.WIFI -> wifiTotalBytes
+        TrafficNetworkFilter.MOBILE -> mobileTotalBytes
+    }
+}
+
+data class HistoricalAppTraffic(
+    val uid: Int,
+    val userId: Int,
+    val packageName: String,
+    val label: String,
+    val isSystem: Boolean,
+    val wifiRxBytes: Long = 0L,
+    val wifiTxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
+    val mobileTxBytes: Long = 0L,
+    val fgBytes: Long = 0L,
+    val bgBytes: Long = 0L,
+    val fromProxyLedger: Boolean = false
+) {
+    val wifiTotalBytes: Long get() = wifiRxBytes + wifiTxBytes
+    val mobileTotalBytes: Long get() = mobileRxBytes + mobileTxBytes
+    val rxBytes: Long get() = wifiRxBytes + mobileRxBytes
+    val txBytes: Long get() = wifiTxBytes + mobileTxBytes
+    val totalBytes: Long get() = rxBytes + txBytes
+    val bgRatio: Float get() = if (totalBytes > 0L) (bgBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+data class TrafficHistoryReport(
+    val range: TrafficHistoryRange = TrafficHistoryRange.TODAY,
+    val networkFilter: TrafficNetworkFilter = TrafficNetworkFilter.ALL,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val selectedBucketIndex: Int = -1,
+    val totalRxBytes: Long = 0L,
+    val totalTxBytes: Long = 0L,
+    val wifiTotalBytes: Long = 0L,
+    val mobileTotalBytes: Long = 0L,
+    val fgTotalBytes: Long = 0L,
+    val bgTotalBytes: Long = 0L,
+    val buckets: List<TrafficTrendBucket> = emptyList(),
+    val apps: List<HistoricalAppTraffic> = emptyList(),
+    val proxyDetected: Boolean = false,
+    val proxyRestoredCount: Int = 0,
+    val error: String = "",
+    val generatedAtMs: Long = 0L
+) {
+    val totalBytes: Long get() = totalRxBytes + totalTxBytes
+    val bgRatio: Float get() = if (totalBytes > 0L) (bgTotalBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+object TrafficHistoryPolicy {
+
+    fun startOfLocalDay(nowMs: Long, timeZone: TimeZone = TimeZone.getDefault()): Long {
+        val cal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = nowMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        return cal.timeInMillis
+    }
+
+    /**
+     * Builds chronological trend slots for [range]:
+     * - TODAY: 12 two-hour slots (`00`..`22`) covering today's local day
+     * - DAYS_7 / DAYS_30: 7 or 30 local-calendar day slots ending today
+     */
+    fun buildTimeSlots(
+        range: TrafficHistoryRange,
+        nowMs: Long,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): List<TrafficTimeSlot> {
+        val todayStart = startOfLocalDay(nowMs, timeZone)
+        val cal = Calendar.getInstance(timeZone)
+        return when (range) {
+            TrafficHistoryRange.TODAY -> {
+                val out = ArrayList<TrafficTimeSlot>(12)
+                for (i in 0 until 12) {
+                    val startHour = i * 2
+                    cal.timeInMillis = todayStart
+                    cal.set(Calendar.HOUR_OF_DAY, startHour)
+                    val s = cal.timeInMillis
+                    cal.add(Calendar.HOUR_OF_DAY, 2)
+                    val e = cal.timeInMillis
+                    val label = String.format(Locale.US, "%02d", startHour)
+                    val detail = String.format(Locale.US, "%02d:00–%02d:00", startHour, startHour + 2)
+                    out += TrafficTimeSlot(label = label, detailLabel = detail, startMs = s, endMs = e)
+                }
+                out
+            }
+            TrafficHistoryRange.DAYS_7,
+            TrafficHistoryRange.DAYS_30 -> {
+                val count = range.days
+                val fmtShort = SimpleDateFormat("M/d", Locale.US).apply { this.timeZone = timeZone }
+                val fmtFull = SimpleDateFormat("MM-dd", Locale.US).apply { this.timeZone = timeZone }
+                val out = ArrayList<TrafficTimeSlot>(count)
+                for (offset in (count - 1) downTo 0) {
+                    cal.timeInMillis = todayStart
+                    cal.add(Calendar.DAY_OF_YEAR, -offset)
+                    val s = cal.timeInMillis
+                    cal.add(Calendar.DAY_OF_YEAR, 1)
+                    val e = cal.timeInMillis
+                    val d = Date(s)
+                    val label = if (offset == 0) "今天" else fmtShort.format(d)
+                    val detail = if (offset == 0) "今日 (${fmtFull.format(d)})" else fmtFull.format(d)
+                    out += TrafficTimeSlot(label = label, detailLabel = detail, startMs = s, endMs = e)
+                }
+                out
+            }
+        }
+    }
+
+    fun sortApps(
+        apps: List<HistoricalAppTraffic>,
+        sort: TrafficHistorySort
+    ): List<HistoricalAppTraffic> = when (sort) {
+        TrafficHistorySort.TOTAL -> apps.sortedWith(
+            compareByDescending<HistoricalAppTraffic> { it.totalBytes }
+                .thenByDescending { it.bgBytes }
+        )
+        TrafficHistorySort.BACKGROUND -> apps.sortedWith(
+            compareByDescending<HistoricalAppTraffic> { it.bgBytes }
+                .thenByDescending { it.totalBytes }
+        )
     }
 }

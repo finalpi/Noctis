@@ -844,14 +844,8 @@ class SystemUiTrafficHook(
         }
     }
 
-    private fun readTotalTrafficBytes(): Pair<Long, Long> {
-        val rx = runCatching { TrafficStats.getTotalRxBytes() }.getOrDefault(-1L)
-        val tx = runCatching { TrafficStats.getTotalTxBytes() }.getOrDefault(-1L)
-        if (rx >= 0L && tx >= 0L) return rx to tx
-        return runCatching {
-            TrafficStatsFormatter.parseProcNetDev(File("/proc/net/dev").readText(Charsets.UTF_8))
-        }.getOrDefault(0L to 0L)
-    }
+    private fun readTotalTrafficBytes(): Pair<Long, Long> =
+        PhysicalTrafficReader.readPhysicalTotalBytes()
 
     private fun collectTaggedViews(root: ViewGroup, tag: String): List<View> {
         val result = mutableListOf<View>()

@@ -13,6 +13,7 @@ import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileResult
 import io.github.noctis.model.ChildProcessCleanResult
 import io.github.noctis.model.FreezeMethod
+import io.github.noctis.model.HistoricalAppTraffic
 import io.github.noctis.model.MemoryGentleTrimResult
 import io.github.noctis.model.MemoryOptSnapshot
 import io.github.noctis.model.NoctisConfig
@@ -20,7 +21,11 @@ import io.github.noctis.model.ParasiticChildEntry
 import io.github.noctis.model.RuntimeStatus
 import io.github.noctis.model.StorageMaintenanceResult
 import io.github.noctis.model.SystemTuningSnapshot
+import io.github.noctis.model.TrafficHistoryRange
+import io.github.noctis.model.TrafficHistoryReport
+import io.github.noctis.model.TrafficNetworkFilter
 import io.github.noctis.model.TrafficSnapshot
+import io.github.noctis.model.TrafficTrendBucket
 import io.github.noctis.model.UserPkg
 import io.github.noctis.root.AndroidUserRecord
 import io.github.noctis.root.AppComponentItem
@@ -33,6 +38,7 @@ import io.github.noctis.root.ManagedAppInfo
 import io.github.noctis.root.ProcessSnapshot
 import io.github.noctis.root.RecentUsageItem
 import io.github.noctis.root.RootAdvancedController
+import io.github.noctis.root.RootProcessController
 import io.github.noctis.root.RunningAppGroup
 import io.github.noctis.root.RunningProcessEntry
 import io.github.noctis.root.RunningServiceEntry
@@ -336,12 +342,17 @@ object SystemRpcClient {
         val appByPkg = managedApps.associateBy { it.userPkg.packageName }
 
         val grouped = linkedMapOf<UserPkg, MutableList<RunningProcessEntry>>()
+        val nativeLabelByKey = hashMapOf<UserPkg, String>()
         val procArr = root.optJSONArray("procs") ?: JSONArray()
         for (i in 0 until procArr.length()) {
             val o = procArr.getJSONObject(i)
             val uid = o.optInt("uid", 0)
             val pkg = o.optString("pkg", "")
             if (pkg.isBlank()) continue
+            val isNative = o.optBoolean("nat", pkg.startsWith(RootProcessController.NATIVE_PKG_PREFIX))
+            val linuxUid = o.optInt("luid", 0)
+            val cmdline = o.optString("cmd", "")
+            val lbl = o.optString("lbl", "")
             val svcArr = o.optJSONArray("svcs") ?: JSONArray()
             val svcs = List(svcArr.length()) { sIdx ->
                 val so = svcArr.getJSONObject(sIdx)
@@ -367,9 +378,14 @@ object SystemRpcClient {
                 swapKb = o.optLong("sw", 0L),
                 cpuPercent = o.optDouble("cpu", 0.0).toFloat(),
                 runningSeconds = o.optLong("sec", 0L),
-                services = svcs
+                services = svcs,
+                isNative = isNative,
+                linuxUid = linuxUid,
+                cmdline = cmdline
             )
-            grouped.getOrPut(UserPkg(uid, pkg)) { mutableListOf() } += entry
+            val key = UserPkg(uid, pkg)
+            if (isNative && lbl.isNotBlank()) nativeLabelByKey.putIfAbsent(key, lbl)
+            grouped.getOrPut(key) { mutableListOf() } += entry
         }
 
         val running = mutableListOf<RunningAppGroup>()
@@ -379,19 +395,26 @@ object SystemRpcClient {
                 compareByDescending<RunningProcessEntry> { it.isMain }
                     .thenByDescending { it.memKb }
             )
-            val meta = appByKey[up] ?: appByPkg[up.packageName]
-            val allCached = sortedProcs.all { it.isCached && it.services.isEmpty() }
+            val isNativeGroup = sortedProcs.any { it.isNative }
+            val meta = if (isNativeGroup) null else (appByKey[up] ?: appByPkg[up.packageName])
+            val allCached = !isNativeGroup && sortedProcs.all { it.isCached && it.services.isEmpty() }
+            val resolvedLabel = when {
+                isNativeGroup -> nativeLabelByKey[up] ?: up.packageName.removePrefix(RootProcessController.NATIVE_PKG_PREFIX)
+                else -> meta?.label ?: up.packageName.substringAfterLast('.')
+            }
             val grp = RunningAppGroup(
                 userPkg = up,
-                label = meta?.label ?: up.packageName.substringAfterLast('.'),
-                isSystem = meta?.isSystem ?: (up.packageName.startsWith("com.android.") || up.packageName == "android"),
+                label = resolvedLabel,
+                isSystem = isNativeGroup || (meta?.isSystem ?: (up.packageName.startsWith("com.android.") || up.packageName == "android")),
                 isFrozen = meta?.isFrozen ?: false,
-                isPlayingAudio = up.packageName in audioSet,
+                isPlayingAudio = !isNativeGroup && up.packageName in audioSet,
                 allProcessesCached = allCached,
                 totalMemKb = sortedProcs.sumOf { it.memKb },
                 totalCpuPercent = sortedProcs.sumOf { it.cpuPercent.toDouble() }.toFloat().coerceIn(0f, 100f),
                 maxRunningSeconds = sortedProcs.maxOfOrNull { it.runningSeconds } ?: 0L,
-                processes = sortedProcs
+                processes = sortedProcs,
+                isNative = isNativeGroup,
+                linuxUid = sortedProcs.firstOrNull()?.linuxUid ?: 0
             )
             if (allCached) cached += grp else running += grp
         }
@@ -887,6 +910,102 @@ object SystemRpcClient {
             livePosYDp = o.optInt("posY", -1),
             isLightStatusBar = o.optBoolean("lightSb", false),
             topApps = topApps
+        )
+    }
+
+    fun readTrafficHistory(
+        context: Context,
+        range: TrafficHistoryRange,
+        networkFilter: TrafficNetworkFilter,
+        selectedBucketIndex: Int = -1,
+        overrideStartMs: Long = 0L,
+        overrideEndMs: Long = 0L
+    ): TrafficHistoryReport? {
+        val args = Bundle().apply {
+            putString(NoctisRpcProtocol.KEY_RANGE, range.name)
+            putString(NoctisRpcProtocol.KEY_NET_FILTER, networkFilter.name)
+            if (overrideStartMs > 0L && overrideEndMs > overrideStartMs) {
+                putLong(NoctisRpcProtocol.KEY_START_MS, overrideStartMs)
+                putLong(NoctisRpcProtocol.KEY_END_MS, overrideEndMs)
+            }
+        }
+        val res = call(context, NoctisRpcProtocol.CMD_TRAFFIC_HISTORY, args) ?: return null
+        if (!res.getBoolean(NoctisRpcProtocol.KEY_OK, false)) return null
+        val o = runCatching { JSONObject(res.getString(NoctisRpcProtocol.KEY_JSON).orEmpty()) }.getOrNull() ?: return null
+        val err = o.optString("err", "")
+        if (err.isNotBlank()) {
+            return TrafficHistoryReport(
+                range = range,
+                networkFilter = networkFilter,
+                selectedBucketIndex = selectedBucketIndex,
+                error = err
+            )
+        }
+
+        val bucketsArr = o.optJSONArray("buckets") ?: JSONArray()
+        val buckets = ArrayList<TrafficTrendBucket>(bucketsArr.length())
+        for (i in 0 until bucketsArr.length()) {
+            val b = bucketsArr.optJSONObject(i) ?: continue
+            buckets += TrafficTrendBucket(
+                label = b.optString("l", ""),
+                detailLabel = b.optString("dl", b.optString("l", "")),
+                startMs = b.optLong("s", 0L),
+                endMs = b.optLong("e", 0L),
+                wifiRxBytes = b.optLong("wRx", 0L),
+                wifiTxBytes = b.optLong("wTx", 0L),
+                mobileRxBytes = b.optLong("mRx", 0L),
+                mobileTxBytes = b.optLong("mTx", 0L)
+            )
+        }
+
+        val pm = context.packageManager
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or PackageManager.MATCH_UNINSTALLED_PACKAGES
+        val appsArr = o.optJSONArray("apps") ?: JSONArray()
+        val apps = ArrayList<HistoricalAppTraffic>(appsArr.length())
+        for (i in 0 until appsArr.length()) {
+            val a = appsArr.optJSONObject(i) ?: continue
+            val pkg = a.optString("pkg", "")
+            val isSys = a.optBoolean("sys", false)
+            val labelFromSys = a.optString("label", "")
+            val label = labelFromSys.ifBlank {
+                if (isSys || pkg.isBlank()) pkg
+                else runCatching {
+                    pm.getApplicationLabel(pm.getApplicationInfo(pkg, flags)).toString()
+                }.getOrDefault(pkg.substringAfterLast('.'))
+            }
+            apps += HistoricalAppTraffic(
+                uid = a.optInt("uid", 0),
+                userId = a.optInt("u", 0),
+                packageName = pkg,
+                label = label,
+                isSystem = isSys,
+                wifiRxBytes = a.optLong("wRx", 0L),
+                wifiTxBytes = a.optLong("wTx", 0L),
+                mobileRxBytes = a.optLong("mRx", 0L),
+                mobileTxBytes = a.optLong("mTx", 0L),
+                fgBytes = a.optLong("fg", 0L),
+                bgBytes = a.optLong("bg", 0L),
+                fromProxyLedger = a.optBoolean("pl", false)
+            )
+        }
+
+        return TrafficHistoryReport(
+            range = TrafficHistoryRange.fromName(o.optString("range", range.name)),
+            networkFilter = TrafficNetworkFilter.fromName(o.optString("net", networkFilter.name)),
+            startMs = o.optLong("startMs", 0L),
+            endMs = o.optLong("endMs", 0L),
+            selectedBucketIndex = selectedBucketIndex,
+            totalRxBytes = o.optLong("rx", 0L),
+            totalTxBytes = o.optLong("tx", 0L),
+            wifiTotalBytes = o.optLong("wifi", 0L),
+            mobileTotalBytes = o.optLong("mobile", 0L),
+            fgTotalBytes = o.optLong("fg", 0L),
+            bgTotalBytes = o.optLong("bg", 0L),
+            buckets = buckets,
+            apps = apps,
+            proxyDetected = o.optBoolean("proxy", false),
+            proxyRestoredCount = o.optInt("restored", 0),
+            generatedAtMs = o.optLong("ts", System.currentTimeMillis())
         )
     }
 
