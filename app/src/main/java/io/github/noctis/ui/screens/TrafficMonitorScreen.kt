@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.SignalCellular4Bar
 import androidx.compose.material.icons.outlined.Speed
@@ -53,17 +55,21 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -105,6 +111,7 @@ import io.github.noctis.ui.theme.BreathingStatusDot
 import io.github.noctis.ui.theme.LiveTelemetrySparkline
 import io.github.noctis.ui.theme.LocalNoctisBottomInset
 import io.github.noctis.ui.theme.LocalNoctisColors
+import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisDivider
 import io.github.noctis.ui.theme.NoctisEmptyState
@@ -131,7 +138,7 @@ private data class RealStatusBarGeometry(
         get() = cutoutRightDp > cutoutLeftDp && cutoutRightDp <= screenWidthDp
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TrafficMonitorScreen(
     state: MainUiState,
@@ -171,6 +178,8 @@ fun TrafficMonitorScreen(
     var fineStepDp by remember { mutableIntStateOf(1) } // 1dp or 5dp fine nudge
     var simLightBg by remember { mutableStateOf(false) }
     var showCustomThresholdDialog by remember { mutableStateOf(false) }
+    var rankByLiveSpeed by remember { mutableStateOf(false) } // false = 按累计流量（稳定）, true = 按实时网速
+    var actionTargetApp by remember { mutableStateOf<AppTrafficItem?>(null) }
 
     val speedHistory = remember { mutableStateListOf(0.06f, 0.06f, 0.06f, 0.06f, 0.06f, 0.06f) }
 
@@ -209,6 +218,22 @@ fun TrafficMonitorScreen(
     }
 
     val appByKey = remember(state.apps) { state.apps.associateBy { it.userPkg } }
+    val rankedApps = remember(snap.topApps, rankByLiveSpeed) {
+        if (rankByLiveSpeed) {
+            snap.topApps.sortedWith(
+                compareByDescending<AppTrafficItem> { it.totalBytesPerSec }
+                    .thenByDescending { it.sessionTotalBytes }
+            )
+        } else {
+            snap.topApps.sortedWith(
+                compareByDescending<AppTrafficItem> { it.sessionTotalBytes }
+                    .thenByDescending { it.totalBytesPerSec }
+            )
+        }
+    }
+    val totalRankedBytes = remember(rankedApps) {
+        rankedApps.sumOf { it.sessionTotalBytes }.coerceAtLeast(1L)
+    }
     val (netLabel, netIcon, netTint) = when (snap.networkType) {
         "WIFI" -> Triple("Wi-Fi", Icons.Outlined.Wifi, ext.frost)
         "CELLULAR" -> Triple("移动数据", Icons.Outlined.CellTower, ext.emerald)
@@ -785,49 +810,139 @@ fun TrafficMonitorScreen(
             }
         }
 
-        // 5. Real-Time Per-App Traffic Ranking
+        // 5. Clean Per-App Traffic Ranking (explicit sort: Total vs Live, rank #, share %, clean action sheet)
         item(key = "traffic_rank_header") {
-            NoctisSectionHeader(
-                title = "实时应用流量榜 (${snap.topApps.size})",
-                trailingText = "立即刷新",
-                onTrailingClick = { vm.refreshTrafficSnapshot() }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, start = 4.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "应用流量榜 (${rankedApps.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = !rankByLiveSpeed,
+                        onClick = { rankByLiveSpeed = false },
+                        label = { Text("按累计", style = MaterialTheme.typography.labelSmall) }
+                    )
+                    FilterChip(
+                        selected = rankByLiveSpeed,
+                        onClick = { rankByLiveSpeed = true },
+                        label = { Text("按实时", style = MaterialTheme.typography.labelSmall) }
+                    )
+                }
+            }
         }
 
-        if (snap.topApps.isEmpty()) {
+        if (rankedApps.isEmpty()) {
             item(key = "traffic_rank_empty") {
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
                     NoctisEmptyState(
-                        title = if (state.lspEngineActive) "暂无活跃耗流应用" else "系统服务未连接",
+                        title = if (state.lspEngineActive) "暂无流量记录" else "系统服务未连接",
                         subtitle = if (state.lspEngineActive) {
-                            "当有应用产生上下行流量时，会按实时速率自动排在最上方"
+                            "应用产生网络流量后会自动按累计消耗或实时网速排行"
                         } else {
-                            "请在 LSPosed 启用 Noctis 并重启后查看逐应用实时流量榜"
+                            "请在 LSPosed 启用 Noctis 并重启后查看应用流量榜"
                         },
                         icon = Icons.Outlined.DataUsage
                     )
                 }
             }
         } else {
-            items(snap.topApps, key = { "${it.uid}_${it.packageName}" }) { item ->
+            items(rankedApps.size, key = { idx ->
+                val it = rankedApps[idx]
+                "${it.uid}_${it.packageName}"
+            }) { idx ->
+                val item = rankedApps[idx]
                 val userPkg = UserPkg(item.userId, item.packageName)
                 val managed = appByKey[userPkg]
+                val sharePct = ((item.sessionTotalBytes * 100L) / totalRankedBytes).toInt().coerceIn(0, 100)
                 AppTrafficRowCard(
+                    rank = idx + 1,
                     item = item,
+                    sharePct = sharePct,
+                    rankByLiveSpeed = rankByLiveSpeed,
                     isFrozen = managed?.isFrozen ?: false,
-                    onForceStop = { vm.forceStopRunningApp(userPkg, item.label) },
-                    onFreeze = {
-                        val targetApp = managed ?: ManagedAppInfo(
-                            userPkg = userPkg,
-                            label = item.label,
-                            isSystem = false,
-                            isDisabled = false,
-                            isSuspended = false,
-                            isRunning = true
-                        )
-                        vm.freezeSingle(targetApp)
-                    }
+                    onClickActions = { actionTargetApp = item }
                 )
+            }
+        }
+    }
+
+    actionTargetApp?.let { target ->
+        val userPkg = UserPkg(target.userId, target.packageName)
+        val managed = appByKey[userPkg]
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { actionTargetApp = null },
+            sheetState = sheetState,
+            containerColor = cs.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AppIconImage(target.packageName, target.label, managed?.isFrozen == true, size = 40.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (target.userId != 0) "${target.label} (双开)" else target.label,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "累计 ${TrafficStatsFormatter.formatBytes(target.sessionTotalBytes)} · ↓ ${TrafficStatsFormatter.formatBytes(target.sessionRxBytes)} / ↑ ${TrafficStatsFormatter.formatBytes(target.sessionTxBytes)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+                NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                    NoctisActionRow(
+                        title = "强行停止该应用",
+                        subtitle = "立即终止后台网络与进程",
+                        icon = Icons.Outlined.StopCircle,
+                        iconTint = ext.rose,
+                        onClick = {
+                            actionTargetApp = null
+                            vm.forceStopRunningApp(userPkg, target.label)
+                        }
+                    )
+                    NoctisDivider(insetStart = 56.dp)
+                    NoctisActionRow(
+                        title = "立即冻结该应用",
+                        subtitle = "阻止后台偷跑流量，下次打开自动解冻",
+                        icon = Icons.Outlined.AcUnit,
+                        iconTint = ext.frost,
+                        onClick = {
+                            actionTargetApp = null
+                            val targetApp = managed ?: ManagedAppInfo(
+                                userPkg = userPkg,
+                                label = target.label,
+                                isSystem = false,
+                                isDisabled = false,
+                                isSuspended = false,
+                                isRunning = true
+                            )
+                            vm.freezeSingle(targetApp)
+                        }
+                    )
+                }
             }
         }
     }
@@ -1111,80 +1226,126 @@ private fun SpeedMetricTile(
 
 @Composable
 private fun AppTrafficRowCard(
+    rank: Int,
     item: AppTrafficItem,
+    sharePct: Int,
+    rankByLiveSpeed: Boolean,
     isFrozen: Boolean,
-    onForceStop: () -> Unit,
-    onFreeze: () -> Unit
+    onClickActions: () -> Unit
 ) {
     val ext = LocalNoctisColors.current
+    val cs = MaterialTheme.colorScheme
     val isLive = item.totalBytesPerSec > 0L
+    val rankColor = when (rank) {
+        1 -> ext.amber
+        2 -> ext.frost
+        3 -> ext.emerald
+        else -> cs.onSurfaceVariant
+    }
 
-    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+    NoctisCard(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = 16.dp,
+        onClick = onClickActions
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 13.dp, vertical = 11.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Text(
+                text = "$rank",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = rankColor,
+                modifier = Modifier.width(20.dp)
+            )
+
             AppIconImage(
                 packageName = item.packageName,
                 label = item.label,
                 isFrozen = isFrozen,
-                size = 40.dp
+                size = 38.dp
             )
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (item.userId != 0) "${item.label} (双开)" else item.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isLive) {
-                        NoctisPillBadge(
-                            text = "↓ ${TrafficStatsFormatter.formatSpeed(item.rxBytesPerSec, compact = true)} · ↑ ${TrafficStatsFormatter.formatSpeed(item.txBytesPerSec, compact = true)}",
-                            tint = if (item.rxBytesPerSec >= 1024L * 1024L) ext.amber else ext.frost
-                        )
-                    }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = if (item.userId != 0) "${item.label} (双开)" else item.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subLine = buildString {
+                    append("↓ ${TrafficStatsFormatter.formatBytes(item.sessionRxBytes)}")
+                    append(" · ↑ ${TrafficStatsFormatter.formatBytes(item.sessionTxBytes)}")
+                    if (sharePct > 0) append(" · ${sharePct}%")
                 }
                 Text(
-                    text = "本次会话 ${TrafficStatsFormatter.formatBytes(item.sessionTotalBytes)}（↓ ${TrafficStatsFormatter.formatBytes(item.sessionRxBytes)} / ↑ ${TrafficStatsFormatter.formatBytes(item.sessionTxBytes)}）",
+                    text = subLine,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = cs.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalIconButton(
-                    onClick = onForceStop,
-                    modifier = Modifier.size(34.dp),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = ext.rose.copy(alpha = 0.14f),
-                        contentColor = ext.rose
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (rankByLiveSpeed) {
+                    Text(
+                        text = if (isLive) TrafficStatsFormatter.formatSpeed(item.totalBytesPerSec, compact = true) else "空闲",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isLive) ext.frost else cs.onSurfaceVariant,
+                        maxLines = 1
                     )
-                ) {
-                    Icon(Icons.Outlined.StopCircle, contentDescription = "强停", modifier = Modifier.size(18.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = onFreeze,
-                    modifier = Modifier.size(34.dp),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = ext.frost.copy(alpha = 0.14f),
-                        contentColor = ext.frost
+                    Text(
+                        text = TrafficStatsFormatter.formatBytes(item.sessionTotalBytes),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = cs.onSurfaceVariant,
+                        maxLines = 1
                     )
-                ) {
-                    Icon(Icons.Outlined.AcUnit, contentDescription = "冻结", modifier = Modifier.size(18.dp))
+                } else {
+                    Text(
+                        text = TrafficStatsFormatter.formatBytes(item.sessionTotalBytes),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = cs.onSurface,
+                        maxLines = 1
+                    )
+                    if (isLive) {
+                        Text(
+                            text = "↓${TrafficStatsFormatter.formatSpeed(item.rxBytesPerSec, compact = true)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (item.rxBytesPerSec >= 1024L * 1024L) ext.amber else ext.frost,
+                            maxLines = 1
+                        )
+                    }
                 }
+            }
+
+            IconButton(
+                onClick = onClickActions,
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = "应用操作",
+                    tint = cs.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

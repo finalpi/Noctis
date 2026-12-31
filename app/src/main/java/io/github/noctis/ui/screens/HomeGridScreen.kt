@@ -1186,7 +1186,7 @@ private fun RenderHomeWidgetCard(
         }
 
         HomeWidgetId.QUICK_BOOST -> {
-            val memFrac = if (ov.memTotalMb > 0) (ov.memAvailMb.toFloat() / ov.memTotalMb).coerceIn(0.08f, 1f) else 0.5f
+            val memFrac = if (ov.memTotalMb > 0) (ov.memAvailMb.toFloat() / ov.memTotalMb).coerceIn(0.08f, 1f) else null
             AdaptiveDashboardCard(
                 isFullWidth = full,
                 title = if (state.busy) "正在加速..." else "一键加速",
@@ -1223,7 +1223,7 @@ private fun RenderHomeWidgetCard(
                 animationSpec = tween(260),
                 label = "freeze_tint"
             )
-            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / cfg.smartFreezePkgs.size)
+            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) null else (frozenCount.toFloat() / cfg.smartFreezePkgs.size)
             AdaptiveDashboardCard(
                 isFullWidth = full,
                 title = if (hasTargets) "冻结 $activeFreezeCount 个" else "均已冻结",
@@ -1250,7 +1250,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.Apps,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (cfg.smartFreezePkgs.isEmpty()) 0f else 1f,
+                primaryProgress = null,
                 primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                 enabled = !editMode,
                 onClick = onOpenDrawer,
@@ -1268,7 +1268,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.AutoAwesome,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = 0.7f,
+                primaryProgress = null,
                 primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) },
@@ -1277,8 +1277,7 @@ private fun RenderHomeWidgetCard(
         }
 
         HomeWidgetId.STAT_FREEZE -> {
-            val freezeTotal = cfg.smartFreezePkgs.size.coerceAtLeast(1)
-            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) 0f else (frozenCount.toFloat() / freezeTotal)
+            val freezeRatio = if (cfg.smartFreezePkgs.isEmpty()) null else (frozenCount.toFloat() / cfg.smartFreezePkgs.size)
             AdaptiveDashboardCard(
                 isFullWidth = full,
                 title = "智能冻结",
@@ -1300,7 +1299,7 @@ private fun RenderHomeWidgetCard(
             val nativeProcs = state.runningApps.count { it.isNative }
             val activeProcs = state.runningApps.size
             val cachedProcs = state.cachedApps.size
-            val totalProcs = (activeProcs + cachedProcs).coerceAtLeast(1)
+            val totalProcs = activeProcs + cachedProcs
             val procSubtitle = if (nativeProcs > 0) {
                 "应用 $appActiveProcs · 原生 $nativeProcs · 缓存 $cachedProcs"
             } else {
@@ -1314,9 +1313,9 @@ private fun RenderHomeWidgetCard(
                 metricColor = MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.Memory,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = activeProcs.toFloat() / totalProcs,
+                primaryProgress = if (totalProcs > 0) activeProcs.toFloat() / totalProcs else null,
                 primaryBarColor = ext.frost,
-                secondaryProgress = cachedProcs.toFloat() / totalProcs,
+                secondaryProgress = if (totalProcs > 0) cachedProcs.toFloat() / totalProcs else 0f,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_PROCESS) }
@@ -1324,7 +1323,7 @@ private fun RenderHomeWidgetCard(
         }
 
         HomeWidgetId.STAT_BG_CONTROL -> {
-            val totalRules = (cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size).coerceAtLeast(1)
+            val totalRules = cfg.bgRestrictPkgs.size + cfg.startBlockPkgs.size + cfg.residentPkgs.size
             AdaptiveDashboardCard(
                 isFullWidth = full,
                 title = "后台治理",
@@ -1333,9 +1332,9 @@ private fun RenderHomeWidgetCard(
                 metricColor = MaterialTheme.colorScheme.onSurface,
                 icon = Icons.Outlined.PauseCircleOutline,
                 iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = cfg.bgRestrictPkgs.size.toFloat() / totalRules,
+                primaryProgress = if (totalRules > 0) cfg.bgRestrictPkgs.size.toFloat() / totalRules else null,
                 primaryBarColor = ext.frost,
-                secondaryProgress = cfg.startBlockPkgs.size.toFloat() / totalRules,
+                secondaryProgress = if (totalRules > 0) cfg.startBlockPkgs.size.toFloat() / totalRules else 0f,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_BG_CONTROL) }
@@ -1354,7 +1353,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.Shield,
                 iconTint = if (cfg.virtualGalleryEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (cfg.virtualGalleryEnabled) 1f else 0f,
+                primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
@@ -1375,7 +1374,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (cfg.clipboardGuardEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.ContentPaste,
                 iconTint = if (cfg.clipboardGuardEnabled) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (cfg.clipboardGuardEnabled) 1f else 0f,
+                primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.CLIPBOARD_PRIVACY) },
@@ -1399,7 +1398,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.Speed,
                 iconTint = if (cfg.trafficOverlay.enabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (cfg.trafficOverlay.enabled) 0.72f else 0f,
+                primaryProgress = null,
                 primaryBarColor = ext.frost,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.TRAFFIC_MONITOR) },
@@ -1417,7 +1416,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.Memory,
                 iconTint = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (autoOn) 1f else 0.25f,
+                primaryProgress = null,
                 primaryBarColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
@@ -1434,7 +1433,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.Insights,
                 iconTint = if (cfg.telemetryEnabled) ext.frost else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (cfg.telemetryEnabled) 0.8f else 0f,
+                primaryProgress = null,
                 primaryBarColor = ext.frost,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.BEHAVIOR_INSIGHTS) },
@@ -1453,7 +1452,7 @@ private fun RenderHomeWidgetCard(
                 metricColor = if (lanState.running) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 icon = Icons.Outlined.Lan,
                 iconTint = if (lanState.running) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                primaryProgress = if (lanState.running) 1f else 0f,
+                primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
                 onClick = { onNavigate(FeatureRoute.LAN_SYNC) },
@@ -1678,7 +1677,7 @@ private fun AdaptiveDashboardCard(
     metricColor: Color,
     icon: ImageVector,
     iconTint: Color,
-    primaryProgress: Float,
+    primaryProgress: Float?,
     primaryBarColor: Color,
     enabled: Boolean,
     secondaryProgress: Float = 0f,
@@ -1754,13 +1753,15 @@ private fun AdaptiveDashboardCard(
                         color = metricColor,
                         maxLines = 1
                     )
-                    AnimatedBentoMetricBar(
-                        primaryFraction = primaryProgress,
-                        primaryColor = primaryBarColor,
-                        secondaryFraction = secondaryProgress,
-                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        height = 5.dp
-                    )
+                    if (primaryProgress != null) {
+                        AnimatedBentoMetricBar(
+                            primaryFraction = primaryProgress,
+                            primaryColor = primaryBarColor,
+                            secondaryFraction = secondaryProgress,
+                            secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            height = 5.dp
+                        )
+                    }
                 }
             }
         }
@@ -1842,19 +1843,21 @@ private fun AdaptiveDashboardCard(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    AnimatedBentoMetricBar(
-                        primaryFraction = primaryProgress,
-                        primaryColor = primaryBarColor,
-                        secondaryFraction = secondaryProgress,
-                        secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
-                        height = 5.dp
-                    )
+                if (primaryProgress != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        AnimatedBentoMetricBar(
+                            primaryFraction = primaryProgress,
+                            primaryColor = primaryBarColor,
+                            secondaryFraction = secondaryProgress,
+                            secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                            height = 5.dp
+                        )
+                    }
                 }
             }
         }
