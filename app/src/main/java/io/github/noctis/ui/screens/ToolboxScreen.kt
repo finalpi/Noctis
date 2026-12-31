@@ -66,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -79,11 +80,13 @@ import io.github.noctis.ui.MainViewModel
 import io.github.noctis.ui.theme.CardLaunchOrigin
 import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
+import io.github.noctis.ui.theme.LocalLayer1TransformActive
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisCard
 import io.github.noctis.ui.theme.NoctisEmptyState
 import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSectionHeader
+import io.github.noctis.ui.theme.recordToGraphicsLayer
 
 private data class ToolTile(
     val title: String,
@@ -405,6 +408,9 @@ private fun ToolboxTileCard(
 ) {
     val reportLaunchOrigin = LocalCardLaunchReporter.current
     val activeExpandingKeyState = LocalActiveExpandingCardKeyState.current
+    val layer1ScaledState = LocalLayer1TransformActive.current
+    val tileContentLayer = rememberGraphicsLayer()
+    val tileContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
     val tileKey = "tool_${tile.title}"
     var tileBounds by remember { mutableStateOf<Rect?>(null) }
 
@@ -412,7 +418,9 @@ private fun ToolboxTileCard(
         modifier = modifier
             .height(64.dp)
             .onGloballyPositioned { coords ->
-                tileBounds = coords.boundsInRoot()
+                if (!layer1ScaledState.value) {
+                    tileBounds = coords.boundsInRoot()
+                }
             }
             .graphicsLayer {
                 alpha = if (activeExpandingKeyState.value == tileKey) 0f else 1f
@@ -425,6 +433,8 @@ private fun ToolboxTileCard(
                         key = tileKey,
                         rect = rect,
                         cornerRadius = 15.dp,
+                        containerColor = tileContainerColor,
+                        contentLayer = tileContentLayer,
                         title = tile.title,
                         subtitle = tile.subtitle,
                         icon = tile.icon,
@@ -438,6 +448,7 @@ private fun ToolboxTileCard(
         Row(
             modifier = Modifier
                 .fillMaxSize()
+                .recordToGraphicsLayer(tileContentLayer)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

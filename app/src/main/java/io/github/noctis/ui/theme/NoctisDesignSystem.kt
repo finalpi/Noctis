@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -92,6 +93,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -121,12 +124,15 @@ import kotlin.math.sin
 val LocalNoctisBottomInset = compositionLocalOf { 0.dp }
 
 /**
- * Exact screen-space bounds & shared visual metadata of the tapped card that launched a route transition.
+ * Exact screen-space bounds, surface appearance & live GPU content layer of the tapped card
+ * that launched a route transition.
  */
 data class CardLaunchOrigin(
     val key: String,
     val rect: Rect,
     val cornerRadius: Dp = 20.dp,
+    val containerColor: Color = Color.Unspecified,
+    val contentLayer: GraphicsLayer? = null,
     val title: String = "",
     val subtitle: String = "",
     val icon: ImageVector? = null,
@@ -146,6 +152,32 @@ val LocalCardLaunchReporter = compositionLocalOf<((CardLaunchOrigin) -> Unit)?> 
 val LocalActiveExpandingCardKeyState = compositionLocalOf<State<String?>> {
     mutableStateOf(null)
 }
+
+/**
+ * True while Layer 1 is scaled/dimmed behind an active overlay transition.
+ * Cards must ignore onGloballyPositioned bounds updates while true so scaled coordinates
+ * never overwrite their true 1:1 resting bounds.
+ */
+val LocalLayer1TransformActive = compositionLocalOf<State<Boolean>> {
+    mutableStateOf(false)
+}
+
+/**
+ * Records a card's exact interior into a hardware [GraphicsLayer] on draw without capturing the
+ * outer Surface border/background, enabling pixel-exact, zero-shift container transforms.
+ */
+fun Modifier.recordToGraphicsLayer(layer: GraphicsLayer?): Modifier =
+    if (layer == null) this
+    else this.drawWithContent {
+        if (!layer.isReleased) {
+            layer.record {
+                this@drawWithContent.drawContent()
+            }
+            drawLayer(layer)
+        } else {
+            drawContent()
+        }
+    }
 
 /**
  * Per-page staggered reveal coordinator ("错峰出现"):
@@ -847,16 +879,18 @@ object NoctisMotion {
         stiffness = 460f
     )
 
-    /** Fluid, tactile iOS/HyperOS-style spring for card container expand (~400ms graceful settle) */
-    fun <T> expandSpring() = spring<T>(
-        dampingRatio = 0.82f,
-        stiffness = 240f
+    /** Fluid, tightly controlled spring for card container expand (sub-pixel settle, zero jitter) */
+    fun expandSpring() = spring<Float>(
+        dampingRatio = 0.92f,
+        stiffness = 340f,
+        visibilityThreshold = 0.001f
     )
 
-    /** Smooth physical shrink-back spring into the source card slot (~320ms settle) */
-    fun <T> collapseSpring() = spring<T>(
-        dampingRatio = 0.86f,
-        stiffness = 310f
+    /** Rock-solid critically damped shrink-back spring (ZERO overshoot, ZERO wobble, sub-pixel landing) */
+    fun collapseSpring() = spring<Float>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 500f,
+        visibilityThreshold = 0.001f
     )
 }
 

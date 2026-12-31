@@ -104,6 +104,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
@@ -118,7 +119,9 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.boundsInRoot
@@ -134,6 +137,7 @@ import io.github.noctis.model.HomeWidgetId
 import io.github.noctis.ui.theme.CardLaunchOrigin
 import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
+import io.github.noctis.ui.theme.LocalLayer1TransformActive
 import io.github.noctis.ui.theme.LocalNoctisStagger
 import io.github.noctis.ui.theme.NoctisMotion
 import io.github.noctis.ui.theme.NoctisSpringOverscrollBox
@@ -293,6 +297,8 @@ private fun NoctisRoot(
     var pendingOrigin by remember { mutableStateOf<Pair<CardLaunchOrigin, Long>?>(null) }
     val airborneCardKeyState = remember { mutableStateOf<String?>(null) }
     val overlayVisibleState = remember { mutableStateOf(false) }
+    var isCollapsing by remember { mutableStateOf(false) }
+    var captureCollapseFrame by remember { mutableStateOf(false) }
     var activeStaggerCoord by remember { mutableStateOf<NoctisStaggerCoordinator?>(null) }
     var overlaySettled by remember { mutableStateOf(false) }
 
@@ -327,6 +333,8 @@ private fun NoctisRoot(
             activeOverlaySnapshot = null
             airborneCardKeyState.value = null
             overlayVisibleState.value = false
+            isCollapsing = false
+            captureCollapseFrame = false
             activeStaggerCoord = null
             overlaySettled = false
             scope.launch { expandAnim.snapTo(0f) }
@@ -359,6 +367,9 @@ private fun NoctisRoot(
             activeOverlaySnapshot = entry
             activeStaggerCoord = stagger
             overlayVisibleState.value = false
+            isCollapsing = false
+            captureCollapseFrame = false
+            airborneCardKeyState.value = null
             overlaySettled = false
             expandJob?.cancel()
             expandJob = scope.launch {
@@ -394,6 +405,7 @@ private fun NoctisRoot(
     }
 
     fun popBack() {
+        if (isCollapsing || captureCollapseFrame) return
         showFreezeToolsSheet = false
         showMemoryToolsSheet = false
         if (homeEditMode && overlayStack.isEmpty()) {
@@ -409,9 +421,27 @@ private fun NoctisRoot(
             overlayStack.size == 1 -> {
                 val closing = overlayStack.removeAt(overlayStack.lastIndex)
                 activeOverlaySnapshot = closing
-                overlaySettled = false
                 expandJob?.cancel()
                 expandJob = scope.launch {
+                    val fullScreenCovered = expandAnim.value >= 0.98f
+                    // 1. Freeze the current destination screen into a rigid GPU snapshot BEFORE
+                    //    starting shrink so NOTHING inside the collapsing card can animate or shift.
+                    // 2. When full-screen opaque, silently refresh the real source card's GPU layer
+                    //    behind Layer 2 so any state changes made inside the sub-page appear immediately.
+                    captureCollapseFrame = true
+                    if (fullScreenCovered) {
+                        airborneCardKeyState.value = null
+                    }
+                    withFrameNanos { }
+                    withFrameNanos { }
+                    if (overlayStack.isNotEmpty()) {
+                        captureCollapseFrame = false
+                        return@launch
+                    }
+                    airborneCardKeyState.value = closing.origin?.key
+                    isCollapsing = true
+                    captureCollapseFrame = false
+                    overlaySettled = false
                     expandAnim.animateTo(
                         targetValue = 0f,
                         animationSpec = NoctisMotion.collapseSpring()
@@ -420,6 +450,7 @@ private fun NoctisRoot(
                         activeOverlaySnapshot = null
                         airborneCardKeyState.value = null
                         overlayVisibleState.value = false
+                        isCollapsing = false
                         activeStaggerCoord = null
                     }
                 }
@@ -459,7 +490,8 @@ private fun NoctisRoot(
         LocalCardLaunchReporter provides { origin ->
             pendingOrigin = origin to SystemClock.uptimeMillis()
         },
-        LocalActiveExpandingCardKeyState provides airborneCardKeyState
+        LocalActiveExpandingCardKeyState provides airborneCardKeyState,
+        LocalLayer1TransformActive provides overlayVisibleState
     ) {
         Box(
             modifier = Modifier
@@ -483,7 +515,7 @@ private fun NoctisRoot(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = expandAnim.value.coerceIn(0f, 1f)
-                        val baseScale = 1f - 0.06f * p
+                        val baseScale = 1f - 0.045f * p
                         scaleX = baseScale
                         scaleY = baseScale
                     }
@@ -491,7 +523,7 @@ private fun NoctisRoot(
                         drawContent()
                         val p = expandAnim.value.coerceIn(0f, 1f)
                         if (p > 0.004f) {
-                            drawRect(Color.Black.copy(alpha = 0.46f * p))
+                            drawRect(Color.Black.copy(alpha = 0.42f * p))
                         }
                     }
             ) {
@@ -591,7 +623,7 @@ private fun NoctisRoot(
                             }
 
                             AnimatedVisibility(
-                                visible = overlayStack.isEmpty() && primaryGuide != null && showPrimaryTip && activeHelpGuide == null && !state.loading,
+                                visible = overlayStack.isEmpty() && activeOverlaySnapshot == null && primaryGuide != null && showPrimaryTip && activeHelpGuide == null && !state.loading,
                                 enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 4 },
                                 exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 4 },
                                 modifier = Modifier
@@ -626,6 +658,7 @@ private fun NoctisRoot(
             val topOverlay = overlayStack.lastOrNull() ?: activeOverlaySnapshot
 
             if (rootOverlay != null && topOverlay != null) {
+                val pageSnapshotLayer = rememberGraphicsLayer()
                 val rootW = rootBounds.width.coerceAtLeast(1f)
                 val rootH = rootBounds.height.coerceAtLeast(1f)
                 val localOrigin = remember(rootOverlay.id, rootBounds) {
@@ -640,13 +673,13 @@ private fun NoctisRoot(
                         )
                 }
                 val originCornerPx = with(density) { (rootOverlay.origin?.cornerRadius ?: 20.dp).toPx() }
-                val statusBarTopPx = with(density) { statusBarTop.toPx() }
+                val originCardColor = rootOverlay.origin?.containerColor?.takeIf { it != Color.Unspecified } ?: cardSurfaceColor
+                val sourceCardLayer = rootOverlay.origin?.contentLayer
 
                 val overlayGuide = remember(topOverlay.route) { RouteHelpRegistry.guideFor(topOverlay.route) }
                 val showOverlayTip = remember(overlayGuide?.key, guideDismissVersion) {
                     overlayGuide != null && !RouteHelpRegistry.isDismissed(context, overlayGuide.key)
                 }
-                val hasSharedHeader = rootOverlay.origin != null && rootOverlay.origin.title.isNotBlank() && overlayStack.size <= 1
 
                 Box(
                     modifier = Modifier
@@ -659,17 +692,27 @@ private fun NoctisRoot(
                         .drawWithContent {
                             if (!overlayVisibleState.value) return@drawWithContent
                             val p = expandAnim.value.coerceIn(0f, 1f)
-                            if (p <= 0.002f && overlayStack.isEmpty()) return@drawWithContent
+                            if (p <= 0.0005f && overlayStack.isEmpty()) return@drawWithContent
                             val w = size.width
                             val h = size.height
-                            val curL = lerpFloat(localOrigin.left, 0f, p)
-                            val curT = lerpFloat(localOrigin.top, 0f, p)
-                            val curW = lerpFloat(localOrigin.width, w, p).coerceAtLeast(1f)
-                            val curH = lerpFloat(localOrigin.height, h, p).coerceAtLeast(1f)
-                            val curR = lerpFloat(originCornerPx, 0f, p)
+                            // Track the EXACT live Layer-1-scaled card slot so the container converges
+                            // onto the underlying card with 0px trajectory drift!
+                            val baseScale = 1f - 0.045f * p
+                            val cx = w * 0.5f
+                            val cy = h * 0.5f
+                            val slotL = cx + (localOrigin.left - cx) * baseScale
+                            val slotT = cy + (localOrigin.top - cy) * baseScale
+                            val slotW = localOrigin.width * baseScale
+                            val slotH = localOrigin.height * baseScale
+
+                            val curL = lerpFloat(slotL, 0f, p)
+                            val curT = lerpFloat(slotT, 0f, p)
+                            val curW = lerpFloat(slotW, w, p).coerceAtLeast(1f)
+                            val curH = lerpFloat(slotH, h, p).coerceAtLeast(1f)
+                            val curR = lerpFloat(originCornerPx * baseScale, 0f, p)
 
                             // Soft GPU elevation halo during flight (zero hardware shadow outline re-bake!)
-                            val haloAlpha = (0.34f * sin(p * PI).toFloat()).coerceIn(0f, 0.34f)
+                            val haloAlpha = (0.30f * sin(p * PI).toFloat()).coerceIn(0f, 0.30f)
                             if (haloAlpha > 0.01f) {
                                 val pad = 10.dp.toPx()
                                 drawRoundRect(
@@ -691,15 +734,19 @@ private fun NoctisRoot(
                                 )
                             )
 
-                            val bgBlend = ((p - 0.06f) / 0.38f).coerceIn(0f, 1f)
-                            val shellColor = lerp(cardSurfaceColor, pageBgColor, bgBlend)
+                            val bgBlend = if (isCollapsing) {
+                                smoothStep(((p - 0.36f) / 0.50f).coerceIn(0f, 1f))
+                            } else {
+                                smoothStep(((p - 0.06f) / 0.36f).coerceIn(0f, 1f))
+                            }
+                            val shellColor = lerp(originCardColor, pageBgColor, bgBlend)
 
                             clipPath(clipPath) {
                                 drawRect(color = shellColor)
                                 this@drawWithContent.drawContent()
                             }
 
-                            val borderAlpha = ((1f - p) * 0.92f).coerceIn(0f, 1f)
+                            val borderAlpha = ((1f - p) / 0.55f).coerceIn(0f, 1f)
                             if (borderAlpha > 0.02f) {
                                 drawRoundRect(
                                     color = cardBorderColor.copy(alpha = borderAlpha),
@@ -711,8 +758,10 @@ private fun NoctisRoot(
                             }
                         }
                 ) {
-                    // Destination Screen physically scales OUT OF the card on Open and SHRINKS BACK INTO
-                    // the card on Back (uniform scale = curW / rootW anchored at (curL, curT) -> ZERO guillotine crop!).
+                    // CHILD 1: Destination Screen
+                    // - On Open: fades in cleanly as container expands.
+                    // - On Collapse: draws a 100% FROZEN GPU snapshot that fades out early (p: 1.0 -> 0.42)
+                    //   so ZERO elements inside the collapsing container can ever shift, reflow, or animate!
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -722,17 +771,48 @@ private fun NoctisRoot(
                                     return@graphicsLayer
                                 }
                                 val p = expandAnim.value.coerceIn(0f, 1f)
+                                val pageAlpha = if (isCollapsing) {
+                                    smoothStep(((p - 0.42f) / 0.58f).coerceIn(0f, 1f))
+                                } else {
+                                    smoothStep(((p - 0.14f) / 0.34f).coerceIn(0f, 1f))
+                                }
+                                alpha = pageAlpha
+                                if (pageAlpha <= 0.002f) return@graphicsLayer
+
                                 val w = size.width.coerceAtLeast(1f)
-                                val curL = lerpFloat(localOrigin.left, 0f, p)
-                                val curT = lerpFloat(localOrigin.top, 0f, p)
-                                val curW = lerpFloat(localOrigin.width, w, p).coerceAtLeast(1f)
-                                val pageScale = (curW / w).coerceIn(0.32f, 1f)
+                                val h = size.height.coerceAtLeast(1f)
+                                val baseScale = 1f - 0.045f * p
+                                val cx = w * 0.5f
+                                val cy = h * 0.5f
+                                val slotL = cx + (localOrigin.left - cx) * baseScale
+                                val slotT = cy + (localOrigin.top - cy) * baseScale
+                                val slotW = localOrigin.width * baseScale
+                                val curL = lerpFloat(slotL, 0f, p)
+                                val curT = lerpFloat(slotT, 0f, p)
+                                val curW = lerpFloat(slotW, w, p).coerceAtLeast(1f)
+                                val pageScale = (curW / w).coerceIn(0.1f, 1f)
+
                                 transformOrigin = TransformOrigin(0f, 0f)
                                 translationX = curL
                                 translationY = curT
                                 scaleX = pageScale
                                 scaleY = pageScale
-                                alpha = ((p - 0.06f) / 0.30f).coerceIn(0f, 1f)
+                            }
+                            .drawWithContent {
+                                when {
+                                    isCollapsing && !pageSnapshotLayer.isReleased && pageSnapshotLayer.size.width > 0 -> {
+                                        drawLayer(pageSnapshotLayer)
+                                    }
+                                    captureCollapseFrame && !pageSnapshotLayer.isReleased -> {
+                                        pageSnapshotLayer.record {
+                                            this@drawWithContent.drawContent()
+                                        }
+                                        drawLayer(pageSnapshotLayer)
+                                    }
+                                    else -> {
+                                        drawContent()
+                                    }
+                                }
                             }
                     ) {
                         Scaffold(
@@ -855,74 +935,56 @@ private fun NoctisRoot(
                         }
                     }
 
-                    // Shared Source Card Preview: smoothly cross-fades OUT as the page scales up on Open,
-                    // and cross-fades BACK IN as the shrinking page lands right into its original card slot!
-                    val sharedOrigin = rootOverlay.origin
-                    if (hasSharedHeader && sharedOrigin != null) {
-                        val resolvedTint = if (sharedOrigin.iconTint == Color.Unspecified) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            sharedOrigin.iconTint
-                        }
-                        Row(
+                    // CHILD 2: Pixel-exact Real Source Card Interior GPU Layer!
+                    // Replaces the mismatched synthetic preview: scales rigidly with the container
+                    // as ONE solid sheet (zero internal element drift, zero layout jump on landing!).
+                    if (sourceCardLayer != null && overlayStack.size <= 1) {
+                        Box(
                             modifier = Modifier
-                                .align(Alignment.TopStart)
+                                .fillMaxSize()
                                 .graphicsLayer {
-                                    if (!overlayVisibleState.value) {
+                                    if (!overlayVisibleState.value || sourceCardLayer.isReleased || sourceCardLayer.size.width <= 0) {
                                         alpha = 0f
                                         return@graphicsLayer
                                     }
                                     val p = expandAnim.value.coerceIn(0f, 1f)
-                                    val previewAlpha = (1f - p * 3.1f).coerceIn(0f, 1f)
-                                    alpha = previewAlpha
-                                    val curL = lerpFloat(localOrigin.left, 0f, p)
-                                    val curT = lerpFloat(localOrigin.top, 0f, p)
-                                    translationX = curL + 14.dp.toPx()
-                                    translationY = curT + 14.dp.toPx()
-                                    val sc = 1f + 0.16f * p
-                                    scaleX = sc
-                                    scaleY = sc
+                                    val cardAlpha = if (isCollapsing) {
+                                        // Fades in cleanly AFTER destination page exits (p: 0.44 -> 0.12),
+                                        // remaining 100% solid & opaque through the final magnetic landing!
+                                        smoothStep(((0.44f - p) / 0.32f).coerceIn(0f, 1f))
+                                    } else {
+                                        // Starts 100% identical to tapped card, fades out cleanly on launch
+                                        smoothStep((1f - p / 0.24f).coerceIn(0f, 1f))
+                                    }
+                                    alpha = cardAlpha
+                                    if (cardAlpha <= 0.002f) return@graphicsLayer
+
+                                    val w = size.width.coerceAtLeast(1f)
+                                    val h = size.height.coerceAtLeast(1f)
+                                    val baseScale = 1f - 0.045f * p
+                                    val cx = w * 0.5f
+                                    val cy = h * 0.5f
+                                    val slotL = cx + (localOrigin.left - cx) * baseScale
+                                    val slotT = cy + (localOrigin.top - cy) * baseScale
+                                    val slotW = localOrigin.width * baseScale
+                                    val curL = lerpFloat(slotL, 0f, p)
+                                    val curT = lerpFloat(slotT, 0f, p)
+                                    val curW = lerpFloat(slotW, w, p).coerceAtLeast(1f)
+                                    val layerW = sourceCardLayer.size.width.toFloat().coerceAtLeast(1f)
+                                    val cardScale = (curW / layerW).coerceAtLeast(0.1f)
+
                                     transformOrigin = TransformOrigin(0f, 0f)
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (sharedOrigin.icon != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = sharedOrigin.icon,
-                                        contentDescription = null,
-                                        tint = resolvedTint,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    translationX = curL
+                                    translationY = curT
+                                    scaleX = cardScale
+                                    scaleY = cardScale
                                 }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = sharedOrigin.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (sharedOrigin.subtitle.isNotBlank()) {
-                                    Text(
-                                        text = sharedOrigin.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                .drawBehind {
+                                    if (!sourceCardLayer.isReleased && sourceCardLayer.size.width > 0 && sourceCardLayer.size.height > 0) {
+                                        drawLayer(sourceCardLayer)
+                                    }
                                 }
-                            }
-                        }
+                        )
                     }
                 }
             }
@@ -1758,6 +1820,11 @@ private fun TopBarSwitchTitle(
                 .background(MaterialTheme.colorScheme.primary)
         )
     }
+}
+
+private fun smoothStep(t: Float): Float {
+    val x = t.coerceIn(0f, 1f)
+    return x * x * (3f - 2f * x)
 }
 
 /**

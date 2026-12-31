@@ -107,6 +107,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.zIndex
 import io.github.noctis.BuildConfig
 import io.github.noctis.model.HomeWidgetId
@@ -128,6 +130,7 @@ import io.github.noctis.ui.theme.LiveTelemetrySparkline
 import io.github.noctis.ui.theme.CardLaunchOrigin
 import io.github.noctis.ui.theme.LocalActiveExpandingCardKeyState
 import io.github.noctis.ui.theme.LocalCardLaunchReporter
+import io.github.noctis.ui.theme.LocalLayer1TransformActive
 import io.github.noctis.ui.theme.LocalNoctisColors
 import io.github.noctis.ui.theme.NoctisActionRow
 import io.github.noctis.ui.theme.NoctisCard
@@ -136,6 +139,7 @@ import io.github.noctis.ui.theme.NoctisFlipCardEntrance
 import io.github.noctis.ui.theme.NoctisMotion
 import io.github.noctis.ui.theme.NoctisSwitchRow
 import io.github.noctis.ui.theme.noctisCardGesture
+import io.github.noctis.ui.theme.recordToGraphicsLayer
 import kotlinx.coroutines.delay
 
 /**
@@ -161,6 +165,9 @@ fun HomeGridScreen(
     val ext = LocalNoctisColors.current
     val reportLaunchOrigin = LocalCardLaunchReporter.current
     val activeExpandingKeyState = LocalActiveExpandingCardKeyState.current
+    val layer1ScaledState = LocalLayer1TransformActive.current
+    val defaultCardBg = MaterialTheme.colorScheme.surfaceContainerLow
+    val heroCardBg = if (ext.isDark) defaultCardBg else Color.White
     val cfg = state.config
     val lanState by LanConfigServer.state.collectAsState()
 
@@ -366,6 +373,7 @@ fun HomeGridScreen(
             ) { index, slot ->
                 val widgetId = slot.id
                 val cardKey = "home_${widgetId.name}"
+                val cardContentLayer = rememberGraphicsLayer()
                 val isDragging = draggingId == widgetId
                 val pulseSeed = when (widgetId) {
                     HomeWidgetId.QUICK_BOOST -> boostFlipSeed
@@ -389,7 +397,9 @@ fun HomeGridScreen(
                 val itemModifier = Modifier
                     .zIndex(if (isDragging) 20f else 0f)
                     .onGloballyPositioned { coords ->
-                        itemBounds[widgetId] = coords.boundsInRoot()
+                        if (!layer1ScaledState.value) {
+                            itemBounds[widgetId] = coords.boundsInRoot()
+                        }
                     }
                     .then(
                         if (!isDragging) {
@@ -480,6 +490,7 @@ fun HomeGridScreen(
                             heroAccent = heroAccent,
                             lanState = lanState,
                             editMode = editMode,
+                            contentLayer = cardContentLayer,
                             onBoost = {
                                 boostFlipSeed++
                                 vm.runOneKeyBoost()
@@ -497,7 +508,9 @@ fun HomeGridScreen(
                                         CardLaunchOrigin(
                                             key = cardKey,
                                             rect = rect,
-                                            cornerRadius = if (widgetId == HomeWidgetId.SYSTEM_TELEMETRY) 22.dp else 18.dp,
+                                            cornerRadius = if (widgetId == HomeWidgetId.SYSTEM_TELEMETRY) 24.dp else 20.dp,
+                                            containerColor = if (widgetId == HomeWidgetId.SYSTEM_TELEMETRY) heroCardBg else defaultCardBg,
+                                            contentLayer = cardContentLayer,
                                             title = widgetId.title,
                                             subtitle = widgetId.subtitle,
                                             icon = widgetIconFor(widgetId),
@@ -1161,6 +1174,7 @@ private fun RenderHomeWidgetCard(
     heroAccent: Color,
     lanState: io.github.noctis.service.LanServerState,
     editMode: Boolean,
+    contentLayer: GraphicsLayer?,
     onBoost: () -> Unit,
     onFreezeAll: () -> Unit,
     onOpenDrawer: () -> Unit,
@@ -1180,6 +1194,7 @@ private fun RenderHomeWidgetCard(
                 heroAccent = heroAccent,
                 busy = state.busy,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
                 onLongClick = { onLongPress(HomeWidgetId.SYSTEM_TELEMETRY) }
             )
@@ -1198,6 +1213,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = memFrac,
                 primaryBarColor = ext.frost,
                 enabled = !editMode && !state.busy,
+                contentLayer = contentLayer,
                 onClick = onBoost,
                 onLongClick = { onLongPress(HomeWidgetId.QUICK_BOOST) }
             )
@@ -1236,6 +1252,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = freezeRatio,
                 primaryBarColor = ext.frost,
                 enabled = !editMode && !state.busy,
+                contentLayer = contentLayer,
                 onClick = onFreezeAll,
                 onLongClick = { onLongPress(HomeWidgetId.QUICK_FREEZE) }
             )
@@ -1253,6 +1270,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = onOpenDrawer,
                 onLongClick = { onLongPress(HomeWidgetId.QUICK_DRAWER) }
             )
@@ -1271,6 +1289,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.OPTIMIZE_PRESETS) },
                 onLongClick = { onLongPress(HomeWidgetId.QUICK_PRESETS) }
             )
@@ -1289,6 +1308,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = freezeRatio,
                 primaryBarColor = ext.frost,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.SMART_FREEZE) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_FREEZE) }
             )
@@ -1317,6 +1337,7 @@ private fun RenderHomeWidgetCard(
                 primaryBarColor = ext.frost,
                 secondaryProgress = if (totalProcs > 0) cachedProcs.toFloat() / totalProcs else 0f,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.PROCESS_MANAGE) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_PROCESS) }
             )
@@ -1336,6 +1357,7 @@ private fun RenderHomeWidgetCard(
                 primaryBarColor = ext.frost,
                 secondaryProgress = if (totalRules > 0) cfg.startBlockPkgs.size.toFloat() / totalRules else 0f,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.BG_CONTROL_HUB) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_BG_CONTROL) }
             )
@@ -1356,6 +1378,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.VIRTUAL_GALLERY) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_VIRTUAL_GALLERY) }
             )
@@ -1377,6 +1400,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.CLIPBOARD_PRIVACY) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_CLIPBOARD) }
             )
@@ -1401,6 +1425,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = ext.frost,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.TRAFFIC_MONITOR) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_TRAFFIC) }
             )
@@ -1419,6 +1444,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = if (autoOn) ext.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.MEMORY_OPTIMIZER) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_MEMORY_OPT) }
             )
@@ -1436,6 +1462,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = ext.frost,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.BEHAVIOR_INSIGHTS) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_INSIGHTS) }
             )
@@ -1455,6 +1482,7 @@ private fun RenderHomeWidgetCard(
                 primaryProgress = null,
                 primaryBarColor = ext.emerald,
                 enabled = !editMode,
+                contentLayer = contentLayer,
                 onClick = { onNavigate(FeatureRoute.LAN_SYNC) },
                 onLongClick = { onLongPress(HomeWidgetId.STAT_LAN_SYNC) }
             )
@@ -1682,6 +1710,7 @@ private fun AdaptiveDashboardCard(
     enabled: Boolean,
     secondaryProgress: Float = 0f,
     iconRotationState: State<Float>? = null,
+    contentLayer: GraphicsLayer? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1699,6 +1728,7 @@ private fun AdaptiveDashboardCard(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .recordToGraphicsLayer(contentLayer)
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -1778,6 +1808,7 @@ private fun AdaptiveDashboardCard(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .recordToGraphicsLayer(contentLayer)
                     .padding(15.dp),
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
@@ -1875,6 +1906,7 @@ private fun HeroTelemetryCard(
     heroAccent: Color,
     busy: Boolean,
     enabled: Boolean,
+    contentLayer: GraphicsLayer? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1891,6 +1923,7 @@ private fun HeroTelemetryCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .recordToGraphicsLayer(contentLayer)
                 .padding(horizontal = 18.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(18.dp)
