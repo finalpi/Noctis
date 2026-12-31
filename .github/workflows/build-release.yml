@@ -129,15 +129,11 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 彻底修复 Android 14–17 ART 编译与状态探测的 4 个底层 AOSP 接口 Bug（免 Root 通过 `system_server` 稳定运行）：
-            - 修复 ART 状态探测误调不存在的 `getOptimizationStatus` 导致全部应用永远显示「未优化」的问题，改为官方 `ArtManagerLocal.getDexoptStatus` + `getArtManagedFileStats` 真实读取每个应用的编译模式与 `.odex` 产物大小；
-            - 修复降级瘦身（`space-profile` / `verify`）未携带 `FLAG_SHOULD_DOWNGRADE` 与 `FLAG_FORCE_COMPILER_FILTER` 导致被 `artd` 0.05 秒静默跳过的问题，并直接解析 `DexoptResult` 真实编译模式、真实产物大小与无 profile 提示；
-            - 修复「空闲整理」仅调用 `scheduleBackgroundDexoptJob`（需等夜间充电）的问题，改为 `startBackgroundDexoptJob` 立即启动后台整理；
-            - 修复 `ArtManagerLocal` 报错被旧 PMS 接口吞掉导致失败原因不可见的问题。
-          - 修复「温和内存瘦身（不杀后台）」误调仅限 Shell 权限的 `setProcessMemoryTrimLevel` 导致在 `system_server` 全部触发 `SecurityException` 的 Bug，改为直接调用 `IApplicationThread.scheduleTrimMemory`，并校验 `CachedAppOptimizer.mCompactionHandler` 与 `mProcLock` 锁安全。
-          - 修复「安全清缓存」异步调用且未传 `FLAG_ALLOCATE_DEFY_ALL_RESERVED` 导致释放量恒显示 0 MB 的 Bug，改为同步阻塞调用 `PackageManagerService.freeStorage`（含异步 Latch 兜底）。
-          - 寄生子进程过滤排除系统 WebView 沙盒进程刷屏；明确标注仅 ZRAM `/proc/sys/vm` 写入需要 Root，并正确展示内核 Freezer 实时生效状态。
-          - 修复 5 处配置与状态保存丢失问题：`refreshAll()` 异步加载回写覆盖刚修改的配置、`onPause()` 退出未立即刷盘同步 `system_server`、`RemotePreferences` 迟到回调无时间戳校验回滚新配置、ART 应用选择与模式改用 JSON 同步 `commit()` 且勾选即实时保存（滑退不再丢失）、自定义模板修改后默认同步回写模板。
+          - 全面重做「内存与编译优化」页面为直观的应用列表布局（对齐「冻结 / 休眠」交互规范）：
+            - 顶栏直接点击切换 **「编译」**（全屏应用列表）与 **「内存」**（实时 RAM/ZRAM、温和瘦身、存储清理与寄生子进程列表）；
+            - **编译列表**：首屏即全屏应用列表 + 搜索栏 + 筛选漏斗（全部 / 已选 / 未优化 / 已优化 / 大产物≥20M / 冻结名单 / 显示系统应用），每行直观展示真实 ART 编译状态与 `.odex` 体积，勾选实时保存且列表不跳动，点右侧 `⋮` 支持单应用一键编译，底部常驻模式切换与一键编译操作栏；
+            - 右上角最右侧统一收纳 **设置与底层调优（⚙️）** 面板（锁屏自动瘦身、锁屏清子进程、原生内核 Freezer、系统 ART 全机后台整理与 ZRAM 内核参数），界面更干净高效。
+          - 修复过度滚动与下拉刷新在内存优化页面的手势冲突。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

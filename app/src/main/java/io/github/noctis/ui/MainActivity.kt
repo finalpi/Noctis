@@ -302,6 +302,8 @@ private fun NoctisRoot(
     var guideDismissVersion by remember { mutableIntStateOf(0) }
     var freezeHubTab by remember { mutableIntStateOf(0) } // 0 = 冻结, 1 = 休眠
     var showFreezeToolsSheet by remember { mutableStateOf(false) }
+    var memoryHubTab by remember { mutableIntStateOf(0) } // 0 = 编译, 1 = 内存
+    var showMemoryToolsSheet by remember { mutableStateOf(false) }
 
     val currentOverlay = overlayStack.lastOrNull()
     val effectiveRoute = currentOverlay?.route ?: primaryRoute
@@ -316,6 +318,7 @@ private fun NoctisRoot(
 
     fun selectTab(route: FeatureRoute) {
         showFreezeToolsSheet = false
+        showMemoryToolsSheet = false
         homeEditMode = false
         pendingOrigin = null
         if (overlayStack.isNotEmpty() || activeOverlaySnapshot != null) {
@@ -335,6 +338,7 @@ private fun NoctisRoot(
 
     fun navigate(route: FeatureRoute) {
         showFreezeToolsSheet = false
+        showMemoryToolsSheet = false
         homeEditMode = false
         val origin = consumePendingOrigin()
 
@@ -391,6 +395,7 @@ private fun NoctisRoot(
 
     fun popBack() {
         showFreezeToolsSheet = false
+        showMemoryToolsSheet = false
         if (homeEditMode && overlayStack.isEmpty()) {
             homeEditMode = false
             return
@@ -513,6 +518,12 @@ private fun NoctisRoot(
                                 freezeHubTab = tab
                             },
                             onOpenFreezeTools = { showFreezeToolsSheet = true },
+                            memoryHubTab = memoryHubTab,
+                            onSelectMemoryTab = { tab ->
+                                showMemoryToolsSheet = false
+                                memoryHubTab = tab
+                            },
+                            onOpenMemoryTools = { showMemoryToolsSheet = true },
                             guide = primaryGuide,
                             showTipDot = showPrimaryTip,
                             onOpenHelp = { g ->
@@ -533,7 +544,8 @@ private fun NoctisRoot(
                     CompositionLocalProvider(LocalNoctisBottomInset provides 0.dp) {
                         val hasPullToRefresh = primaryRoute == FeatureRoute.HOME ||
                             primaryRoute == FeatureRoute.SMART_FREEZE ||
-                            primaryRoute == FeatureRoute.PROCESS_MANAGE
+                            primaryRoute == FeatureRoute.PROCESS_MANAGE ||
+                            primaryRoute == FeatureRoute.MEMORY_OPTIMIZER
                         NoctisSpringOverscrollBox(
                             enableTopOverscroll = !hasPullToRefresh,
                             modifier = Modifier
@@ -570,7 +582,10 @@ private fun NoctisRoot(
                                         onSetShowHomeSettings = { showHomeSettings = it },
                                         freezeHubTab = freezeHubTab,
                                         showFreezeToolsSheet = showFreezeToolsSheet && overlayStack.isEmpty(),
-                                        onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
+                                        onDismissFreezeToolsSheet = { showFreezeToolsSheet = false },
+                                        memoryHubTab = memoryHubTab,
+                                        showMemoryToolsSheet = showMemoryToolsSheet && overlayStack.isEmpty(),
+                                        onDismissMemoryToolsSheet = { showMemoryToolsSheet = false }
                                     )
                                 }
                             }
@@ -739,6 +754,12 @@ private fun NoctisRoot(
                                         freezeHubTab = tab
                                     },
                                     onOpenFreezeTools = { showFreezeToolsSheet = true },
+                                    memoryHubTab = memoryHubTab,
+                                    onSelectMemoryTab = { tab ->
+                                        showMemoryToolsSheet = false
+                                        memoryHubTab = tab
+                                    },
+                                    onOpenMemoryTools = { showMemoryToolsSheet = true },
                                     guide = overlayGuide,
                                     showTipDot = showOverlayTip,
                                     onOpenHelp = { g ->
@@ -757,7 +778,8 @@ private fun NoctisRoot(
                             ) {
                                 val overlayHasPullToRefresh = topOverlay.route == FeatureRoute.HOME ||
                                     topOverlay.route == FeatureRoute.SMART_FREEZE ||
-                                    topOverlay.route == FeatureRoute.PROCESS_MANAGE
+                                    topOverlay.route == FeatureRoute.PROCESS_MANAGE ||
+                                    topOverlay.route == FeatureRoute.MEMORY_OPTIMIZER
                                 NoctisSpringOverscrollBox(
                                     enableTopOverscroll = !overlayHasPullToRefresh,
                                     modifier = Modifier
@@ -798,7 +820,10 @@ private fun NoctisRoot(
                                             onSetShowHomeSettings = {},
                                             freezeHubTab = freezeHubTab,
                                             showFreezeToolsSheet = showFreezeToolsSheet,
-                                            onDismissFreezeToolsSheet = { showFreezeToolsSheet = false }
+                                            onDismissFreezeToolsSheet = { showFreezeToolsSheet = false },
+                                            memoryHubTab = memoryHubTab,
+                                            showMemoryToolsSheet = showMemoryToolsSheet,
+                                            onDismissMemoryToolsSheet = { showMemoryToolsSheet = false }
                                         )
                                     }
 
@@ -1126,6 +1151,9 @@ private fun NoctisTopBar(
     freezeHubTab: Int,
     onSelectFreezeTab: (Int) -> Unit,
     onOpenFreezeTools: () -> Unit,
+    memoryHubTab: Int,
+    onSelectMemoryTab: (Int) -> Unit,
+    onOpenMemoryTools: () -> Unit,
     guide: RouteGuide?,
     showTipDot: Boolean,
     onOpenHelp: (RouteGuide) -> Unit,
@@ -1244,6 +1272,36 @@ private fun NoctisTopBar(
                                 if (freezeHubTab != 1) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onSelectFreezeTab(1)
+                                }
+                            }
+                        )
+                    }
+                }
+                FeatureRoute.MEMORY_OPTIMIZER -> {
+                    Row(
+                        modifier = Modifier.graphicsLayer { alpha = titleAlphaProvider() },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        TopBarSwitchTitle(
+                            label = "编译",
+                            count = state.artSelectedPackages.size,
+                            selected = memoryHubTab == 0,
+                            onClick = {
+                                if (memoryHubTab != 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectMemoryTab(0)
+                                }
+                            }
+                        )
+                        TopBarSwitchTitle(
+                            label = "内存",
+                            count = state.memOptSnapshot.parasiticChildren.size,
+                            selected = memoryHubTab == 1,
+                            onClick = {
+                                if (memoryHubTab != 1) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectMemoryTab(1)
                                 }
                             }
                         )
@@ -1388,6 +1446,15 @@ private fun NoctisTopBar(
                     ) {
                         Icon(Icons.Outlined.Tune, contentDescription = "工具与策略")
                     }
+                } else if (route == FeatureRoute.MEMORY_OPTIMIZER) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMemoryTools()
+                        }
+                    ) {
+                        Icon(Icons.Outlined.Tune, contentDescription = "内存与底层设置")
+                    }
                 }
             }
         }
@@ -1406,7 +1473,10 @@ private fun NoctisRouteContent(
     onSetShowHomeSettings: (Boolean) -> Unit,
     freezeHubTab: Int,
     showFreezeToolsSheet: Boolean,
-    onDismissFreezeToolsSheet: () -> Unit
+    onDismissFreezeToolsSheet: () -> Unit,
+    memoryHubTab: Int,
+    showMemoryToolsSheet: Boolean,
+    onDismissMemoryToolsSheet: () -> Unit
 ) {
     when (route) {
         FeatureRoute.HOME -> HomeGridScreen(
@@ -1513,7 +1583,13 @@ private fun NoctisRouteContent(
         FeatureRoute.AUDIO_FOCUS_HISTORY -> AudioFocusHistoryScreen(state, vm)
 
         // 系统与诊断
-        FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(state, vm)
+        FeatureRoute.MEMORY_OPTIMIZER -> MemoryOptimizerScreen(
+            state = state,
+            vm = vm,
+            activeTab = memoryHubTab,
+            showToolsSheet = showMemoryToolsSheet,
+            onDismissToolsSheet = onDismissMemoryToolsSheet
+        )
         FeatureRoute.LAN_SYNC -> LanSyncScreen(state, vm)
         FeatureRoute.BEHAVIOR_INSIGHTS -> BehaviorInsightsScreen(
             state = state,

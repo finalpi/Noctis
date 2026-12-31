@@ -165,12 +165,12 @@ object RouteHelpRegistry {
         )
         FeatureRoute.MEMORY_OPTIMIZER -> RouteGuide(
             key = "memory_optimizer",
-            title = "内存深度优化说明",
-            brief = "温和瘦身不杀后台，寄生子进程清理不动主界面，ART 分级编译避免全量预编译反增内存。",
+            title = "编译与内存优化说明",
+            brief = "顶栏可切换「编译」应用列表与「内存」清理，右上角齿轮内提供锁屏自动瘦身、Freezer 与 ZRAM 调优。",
             bullets = listOf(
-                "温和瘦身：发送 TRIM_MEMORY_COMPLETE 释放图片/WebView 缓存，并调用系统 CachedAppOptimizer 把后台冷页压入 ZRAM，切回应用不重载。",
-                "寄生子进程清理：仅回收 :appbrand / :tools / :webview / :push 等闲置子进程，保留主进程与前台播音应用。",
-                "ART 分级编译：高频主力推荐 speed-profile，低频/冻结应用推荐 space-profile 或 verify（省 RAM 与闪存）；全量 speed 编译反而会增加内存占用。"
+                "编译列表：直接勾选应用、选好底部模式点开始即可，勾选实时保存；点右侧 ⋮ 可对单个应用一键编译，下拉可刷新状态。",
+                "模式建议：高频主力选「常用加速 (speed-profile)」，刚更新的大应用可选「全量提速 (speed)」，低频/冻结应用选「低频瘦身」或「省空间」。",
+                "内存清理：温和瘦身不杀后台、切回不重载；寄生子进程清理仅回收 :appbrand / :tools / :push 等闲置子进程，不动主界面。"
             )
         )
         FeatureRoute.LAN_SYNC -> RouteGuide(
