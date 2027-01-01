@@ -26,6 +26,7 @@ import io.github.noctis.model.StartBlockRecord
 import io.github.noctis.model.TrampolineRule
 import io.github.noctis.model.UserPkg
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -222,5 +223,15 @@ class ConfigCodecTest {
         assertEquals(UserPkg(999, "com.tencent.mm"), UserPkg.parse("999:com.tencent.mm"))
         assertEquals(null, UserPkg.parse("  "))
         assertTrue(ConfigCodec.decodeConfig("not-json").smartFreezePkgs.isEmpty())
+    }
+
+    @Test
+    fun suspendKeepIconColorRoundTripsAndDefaultsFalse() {
+        val defaultDecoded = ConfigCodec.decodeConfig("{}")
+        assertFalse(defaultDecoded.suspendKeepIconColorEnabled)
+
+        val enabled = NoctisConfig(suspendKeepIconColorEnabled = true)
+        val roundTripped = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(enabled))
+        assertTrue(roundTripped.suspendKeepIconColorEnabled)
     }
 }

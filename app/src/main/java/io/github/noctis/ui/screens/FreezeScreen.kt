@@ -542,8 +542,9 @@ fun FreezeScreen(
                 // Freeze method & delay
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoctisSectionHeader("冻结方式")
+                    val suspendLabel = if (cfg.suspendKeepIconColorEnabled) "挂起（彩色图标·推荐）" else "挂起（暗色图标·推荐）"
                     NoctisSegmentedControl(
-                        items = listOf("挂起（暗色图标·推荐）", "停用（隐藏图标）"),
+                        items = listOf(suspendLabel, "停用（隐藏图标）"),
                         selectedIndex = if (cfg.freezeMethod == FreezeMethod.SUSPEND) 0 else 1,
                         onSelect = { idx ->
                             val targetMethod = if (idx == 0) FreezeMethod.SUSPEND else FreezeMethod.DISABLE
@@ -560,6 +561,16 @@ fun FreezeScreen(
                             }
                         }
                     )
+                    if (cfg.freezeMethod == FreezeMethod.SUSPEND) {
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            NoctisSwitchRow(
+                                title = "挂起保持彩色图标（不变灰）",
+                                subtitle = "对系统与第三方桌面隐藏灰化标记，原生匹配图标包，点击直接无感解挂",
+                                checked = cfg.suspendKeepIconColorEnabled,
+                                onCheckedChange = { v -> vm.updateConfig { it.copy(suspendKeepIconColorEnabled = v) } }
+                            )
+                        }
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1213,8 +1224,9 @@ fun FreezeScreen(
             val matchesOld = if (cfg.freezeMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
             app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
         }
-        val oldName = if (cfg.freezeMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
-        val newName = if (targetMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
+        val suspendLabel = if (cfg.suspendKeepIconColorEnabled) "挂起（彩色图标）" else "挂起（暗色图标）"
+        val oldName = if (cfg.freezeMethod == FreezeMethod.SUSPEND) suspendLabel else "停用（隐藏图标）"
+        val newName = if (targetMethod == FreezeMethod.SUSPEND) suspendLabel else "停用（隐藏图标）"
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pendingModeSwitch = null },
             title = { Text("切换冻结方式", fontWeight = FontWeight.Bold) },

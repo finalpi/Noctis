@@ -625,4 +625,33 @@ class PolicyDecisionTest {
             PolicyEngine.resolveAccessibilityHideMode(cfg.copy(privacyCheatEnabled = false), bankApp, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
         )
     }
+
+    @Test
+    fun suspendKeepIconColorMasksOnlyManagedPackagesForLaunchers() {
+        val cfgOff = NoctisConfig(
+            suspendKeepIconColorEnabled = false,
+            smartFreezePkgs = setOf(taobao)
+        )
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOff, taobao, "com.teslacoilsw.launcher"))
+
+        val cfgOn = NoctisConfig(
+            suspendKeepIconColorEnabled = true,
+            smartFreezePkgs = setOf(taobao),
+            freezeDependencies = mapOf(taobao to setOf(zhihu)),
+            residentPkgs = setOf(wechat0)
+        )
+        // Third-party launcher (Nova) & system launcher see full color for managed freeze apps & dependencies
+        assertTrue(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, taobao, "com.teslacoilsw.launcher"))
+        assertTrue(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, zhihu, "com.google.android.apps.nexuslauncher"))
+        assertTrue(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, taobao, null))
+
+        // Unmanaged app (e.g. Digital Wellbeing suspended) and resident/core apps are never masked
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, fladder, "com.teslacoilsw.launcher"))
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, wechat0, "com.teslacoilsw.launcher"))
+
+        // Noctis itself, Android Settings, and android always observe real suspended state
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, taobao, PolicyEngine.SELF_PACKAGE))
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, taobao, "com.android.settings"))
+        assertFalse(PolicyEngine.shouldMaskSuspendedForLauncher(cfgOn, taobao, "android"))
+    }
 }

@@ -8,6 +8,7 @@ data class NoctisConfig(
     val smartFreezeScreenOffEnabled: Boolean = true,
     val smartFreezeDelaySeconds: Int = 0,
     val freezeMethod: FreezeMethod = FreezeMethod.SUSPEND,
+    val suspendKeepIconColorEnabled: Boolean = false,
     val enableOnLaunchEnabled: Boolean = true,
     val enableOnLaunchByDefault: Boolean = true,
     val smartFreezeShowTips: Boolean = false,
@@ -264,6 +265,28 @@ object PolicyEngine {
             config.freezeDependencies.values.any { target in it } ||
             config.freezeGroups.any { target in it.packages } ||
             (config.imRelayEnabled && target in config.imRelayPkgs)
+    }
+
+    /**
+     * Whether Home Launchers (Nova / Pixel / Lawnchair / System Launcher) should see [target]
+     * without FLAG_SUSPENDED graying when "挂起保持彩色图标" is enabled.
+     * Never masks suspension from Noctis itself, Android Settings, or unmanaged packages (e.g. Digital Wellbeing).
+     */
+    fun shouldMaskSuspendedForLauncher(
+        config: NoctisConfig,
+        target: UserPkg,
+        callingPackage: String? = null
+    ): Boolean {
+        if (!config.suspendKeepIconColorEnabled) return false
+        if (!callingPackage.isNullOrBlank() && (
+                callingPackage == SELF_PACKAGE ||
+                    callingPackage == "com.android.settings" ||
+                    callingPackage == "android"
+                )
+        ) {
+            return false
+        }
+        return isManagedFreezePackage(config, target)
     }
 
     /**

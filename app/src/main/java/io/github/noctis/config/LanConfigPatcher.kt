@@ -211,6 +211,7 @@ object LanConfigPatcher {
         put("residentCount", cfg.residentPkgs.size)
         put("appLockCount", cfg.appLockPkgs.size)
         put("freezeMethod", cfg.freezeMethod.name)
+        put("suspendKeepIconColorEnabled", cfg.suspendKeepIconColorEnabled)
         put("virtualGalleryEnabled", cfg.virtualGalleryEnabled)
         put("memAutoTrimOnScreenOff", cfg.memAutoTrimOnScreenOff)
         put("memAutoCleanChildOnScreenOff", cfg.memAutoCleanChildOnScreenOff)

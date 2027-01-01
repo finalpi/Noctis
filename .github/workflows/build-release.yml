@@ -129,15 +129,10 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - **彻底修复热重载后状态栏出现两份网速重叠（以及 \`NOCTIS_RPC\` 通道失效）的问题**：
-            - 对 \`ContentProviderNative.onTransact\`、\`ContentProvider\$Transport.call\` 与 \`ContentProvider.call\` 执行 \`deoptimize\`，避免 ART AOT/内联绕过钩子；
-            - 热重载时自动保留并通过运行中 \`ActivityThread\` / \`AMS\` 的 \`mProviderMap\` 实时找回 \`SettingsProvider\` 类加载器，同时将 \`Transport.call\` 与 \`SettingsProvider.call\` 统一为单入口分发，彻底消除同一方法重复 Hook；
-            - 恢复 SystemUI 与 \`system_server\` 心跳联动，原生状态栏网速接管后立即卸载兜底悬浮窗，不再叠加双份显示。
-          - **修复 SystemUI 模块热重载丢失 \`ClassLoader\` 及子进程误注入**：
-            - 热重载保留并从已挂载状态栏根视图自动恢复 SystemUI 真实类加载器，\`Clock.onDarkChanged\`（自动深浅色）与 \`CommandQueue.setWindowState\`（全屏自动隐藏）热升后继续生效；
-            - 跳过 \`com.android.systemui:screenshot\` 等临时子进程，消除截屏时的多余线程与 Hook 开销。
-          - **息屏/亮屏心跳宽限期防闪烁**：
-            - 亮屏瞬间立即补发 SystemUI 心跳并在 \`system_server\` 侧提供 5 秒宽限与到期复核，防止长时息屏后点亮屏幕瞬间闪出兜底浮窗。
+          - **新增「挂起保持彩色图标（不变灰）」选项**（位置：冻结 → 右上角 `⚙️` → 冻结与唤醒策略 → 冻结方式）：
+            - 纯 `system_server` 层全链路适配（`LauncherAppsImpl`、`MyPackageMonitor.onPackagesSuspended`、针对桌面调用方的 `IPackageManagerBase` 及 `ACTION_PACKAGES_SUSPENDED` 广播过滤），兼容系统桌面与第三方桌面（Nova / Lawnchair / Pixel / HyperOS 等）；
+            - 保持系统真实挂起冻结与零后台驻留拦截，同时桌面保留原版彩色图标并 **100% 原生自动匹配第三方桌面图标包**，点击图标即无感解挂启动；
+            - 开关切换后立即向已注册桌面下发即时刷新回调，已变灰的图标无需重启桌面即可立刻恢复彩色（仅作用于 Noctis 冻结受管应用，不影响 Noctis 自身、系统设置及数字健康等其他挂起状态）。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

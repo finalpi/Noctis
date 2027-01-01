@@ -58,6 +58,7 @@ object ConfigCodec {
         obj.put("smartFreezeScreenOffEnabled", config.smartFreezeScreenOffEnabled)
         obj.put("smartFreezeDelaySeconds", config.smartFreezeDelaySeconds.coerceAtLeast(0))
         obj.put("freezeMethod", config.freezeMethod.name)
+        obj.put("suspendKeepIconColorEnabled", config.suspendKeepIconColorEnabled)
         obj.put("enableOnLaunchEnabled", config.enableOnLaunchEnabled)
         obj.put("enableOnLaunchByDefault", config.enableOnLaunchByDefault)
         obj.put("smartFreezeShowTips", config.smartFreezeShowTips)
@@ -556,6 +557,7 @@ object ConfigCodec {
                 smartFreezeScreenOffEnabled = obj.optBoolean("smartFreezeScreenOffEnabled", true),
                 smartFreezeDelaySeconds = obj.optInt("smartFreezeDelaySeconds", 0).coerceAtLeast(0),
                 freezeMethod = FreezeMethod.fromName(obj.optString("freezeMethod", FreezeMethod.SUSPEND.name)),
+                suspendKeepIconColorEnabled = obj.optBoolean("suspendKeepIconColorEnabled", false),
                 enableOnLaunchEnabled = obj.optBoolean("enableOnLaunchEnabled", true),
                 enableOnLaunchByDefault = obj.optBoolean("enableOnLaunchByDefault", true),
                 smartFreezeShowTips = obj.optBoolean("smartFreezeShowTips", false),

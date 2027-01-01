@@ -9,12 +9,15 @@ import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.net.wifi.WifiManager
+import android.os.Binder
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.UserHandle
 import android.util.Log
 import io.github.noctis.config.ConfigCodec
 import io.github.noctis.model.FreezeMethod
@@ -67,6 +70,16 @@ class SystemServerEngine(
     private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
     private val reentrantResolveGuard = ThreadLocal.withInitial { false }
     private val pushDelegateGuard = ThreadLocal.withInitial { false }
+    private val homeUidQueryGuard = ThreadLocal.withInitial { false }
+
+    @Volatile
+    private var launcherAppsImplRef: Any? = null
+
+    @Volatile
+    private var cachedHomeLauncherAppIds: Set<Int> = emptySet()
+
+    @Volatile
+    private var cachedHomeLauncherRefreshMs: Long = 0L
 
     /** Maps "userId:pkg" -> unlock expiry ms for AppLock */
     private val appLockUnlockedUntil = ConcurrentHashMap<String, Long>()
@@ -191,6 +204,7 @@ class SystemServerEngine(
                 "Updated ($source): freeze=${newCfg.smartFreezePkgs.size}, bg=${newCfg.bgRestrictPkgs.size}, im=${newCfg.imRelayPkgs.size}"
             )
             syncSensorUidStates(prevCfg, newCfg)
+            syncLauncherSuspendedIconColor(prevCfg, newCfg)
             rescheduleImRelayPulse()
             clipboardHooks.syncScreenshotObserver()
             trafficOverlay.applyConfig(newCfg.trafficOverlay)
@@ -267,6 +281,7 @@ class SystemServerEngine(
             mediaFocusControl = restoredState["mediaFocusControl"]
             nmsInstance = restoredState["nms"]
             settingsClassLoader = restoredState["settingsClassLoader"] as? ClassLoader
+            launcherAppsImplRef = restoredState["launcherAppsImpl"]
             val sysUiAttached = (restoredState["trafficSysUiAttached"] as? Boolean) ?: false
             val sysUiHb = (restoredState["trafficSysUiHeartbeatMs"] as? Long) ?: 0L
             trafficOverlay.restoreHotReloadState(sysUiAttached, sysUiHb)
@@ -312,6 +327,7 @@ class SystemServerEngine(
             "ams" to amsInstance,
             "mediaFocusControl" to mediaFocusControl,
             "nms" to nmsInstance,
+            "launcherAppsImpl" to launcherAppsImplRef,
             "classLoader" to classLoader,
             "settingsClassLoader" to settingsClassLoader,
             "trafficSysUiAttached" to sysUiAttached,
@@ -397,6 +413,7 @@ class SystemServerEngine(
                     "Reloaded ($reason): freeze=${config.smartFreezePkgs.size}, bg=${config.bgRestrictPkgs.size}, standby=${config.smartStandbyPkgs.size}"
                 )
                 syncSensorUidStates(prevCfg, config)
+                syncLauncherSuspendedIconColor(prevCfg, config)
                 rescheduleImRelayPulse()
                 clipboardHooks.syncScreenshotObserver()
                 trafficOverlay.applyConfig(config.trafficOverlay)
@@ -466,6 +483,7 @@ class SystemServerEngine(
         hookActivityStarterExecuteRequest()
         hookQueryIntentActivitiesForSmartWake()
         hookLauncherAppsStartShortcut()
+        hookSuspendedLauncherIconColor()
         hookRecentTasksNotifyRemoved()
         hookAtmsRemoveTask()
         hookMediaFocusControl()
@@ -797,7 +815,8 @@ class SystemServerEngine(
                         val resolvedTarget = UserPkg(userId, resolvedPkg)
                         val appFlags = resolvedActInfo.applicationInfo?.flags ?: 0
                         val hasSuspendedFlag = (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0
-                        if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, resolvedTarget) &&
+                        if ((PolicyEngine.shouldUnfreezeOnLaunch(cfg, resolvedTarget) ||
+                                (cfg.suspendKeepIconColorEnabled && PolicyEngine.isManagedFreezePackage(cfg, resolvedTarget))) &&
                             (hasSuspendedFlag || bridge.isPackageSuspended(resolvedPkg, userId))
                         ) {
                             unfreezeIfNeeded(resolvedTarget, "implicit_suspend_wake:${intent.scheme ?: intent.action}")
@@ -865,7 +884,9 @@ class SystemServerEngine(
                                 val appFlags = aInfo.applicationInfo?.flags ?: 0
                                 val isSus = (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0 ||
                                     bridge.isPackageSuspended(pkg, userId)
-                                if (isSus && PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                                if (isSus && (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target) ||
+                                        (cfg.suspendKeepIconColorEnabled && PolicyEngine.isManagedFreezePackage(cfg, target)))
+                                ) {
                                     unfreezeIfNeeded(target, "interceptor_suspended_wake")
                                     aInfo.applicationInfo?.let { ai ->
                                         ai.flags = ai.flags and ApplicationInfo.FLAG_SUSPENDED.inv()
@@ -1153,14 +1174,19 @@ class SystemServerEngine(
             // Seamless SUSPEND desktop icon tap: unsuspend + wake dependencies BEFORE LauncherApps checks suspended state
             clazz.declaredMethods.filter { it.name == "startActivityAsUser" || it.name == "startMainActivity" }.forEach { method ->
                 registerHook(method) { chain ->
+                    if (launcherAppsImplRef == null && chain.thisObject != null) {
+                        launcherAppsImplRef = chain.thisObject
+                    }
                     val cfg = config
-                    if (cfg.enableOnLaunchEnabled) {
+                    if (cfg.enableOnLaunchEnabled || cfg.suspendKeepIconColorEnabled) {
                         val comp = chain.args.firstOrNull { it is ComponentName } as? ComponentName
                         val pkg = comp?.packageName
                         val userId = extractUserIdFromArgs(chain.args)
                         if (!pkg.isNullOrBlank()) {
                             val target = UserPkg(userId, pkg)
-                            if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target)) {
+                            if (PolicyEngine.shouldUnfreezeOnLaunch(cfg, target) ||
+                                (cfg.suspendKeepIconColorEnabled && PolicyEngine.isManagedFreezePackage(cfg, target))
+                            ) {
                                 unfreezeIfNeeded(target, "launcher_icon_tap")
                             }
                         }
@@ -1173,6 +1199,437 @@ class SystemServerEngine(
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    /**
+     * Keeps SUSPEND-frozen app icons full-color (no graying/desaturation) on both System Launchers
+     * and third-party launchers (Nova / Lawnchair / Pixel Launcher / HyperOS / Niagara) while keeping
+     * real system suspension + zero-RAM enforcement 100% intact.
+     *
+     * Covers ALL Android 12-17 launcher discovery & live-notification channels:
+     * 1. LauncherAppsImpl.getLauncherActivities / resolveLauncherActivityInternal / getApplicationInfo
+     * 2. LauncherAppsImpl$MyPackageMonitor.onPackagesSuspended (blocks live gray-out callbacks)
+     * 3. IPackageManagerBase / PackageManagerService (Home Launcher callers only: isPackageSuspendedForUser,
+     *    getApplicationInfo, getActivityInfo, queryIntentActivities)
+     * 4. IntentFirewall.checkBroadcast (drops ACTION_PACKAGES_SUSPENDED only for Home Launcher receivers)
+     */
+    private fun hookSuspendedLauncherIconColor() {
+        val hookName = "Launcher.suspendColor"
+        var hooked = 0
+        runCatching {
+            val laClass = Class.forName("com.android.server.pm.LauncherAppsService\$LauncherAppsImpl", false, classLoader)
+
+            fun extractUserId(args: List<Any?>): Int {
+                val uh = args.firstOrNull { it is UserHandle } as? UserHandle
+                if (uh != null) {
+                    val id = runCatching { uh.javaClass.getMethod("getIdentifier").invoke(uh) as? Int }.getOrNull()
+                    if (id != null && id >= 0) return id
+                }
+                return (args.lastOrNull { it is Int } as? Int)?.takeIf { it >= 0 } ?: 0
+            }
+
+            // Capture LauncherAppsImpl when listeners register too
+            laClass.declaredMethods.filter { it.name == "addOnAppsChangedListener" }.forEach { m ->
+                registerHook(m) { chain ->
+                    if (chain.thisObject != null) launcherAppsImplRef = chain.thisObject
+                    chain.proceed()
+                }
+            }
+
+            // 1a. LauncherAppsImpl.getLauncherActivities -> clear FLAG_SUSPENDED on cloned ActivityInfo
+            laClass.declaredMethods.filter { it.name == "getLauncherActivities" }.forEach { m ->
+                registerHook(m) { chain ->
+                    if (chain.thisObject != null) launcherAppsImplRef = chain.thisObject
+                    val result = chain.proceed() ?: return@registerHook null
+                    val cfg = config
+                    if (!cfg.suspendKeepIconColorEnabled) return@registerHook result
+                    val callingPkg = chain.args.firstOrNull() as? String
+                    val userId = extractUserId(chain.args)
+                    runCatching {
+                        val list = result.javaClass.getMethod("getList").invoke(result) as? List<*>
+                        if (list != null) {
+                            for (item in list) {
+                                if (item == null) continue
+                                stripSuspendedOnLauncherActivityInfo(item, cfg, userId, callingPkg)
+                            }
+                        }
+                    }
+                    result
+                }
+                hooked++
+            }
+
+            // 1b. LauncherAppsImpl.resolveLauncherActivityInternal -> clear FLAG_SUSPENDED on cloned ActivityInfo
+            laClass.declaredMethods.filter { it.name == "resolveLauncherActivityInternal" }.forEach { m ->
+                registerHook(m) { chain ->
+                    if (chain.thisObject != null) launcherAppsImplRef = chain.thisObject
+                    val result = chain.proceed() ?: return@registerHook null
+                    val cfg = config
+                    if (!cfg.suspendKeepIconColorEnabled) return@registerHook result
+                    val callingPkg = chain.args.firstOrNull() as? String
+                    val userId = extractUserId(chain.args)
+                    runCatching { stripSuspendedOnLauncherActivityInfo(result, cfg, userId, callingPkg) }
+                    result
+                }
+                hooked++
+            }
+
+            // 1c. LauncherAppsImpl.getApplicationInfo -> return cloned ApplicationInfo without FLAG_SUSPENDED
+            laClass.declaredMethods.filter { it.name == "getApplicationInfo" }.forEach { m ->
+                registerHook(m) { chain ->
+                    if (chain.thisObject != null) launcherAppsImplRef = chain.thisObject
+                    val result = chain.proceed() as? ApplicationInfo ?: return@registerHook null
+                    val cfg = config
+                    if (!cfg.suspendKeepIconColorEnabled) return@registerHook result
+                    val callingPkg = chain.args.getOrNull(0) as? String
+                    val pkg = (chain.args.getOrNull(1) as? String) ?: result.packageName ?: return@registerHook result
+                    val userId = extractUserId(chain.args)
+                    if (PolicyEngine.shouldMaskSuspendedForLauncher(cfg, UserPkg(userId, pkg), callingPkg)) {
+                        return@registerHook cloneApplicationInfoWithoutSuspended(result) ?: result
+                    }
+                    result
+                }
+                hooked++
+            }
+
+            // 2. LauncherAppsImpl$MyPackageMonitor.onPackagesSuspended -> suppress live gray-out notifications
+            runCatching {
+                val monClass = Class.forName(
+                    "com.android.server.pm.LauncherAppsService\$LauncherAppsImpl\$MyPackageMonitor",
+                    false,
+                    classLoader
+                )
+                monClass.declaredMethods.filter { it.name == "onPackagesSuspended" }.forEach { m ->
+                    registerHook(m) { chain ->
+                        if (launcherAppsImplRef == null && chain.thisObject != null) {
+                            launcherAppsImplRef = bridge.readField(chain.thisObject!!, "this\$0")
+                        }
+                        val cfg = config
+                        if (!cfg.suspendKeepIconColorEnabled) return@registerHook chain.proceed()
+                        val rawPkgs = chain.args.firstOrNull() as? Array<*> ?: return@registerHook chain.proceed()
+                        val userId = runCatching {
+                            (chain.thisObject?.javaClass?.getMethod("getChangingUserId")?.invoke(chain.thisObject) as? Int)
+                                ?.takeIf { it >= 0 }
+                        }.getOrNull() ?: 0
+                        val remaining = ArrayList<String>(rawPkgs.size)
+                        var filteredAny = false
+                        for (item in rawPkgs) {
+                            val p = item as? String ?: continue
+                            if (PolicyEngine.isManagedFreezePackage(cfg, UserPkg(userId, p))) {
+                                filteredAny = true
+                            } else {
+                                remaining += p
+                            }
+                        }
+                        if (!filteredAny) return@registerHook chain.proceed()
+                        if (remaining.isEmpty()) return@registerHook null
+                        val patchedArgs = chain.args.toTypedArray()
+                        patchedArgs[0] = remaining.toTypedArray()
+                        chain.proceed(patchedArgs)
+                    }
+                    hooked++
+                }
+            }
+
+            // 3. IPackageManagerBase (Android 13-17) / PackageManagerService (Android 12) for Home Launchers only
+            //    (strictly skips callingUid < 10000 so system_server / Settings / Noctis always see true suspension!)
+            val pmBinderClass = runCatching {
+                Class.forName("com.android.server.pm.IPackageManagerBase", false, classLoader)
+            }.getOrElse {
+                Class.forName("com.android.server.pm.PackageManagerService", false, classLoader)
+            }
+            val parceledListSliceClass = runCatching {
+                Class.forName("android.content.pm.ParceledListSlice", false, classLoader)
+            }.getOrNull()
+            val sliceCtor = runCatching {
+                parceledListSliceClass?.getConstructor(List::class.java)
+            }.getOrNull()
+
+            pmBinderClass.declaredMethods.filter {
+                it.name == "isPackageSuspendedForUser" && it.parameterTypes.size >= 2 && it.parameterTypes[0] == String::class.java
+            }.forEach { m ->
+                registerHook(m) { chain ->
+                    val callingUid = Binder.getCallingUid()
+                    if (callingUid >= 10000) {
+                        val cfg = config
+                        if (cfg.suspendKeepIconColorEnabled) {
+                            val pkg = chain.args.getOrNull(0) as? String
+                            val userId = (chain.args.getOrNull(1) as? Int)?.takeIf { it >= 0 } ?: 0
+                            if (!pkg.isNullOrBlank() &&
+                                PolicyEngine.isManagedFreezePackage(cfg, UserPkg(userId, pkg)) &&
+                                isHomeLauncherUid(callingUid)
+                            ) {
+                                return@registerHook false
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+                hooked++
+            }
+
+            pmBinderClass.declaredMethods.filter {
+                it.name == "getApplicationInfo" && it.parameterTypes.size == 3 && it.parameterTypes[0] == String::class.java
+            }.forEach { m ->
+                registerHook(m) { chain ->
+                    val result = chain.proceed() as? ApplicationInfo ?: return@registerHook null
+                    val callingUid = Binder.getCallingUid()
+                    if (callingUid >= 10000 && (result.flags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
+                        val cfg = config
+                        if (cfg.suspendKeepIconColorEnabled) {
+                            val pkg = (chain.args.getOrNull(0) as? String) ?: result.packageName ?: return@registerHook result
+                            val userId = (chain.args.getOrNull(2) as? Int)?.takeIf { it >= 0 } ?: 0
+                            if (PolicyEngine.isManagedFreezePackage(cfg, UserPkg(userId, pkg)) &&
+                                isHomeLauncherUid(callingUid)
+                            ) {
+                                return@registerHook cloneApplicationInfoWithoutSuspended(result) ?: result
+                            }
+                        }
+                    }
+                    result
+                }
+                hooked++
+            }
+
+            pmBinderClass.declaredMethods.filter {
+                it.name == "getActivityInfo" && it.parameterTypes.size == 3 && it.parameterTypes[0] == ComponentName::class.java
+            }.forEach { m ->
+                registerHook(m) { chain ->
+                    val result = chain.proceed() as? ActivityInfo ?: return@registerHook null
+                    val callingUid = Binder.getCallingUid()
+                    val appFlags = result.applicationInfo?.flags ?: 0
+                    if (callingUid >= 10000 && (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0) {
+                        val cfg = config
+                        if (cfg.suspendKeepIconColorEnabled) {
+                            val pkg = result.packageName ?: return@registerHook result
+                            val userId = (chain.args.getOrNull(2) as? Int)?.takeIf { it >= 0 } ?: 0
+                            if (PolicyEngine.isManagedFreezePackage(cfg, UserPkg(userId, pkg)) &&
+                                isHomeLauncherUid(callingUid)
+                            ) {
+                                return@registerHook cloneActivityInfoWithoutSuspended(result) ?: result
+                            }
+                        }
+                    }
+                    result
+                }
+                hooked++
+            }
+
+            pmBinderClass.declaredMethods.filter {
+                it.name == "queryIntentActivities" && it.parameterTypes.size == 4 && it.parameterTypes[0] == Intent::class.java
+            }.forEach { m ->
+                registerHook(m) { chain ->
+                    val result = chain.proceed() ?: return@registerHook null
+                    val callingUid = Binder.getCallingUid()
+                    if (callingUid < 10000) return@registerHook result
+                    val cfg = config
+                    if (!cfg.suspendKeepIconColorEnabled || !isHomeLauncherUid(callingUid)) return@registerHook result
+                    val userId = (chain.args.getOrNull(3) as? Int)?.takeIf { it >= 0 } ?: 0
+                    runCatching {
+                        val list = result.javaClass.getMethod("getList").invoke(result) as? List<*> ?: return@runCatching result
+                        var mutated = false
+                        val out = ArrayList<Any?>(list.size)
+                        for (item in list) {
+                            val ri = item as? ResolveInfo
+                            val ai = ri?.activityInfo
+                            val pkg = ai?.packageName
+                            val appFlags = ai?.applicationInfo?.flags ?: 0
+                            if (ri != null && ai != null && !pkg.isNullOrBlank() &&
+                                (appFlags and ApplicationInfo.FLAG_SUSPENDED) != 0 &&
+                                PolicyEngine.isManagedFreezePackage(cfg, UserPkg(userId, pkg))
+                            ) {
+                                val clonedAi = cloneActivityInfoWithoutSuspended(ai)
+                                if (clonedAi != null) {
+                                    val clonedRi = ResolveInfo(ri).apply { activityInfo = clonedAi }
+                                    out += clonedRi
+                                    mutated = true
+                                    continue
+                                }
+                            }
+                            out += item
+                        }
+                        if (mutated && sliceCtor != null) sliceCtor.newInstance(out) else result
+                    }.getOrDefault(result)
+                }
+                hooked++
+            }
+
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun cloneApplicationInfoWithoutSuspended(orig: ApplicationInfo): ApplicationInfo? {
+        if ((orig.flags and ApplicationInfo.FLAG_SUSPENDED) == 0) return null
+        return ApplicationInfo(orig).apply {
+            flags = flags and ApplicationInfo.FLAG_SUSPENDED.inv()
+        }
+    }
+
+    private fun cloneActivityInfoWithoutSuspended(orig: ActivityInfo): ActivityInfo? {
+        val origApp = orig.applicationInfo ?: return null
+        if ((origApp.flags and ApplicationInfo.FLAG_SUSPENDED) == 0) return null
+        val clonedAi = ActivityInfo(orig)
+        val clonedApp = ApplicationInfo(origApp)
+        clonedApp.flags = clonedApp.flags and ApplicationInfo.FLAG_SUSPENDED.inv()
+        clonedAi.applicationInfo = clonedApp
+        return clonedAi
+    }
+
+    private fun stripSuspendedOnLauncherActivityInfo(
+        launcherActivityInfoInternal: Any,
+        cfg: NoctisConfig,
+        userId: Int,
+        callingPkg: String?
+    ) {
+        val ai = (bridge.readField(launcherActivityInfoInternal, "mActivityInfo") as? ActivityInfo)
+            ?: runCatching {
+                launcherActivityInfoInternal.javaClass.getMethod("getActivityInfo")
+                    .invoke(launcherActivityInfoInternal) as? ActivityInfo
+            }.getOrNull()
+            ?: return
+        val pkg = ai.packageName ?: return
+        if (!PolicyEngine.shouldMaskSuspendedForLauncher(cfg, UserPkg(userId, pkg), callingPkg)) return
+        val clonedAi = cloneActivityInfoWithoutSuspended(ai) ?: return
+        bridge.writeField(launcherActivityInfoInternal, "mActivityInfo", clonedAi)
+    }
+
+    /**
+     * O(1) cached check whether [uid] belongs to an installed Home Launcher (ACTION_MAIN + CATEGORY_HOME),
+     * excluding system UIDs, Noctis itself, and Android Settings.
+     */
+    private fun isHomeLauncherUid(uid: Int): Boolean {
+        if (uid < 10000) return false
+        val appId = uid % 100000
+        val now = SystemClock.uptimeMillis()
+        if (cachedHomeLauncherAppIds.isEmpty() || now - cachedHomeLauncherRefreshMs > 30_000L) {
+            if (homeUidQueryGuard.get() != true) {
+                homeUidQueryGuard.set(true)
+                try {
+                    val ctx = systemContext
+                    if (ctx != null) {
+                        val homeAppIds = HashSet<Int>()
+                        val token = Binder.clearCallingIdentity()
+                        try {
+                            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                            val resolved = runCatching {
+                                ctx.packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_ALL)
+                            }.getOrDefault(emptyList())
+                            for (ri in resolved) {
+                                val pkg = ri.activityInfo?.packageName ?: continue
+                                if (pkg == PolicyEngine.SELF_PACKAGE || pkg == "com.android.settings" || pkg == "android") continue
+                                val appUid = ri.activityInfo?.applicationInfo?.uid ?: continue
+                                if (appUid >= 10000) homeAppIds += (appUid % 100000)
+                            }
+                        } finally {
+                            Binder.restoreCallingIdentity(token)
+                        }
+                        if (homeAppIds.isNotEmpty()) {
+                            cachedHomeLauncherAppIds = homeAppIds
+                            cachedHomeLauncherRefreshMs = now
+                        }
+                    }
+                } finally {
+                    homeUidQueryGuard.set(false)
+                }
+            }
+        }
+        return appId in cachedHomeLauncherAppIds
+    }
+
+    private fun resolveLauncherAppsImpl(): Any? {
+        launcherAppsImplRef?.let { return it }
+        val binder = runCatching {
+            val sm = Class.forName("android.os.ServiceManager", false, classLoader)
+            sm.getMethod("getService", String::class.java).invoke(null, "launcherapps")
+        }.getOrNull()
+        if (binder != null && binder.javaClass.name.contains("LauncherAppsImpl")) {
+            launcherAppsImplRef = binder
+            return binder
+        }
+        return null
+    }
+
+    /**
+     * Immediately notifies registered launchers when the user toggles "挂起保持彩色图标" ON/OFF
+     * so already-suspended icons switch between gray and full color without restarting the launcher!
+     */
+    private fun syncLauncherSuspendedIconColor(prevCfg: NoctisConfig, newCfg: NoctisConfig) {
+        if (prevCfg.suspendKeepIconColorEnabled == newCfg.suspendKeepIconColorEnabled) return
+        val h = workerHandler ?: return
+        val keepColor = newCfg.suspendKeepIconColorEnabled
+        h.post {
+            val laImpl = resolveLauncherAppsImpl() ?: return@post
+            val managed = linkedSetOf<UserPkg>().apply {
+                addAll(newCfg.smartFreezePkgs)
+                addAll(newCfg.freezeDependencies.keys)
+                newCfg.freezeDependencies.values.forEach { addAll(it) }
+                newCfg.freezeGroups.forEach { addAll(it.packages) }
+                if (newCfg.imRelayEnabled) addAll(newCfg.imRelayPkgs)
+            }
+            val suspendedByUser = linkedMapOf<Int, MutableList<String>>()
+            for (target in managed) {
+                if (!PolicyEngine.isManagedFreezePackage(newCfg, target)) continue
+                if (bridge.isPackageSuspended(target.packageName, target.userId)) {
+                    suspendedByUser.getOrPut(target.userId) { mutableListOf() }.add(target.packageName)
+                }
+            }
+            if (suspendedByUser.isEmpty()) return@post
+            val cbHandler = bridge.readField(laImpl, "mCallbackHandler") as? Handler ?: return@post
+            val listeners = bridge.readField(laImpl, "mListeners") ?: return@post
+            cbHandler.post {
+                runCatching {
+                    val userHandleOf = UserHandle::class.java.getMethod("of", Int::class.javaPrimitiveType)
+                    val beginM = listeners.javaClass.getMethod("beginBroadcast")
+                    val finishM = listeners.javaClass.getMethod("finishBroadcast")
+                    val getItemM = listeners.javaClass.getMethod("getBroadcastItem", Int::class.javaPrimitiveType)
+                    val getCookieM = listeners.javaClass.getMethod("getBroadcastCookie", Int::class.javaPrimitiveType)
+
+                    val n = (beginM.invoke(listeners) as? Int) ?: 0
+                    try {
+                        for (i in 0 until n) {
+                            val listener = getItemM.invoke(listeners, i) ?: continue
+                            val cookie = getCookieM.invoke(listeners, i)
+                            val cookiePkg = cookie?.let { bridge.readField(it, "packageName") as? String }
+                            if (cookiePkg == PolicyEngine.SELF_PACKAGE || cookiePkg == "com.android.settings") continue
+                            for ((userId, pkgList) in suspendedByUser) {
+                                val uh = userHandleOf.invoke(null, userId) as? UserHandle ?: continue
+                                val pkgArray = pkgList.toTypedArray()
+                                runCatching {
+                                    if (keepColor) {
+                                        val m = listener.javaClass.methods.firstOrNull {
+                                            it.name == "onPackagesUnsuspended" && it.parameterTypes.size == 2
+                                        }
+                                        m?.invoke(listener, uh, pkgArray)
+                                    } else {
+                                        val m = listener.javaClass.methods.firstOrNull {
+                                            it.name == "onPackagesSuspended" && it.parameterTypes.size >= 2
+                                        }
+                                        if (m != null) {
+                                            when (m.parameterTypes.size) {
+                                                2 -> m.invoke(listener, uh, pkgArray)
+                                                else -> m.invoke(listener, uh, pkgArray, null)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        finishM.invoke(listeners)
+                    }
+                    statusWriter.recordEvent(
+                        RuntimeStatusWriter.EVENT_SYSTEM,
+                        "suspend_icon_color",
+                        "Refreshed ${suspendedByUser.values.sumOf { it.size }} icons (keepColor=$keepColor)"
+                    )
+                }.onFailure {
+                    xposed.log(Log.WARN, TAG, "syncLauncherSuspendedIconColor failed", it)
+                }
+            }
         }
     }
 
@@ -1631,9 +2088,26 @@ class SystemServerEngine(
                     val receivingUid = (args[4] as? Int) ?: -1
                     if (receivingUid >= 10000) {
                         val userId = receivingUid / 100000
+                        val action = intent?.action
+                        // When "挂起保持彩色图标" is enabled, drop ACTION_PACKAGES_SUSPENDED only for Home Launchers
+                        // (leaves system_server, UsageStats, NotificationManager, and non-Noctis packages untouched)
+                        if (cfg.suspendKeepIconColorEnabled &&
+                            action == Intent.ACTION_PACKAGES_SUSPENDED &&
+                            isHomeLauncherUid(receivingUid)
+                        ) {
+                            val changedPkgs = intent.getStringArrayExtra(Intent.EXTRA_CHANGED_PACKAGE_LIST)
+                            val changedUids = intent.getIntArrayExtra(Intent.EXTRA_CHANGED_UID_LIST)
+                            if (!changedPkgs.isNullOrEmpty()) {
+                                val allManaged = changedPkgs.indices.all { idx ->
+                                    val p = changedPkgs[idx]
+                                    val pUser = changedUids?.getOrNull(idx)?.let { u -> if (u >= 0) u / 100000 else userId } ?: userId
+                                    PolicyEngine.isManagedFreezePackage(cfg, UserPkg(pUser, p))
+                                }
+                                if (allManaged) return@registerHook false
+                            }
+                        }
                         val pkgs = bridge.getPackagesForUid(receivingUid)
                         val fg = lastResumedPkg ?: bridge.getForegroundPackage(amsInstance, atmsInstance)
-                        val action = intent?.action
                         val compName = intent?.component?.className
                         for (pkg in pkgs) {
                             val target = UserPkg(userId, pkg)
