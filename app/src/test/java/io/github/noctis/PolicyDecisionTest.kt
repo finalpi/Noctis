@@ -1,5 +1,6 @@
 package io.github.noctis
 
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.FreezeGroup
 import io.github.noctis.model.FreezeMethod
@@ -8,6 +9,7 @@ import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.LaunchOtherAppRule
 import io.github.noctis.model.PinHasher
 import io.github.noctis.model.PolicyEngine
+import io.github.noctis.model.PrivacyCheatEntry
 import io.github.noctis.model.ProfileAction
 import io.github.noctis.model.ProfileRule
 import io.github.noctis.model.ProfileTrigger
@@ -562,5 +564,65 @@ class PolicyDecisionTest {
         cfg = PolicyEngine.withRecentTaskMode(cfg, wechat0, PolicyEngine.RecentTaskExcludeMode.DEFAULT)
         assertFalse(wechat0 in cfg.recentForceExcludePkgs)
         assertFalse(wechat0 in cfg.recentForceIncludePkgs)
+    }
+
+    @Test
+    fun accessibilityHidePolicyExemptsProvidersAndSupportsPerAppOverrides() {
+        val raw = "com.carriez.flutter_hbb/com.carriez.flutter_hbb.InputService:" +
+            "li.songe.gkd/com.google.android.accessibility.selecttospeak.SelectToSpeakServiceCompanion:" +
+            "net.dinglisch.android.taskerm/net.dinglisch.android.taskerm.MyAccessibilityService:" +
+            "org.autojs.autojs6/org.autojs.autojs.core.accessibility.AccessibilityServiceUsher"
+        val enabledPkgs = PolicyEngine.parseEnabledAccessibilityPackages(raw)
+        assertEquals(
+            setOf("com.carriez.flutter_hbb", "li.songe.gkd", "net.dinglisch.android.taskerm", "org.autojs.autojs6"),
+            enabledPkgs
+        )
+
+        val bankApp = UserPkg(0, "cmb.pb")
+        val gkdApp = UserPkg(0, "li.songe.gkd")
+        val allowApp = UserPkg(0, "com.tools.helper")
+        val cfg = NoctisConfig(
+            privacyCheatEnabled = true,
+            globalAccessibilityHideMode = AccessibilityHideMode.HIDE_LIST_ONLY,
+            privacyCheats = mapOf(
+                bankApp to PrivacyCheatEntry(hideAccessibilityMode = AccessibilityHideMode.HIDE_COMPLETELY),
+                allowApp to PrivacyCheatEntry(hideAccessibilityMode = AccessibilityHideMode.ALLOW_EXPLICIT)
+            )
+        )
+
+        // Ordinary third-party app inherits global HIDE_LIST_ONLY
+        assertEquals(
+            AccessibilityHideMode.HIDE_LIST_ONLY,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, taobao, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
+        // Per-app HIDE_COMPLETELY overrides global HIDE_LIST_ONLY
+        assertEquals(
+            AccessibilityHideMode.HIDE_COMPLETELY,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, bankApp, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
+        // Per-app ALLOW_EXPLICIT bypasses global hiding cleanly
+        assertEquals(
+            AccessibilityHideMode.OFF,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, allowApp, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
+        // Enabled accessibility service owners (e.g. GKD) are automatically exempted from global hiding
+        assertEquals(
+            AccessibilityHideMode.OFF,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, gkdApp, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
+        // System apps and core packages are automatically exempted from global hiding
+        assertEquals(
+            AccessibilityHideMode.OFF,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, UserPkg(0, "com.google.android.gms"), isCallerSystemApp = true, enabledA11yServicePkgs = enabledPkgs)
+        )
+        assertEquals(
+            AccessibilityHideMode.OFF,
+            PolicyEngine.resolveAccessibilityHideMode(cfg, systemUi, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
+        // Turning off master privacyCheatEnabled disables all hiding immediately
+        assertEquals(
+            AccessibilityHideMode.OFF,
+            PolicyEngine.resolveAccessibilityHideMode(cfg.copy(privacyCheatEnabled = false), bankApp, isCallerSystemApp = false, enabledA11yServicePkgs = enabledPkgs)
+        )
     }
 }

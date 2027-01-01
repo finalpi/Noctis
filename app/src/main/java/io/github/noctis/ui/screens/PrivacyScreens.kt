@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.BlurMode
 import io.github.noctis.model.PrivacyCheatEntry
@@ -127,18 +128,33 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                     item {
                         NoctisEmptyState(
                             title = "暂无伪装命中记录",
-                            subtitle = "开启隐匿并在 LSPosed 激活后，应用读取 Android ID 或已安装列表时将显示于此",
+                            subtitle = "开启隐匿后，应用读取 Android ID、已安装列表或无障碍服务列表时将显示于此",
                             icon = Icons.Outlined.VisibilityOff
                         )
                     }
                 }
                 items(cheatRecords) { rec ->
+                    val fieldLabel = when (rec.fieldName) {
+                        "a11y_enabled_list" -> "无障碍已开列表"
+                        "a11y_installed_list" -> "无障碍已装列表"
+                        "a11y_enabled_state" -> "无障碍总开关"
+                        "a11y_intent_services" -> "无障碍服务扫描"
+                        "enabled_accessibility_services" -> "设置·无障碍列表"
+                        "accessibility_enabled" -> "设置·无障碍开关"
+                        "touch_exploration_enabled" -> "设置·触摸浏览"
+                        "accessibility_button_targets",
+                        "accessibility_shortcut_target_service" -> "设置·无障碍快捷"
+                        "settings_secure_query" -> "设置表·无障碍查询"
+                        "android_id" -> "Android ID"
+                        "installed_packages", "installed_apps" -> "已安装应用列表"
+                        else -> rec.fieldName
+                    }
                     NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    NoctisPillBadge(rec.fieldName, ext.violet)
-                                    Text(rec.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    NoctisPillBadge(fieldLabel, ext.violet)
+                                    Text(rec.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -157,12 +173,73 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
         ) {
             item(key = "cheat_header") {
                 NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 18.dp) {
-                    NoctisSwitchRow(
-                        title = "启用隐匿伪装引擎",
-                        subtitle = "伪装 Android ID · 隐藏已安装应用列表",
-                        checked = cfg.privacyCheatEnabled,
-                        onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } }
-                    )
+                    Column {
+                        NoctisSwitchRow(
+                            title = "启用隐匿伪装引擎",
+                            subtitle = "伪装 Android ID · 隐藏应用列表 · 隐藏无障碍服务",
+                            checked = cfg.privacyCheatEnabled,
+                            onCheckedChange = { v -> vm.updateConfig { it.copy(privacyCheatEnabled = v) } }
+                        )
+                        NoctisDivider(insetStart = 16.dp)
+                        Column(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "全局隐藏无障碍服务列表",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                if (cfg.globalAccessibilityHideMode != AccessibilityHideMode.OFF) {
+                                    NoctisPillBadge(
+                                        text = cfg.globalAccessibilityHideMode.shortLabel,
+                                        tint = if (cfg.globalAccessibilityHideMode == AccessibilityHideMode.HIDE_COMPLETELY) ext.amber else ext.frost
+                                    )
+                                }
+                            }
+                            NoctisUniformChipGrid(
+                                items = listOf(
+                                    UniformChipItem(
+                                        label = "仅按应用",
+                                        selected = cfg.globalAccessibilityHideMode == AccessibilityHideMode.OFF,
+                                        onClick = { vm.setGlobalAccessibilityHideMode(AccessibilityHideMode.OFF) }
+                                    ),
+                                    UniformChipItem(
+                                        label = "隐藏列表",
+                                        selected = cfg.globalAccessibilityHideMode == AccessibilityHideMode.HIDE_LIST_ONLY,
+                                        accent = ext.frost,
+                                        onClick = { vm.setGlobalAccessibilityHideMode(AccessibilityHideMode.HIDE_LIST_ONLY) }
+                                    ),
+                                    UniformChipItem(
+                                        label = "彻底隐身",
+                                        selected = cfg.globalAccessibilityHideMode == AccessibilityHideMode.HIDE_COMPLETELY,
+                                        accent = ext.amber,
+                                        onClick = { vm.setGlobalAccessibilityHideMode(AccessibilityHideMode.HIDE_COMPLETELY) }
+                                    )
+                                ),
+                                columns = 3,
+                                itemHeight = 34.dp,
+                                spacing = 6.dp
+                            )
+                            Text(
+                                text = when (cfg.globalAccessibilityHideMode) {
+                                    AccessibilityHideMode.OFF ->
+                                        "仅对下方单独配置的应用隐藏无障碍；可为银行/风控类应用逐个指定策略。"
+                                    AccessibilityHideMode.HIDE_LIST_ONLY ->
+                                        "对所有第三方应用屏蔽无障碍列表、系统设置键与服务扫描；自动豁免已启用的无障碍工具自身，不影响 GKD / 自动化生效。"
+                                    else ->
+                                        "向所有第三方应用伪装无障碍总开关关闭且不派发事件（自动豁免无障碍工具自身）；已在运行的应用需强停重开生效。"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
             item(key = "cheat_search") {
@@ -174,7 +251,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
             }
             items(apps, key = { it.userPkg.toKey() }) { app ->
                 val entry = cfg.privacyCheats[app.userPkg]
-                val active = entry != null && (entry.spoofAndroidId.isNotBlank() || entry.hideInstalledApps)
+                val active = entry != null && entry.isActive
                 NoctisCard(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = 16.dp,
@@ -188,8 +265,11 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                             Text(app.label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (active && entry != null) {
                                 val parts = buildList {
-                                    if (entry.spoofAndroidId.isNotBlank()) add("Android ID=${entry.spoofAndroidId.take(8)}…")
+                                    if (entry.hideAccessibilityMode != AccessibilityHideMode.OFF) {
+                                        add(entry.hideAccessibilityMode.shortLabel)
+                                    }
                                     if (entry.hideInstalledApps) add("隐藏应用列表")
+                                    if (entry.spoofAndroidId.isNotBlank()) add("Android ID=${entry.spoofAndroidId.take(8)}…")
                                 }
                                 Text(parts.joinToString(" · "), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                             } else {
@@ -209,16 +289,60 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
         val existing = cfg.privacyCheats[app.userPkg] ?: PrivacyCheatEntry()
         var androidId by remember(app) { mutableStateOf(existing.spoofAndroidId) }
         var hideApps by remember(app) { mutableStateOf(existing.hideInstalledApps) }
+        var hideA11y by remember(app) { mutableStateOf(existing.hideAccessibilityMode) }
 
         AlertDialog(
             onDismissRequest = { editingApp = null },
             title = { Text("隐匿档案 · ${app.label}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("无障碍服务列表隐匿", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        NoctisUniformChipGrid(
+                            items = listOf(
+                                UniformChipItem(
+                                    label = "跟随全局",
+                                    selected = hideA11y == AccessibilityHideMode.OFF,
+                                    onClick = { hideA11y = AccessibilityHideMode.OFF }
+                                ),
+                                UniformChipItem(
+                                    label = "仅隐藏列表",
+                                    selected = hideA11y == AccessibilityHideMode.HIDE_LIST_ONLY,
+                                    accent = ext.frost,
+                                    onClick = { hideA11y = AccessibilityHideMode.HIDE_LIST_ONLY }
+                                ),
+                                UniformChipItem(
+                                    label = "彻底隐身",
+                                    selected = hideA11y == AccessibilityHideMode.HIDE_COMPLETELY,
+                                    accent = ext.amber,
+                                    onClick = { hideA11y = AccessibilityHideMode.HIDE_COMPLETELY }
+                                ),
+                                UniformChipItem(
+                                    label = "强制放行",
+                                    selected = hideA11y == AccessibilityHideMode.ALLOW_EXPLICIT,
+                                    accent = ext.emerald,
+                                    onClick = { hideA11y = AccessibilityHideMode.ALLOW_EXPLICIT }
+                                )
+                            ),
+                            columns = 2,
+                            itemHeight = 32.dp,
+                            spacing = 6.dp
+                        )
+                        Text(
+                            text = if (hideA11y == AccessibilityHideMode.HIDE_COMPLETELY) {
+                                "${hideA11y.desc}（保存后需重启目标应用完全生效）"
+                            } else {
+                                hideA11y.desc
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    NoctisDivider()
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("隐藏其他已安装应用列表", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("拦截 getInstalledPackages 与 getInstalledApplications", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("拦截 getInstalledPackages、getInstalledApplications 与无障碍服务扫描", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Switch(checked = hideApps, onCheckedChange = { hideApps = it })
                     }
@@ -240,6 +364,9 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                             onClick = {
                                 androidId = vm.generateRandomAndroidId()
                                 hideApps = true
+                                if (hideA11y == AccessibilityHideMode.OFF || hideA11y == AccessibilityHideMode.ALLOW_EXPLICIT) {
+                                    hideA11y = AccessibilityHideMode.HIDE_LIST_ONLY
+                                }
                             },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f)
@@ -252,6 +379,7 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                             onClick = {
                                 androidId = ""
                                 hideApps = false
+                                hideA11y = AccessibilityHideMode.OFF
                             },
                             shape = RoundedCornerShape(12.dp)
                         ) { Text("清空") }
@@ -262,9 +390,10 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
                 Button(onClick = {
                     vm.setPrivacyCheat(
                         app.userPkg,
-                        PrivacyCheatEntry(
+                        existing.copy(
                             spoofAndroidId = androidId.trim(),
-                            hideInstalledApps = hideApps
+                            hideInstalledApps = hideApps,
+                            hideAccessibilityMode = hideA11y
                         )
                     )
                     editingApp = null

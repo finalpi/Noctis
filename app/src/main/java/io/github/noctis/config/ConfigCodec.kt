@@ -1,5 +1,6 @@
 package io.github.noctis.config
 
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
@@ -152,6 +153,7 @@ object ConfigCodec {
         obj.put("preventUpdatePkgs", encodePkgSet(config.preventUpdatePkgs))
 
         obj.put("privacyCheatEnabled", config.privacyCheatEnabled)
+        obj.put("globalHideA11y", config.globalAccessibilityHideMode.name)
         val cheatsObj = JSONObject()
         config.privacyCheats.forEach { (k, v) ->
             if (v.isActive) {
@@ -168,6 +170,7 @@ object ConfigCodec {
                         .put("netCountry", v.spoofNetCountryIso)
                         .put("netOpName", v.spoofNetOperatorName)
                         .put("hideApps", v.hideInstalledApps)
+                        .put("hideA11y", v.hideAccessibilityMode.name)
                 )
             }
         }
@@ -388,7 +391,8 @@ object ConfigCodec {
                         spoofSimOperatorName = item.optString("simOpName", ""),
                         spoofNetCountryIso = item.optString("netCountry", ""),
                         spoofNetOperatorName = item.optString("netOpName", ""),
-                        hideInstalledApps = item.optBoolean("hideApps", false)
+                        hideInstalledApps = item.optBoolean("hideApps", false),
+                        hideAccessibilityMode = AccessibilityHideMode.fromName(item.optString("hideA11y", "OFF"))
                     )
                 }
             }
@@ -618,6 +622,7 @@ object ConfigCodec {
                 preventClearDataPkgs = decodePkgSet(obj.optJSONArray("preventClearDataPkgs")),
                 preventUpdatePkgs = decodePkgSet(obj.optJSONArray("preventUpdatePkgs")),
                 privacyCheatEnabled = obj.optBoolean("privacyCheatEnabled", false),
+                globalAccessibilityHideMode = AccessibilityHideMode.fromName(obj.optString("globalHideA11y", "OFF")),
                 privacyCheats = cheats,
                 customAppOps = customOps,
                 trampolineEnabled = obj.optBoolean("trampolineEnabled", false),

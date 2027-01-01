@@ -127,6 +127,23 @@ data class ProfileRule(
     val actionTarget: String = ""
 )
 
+/** 隐藏无障碍服务列表策略（全局或按应用覆盖） */
+enum class AccessibilityHideMode(
+    val label: String,
+    val shortLabel: String,
+    val desc: String
+) {
+    OFF("不隐藏 / 跟随全局", "跟随全局", "不单独拦截，跟随全局无障碍隐藏策略"),
+    HIDE_LIST_ONLY("仅隐藏列表", "隐藏无障碍列表", "屏蔽服务列表、系统设置与服务扫描，不影响 GKD / 自动化对该应用生效"),
+    HIDE_COMPLETELY("彻底隐身", "彻底伪装关闭", "伪装无障碍总开关关闭且不派发事件，适合银行与强风控应用"),
+    ALLOW_EXPLICIT("强制放行", "放行无障碍", "即使开启全局隐藏，也允许该应用读取真实无障碍状态");
+
+    companion object {
+        fun fromName(raw: String?): AccessibilityHideMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: OFF
+    }
+}
+
 /** 隐匿：完整设备与网络信息伪装档案 */
 data class PrivacyCheatEntry(
     val spoofAndroidId: String = "",
@@ -138,7 +155,8 @@ data class PrivacyCheatEntry(
     val spoofSimOperatorName: String = "",
     val spoofNetCountryIso: String = "",
     val spoofNetOperatorName: String = "",
-    val hideInstalledApps: Boolean = false
+    val hideInstalledApps: Boolean = false,
+    val hideAccessibilityMode: AccessibilityHideMode = AccessibilityHideMode.OFF
 ) {
     val isActive: Boolean
         get() = spoofAndroidId.isNotBlank() ||
@@ -150,7 +168,8 @@ data class PrivacyCheatEntry(
             spoofSimOperatorName.isNotBlank() ||
             spoofNetCountryIso.isNotBlank() ||
             spoofNetOperatorName.isNotBlank() ||
-            hideInstalledApps
+            hideInstalledApps ||
+            hideAccessibilityMode != AccessibilityHideMode.OFF
 }
 
 /** 冻结分组: 支持一键冻结/解冻整组，以及组内任一应用启动时联动自动解冻 */

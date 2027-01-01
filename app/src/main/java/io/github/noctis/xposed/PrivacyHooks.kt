@@ -2,18 +2,28 @@ package io.github.noctis.xposed
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.ResolveInfo
 import android.content.pm.VersionedPackage
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
 import android.os.Binder
 import android.os.Bundle
+import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.NoctisConfig
 import io.github.noctis.model.PolicyEngine
 import io.github.noctis.model.SensitiveOps
 import io.github.noctis.model.UserPkg
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Executable
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Privacy Hooks inside system_server + SettingsProvider:
@@ -37,6 +47,18 @@ class PrivacyHooks(
     private val foregroundProvider: () -> UserPkg?,
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
+    @Volatile
+    private var cachedEnabledA11yPkgs: Set<String> = emptySet()
+
+    @Volatile
+    private var cachedEnabledA11yUpdatedMs: Long = 0L
+
+    private val systemUidCache = ConcurrentHashMap<Int, Boolean>()
+
+    private val inA11yCacheRefresh = object : ThreadLocal<Boolean>() {
+        override fun initialValue(): Boolean = false
+    }
+
     fun installAll() {
         hookAppOpsService()
         hookProtectedPackages()
@@ -47,13 +69,16 @@ class PrivacyHooks(
         hookTaskBlur()
         hookRecentTasksExclude()
         hookHideInstalledApps()
+        hookAccessibilityManagerService()
     }
 
     fun installSettingsProviderHooks(settingsClassLoader: ClassLoader) {
-        val hookName = "SettingsProvider.androidId"
+        val hookName = "SettingsProvider.privacy"
         runCatching {
             val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
-            val methods = clazz.declaredMethods.filter { it.name == "getSecureSetting" || it.name == "call" }
+            val methods = clazz.declaredMethods.filter {
+                it.name == "getSecureSetting" || it.name == "call" || it.name == "query"
+            }
             var count = 0
             for (m in methods) {
                 if (m.name == "getSecureSetting") {
@@ -77,11 +102,18 @@ class PrivacyHooks(
                     count++
                 } else if (m.name == "call" && m.parameterTypes.size >= 3) {
                     registerHook(m) { chain ->
-                        val cfg = configProvider()
-                        if (!cfg.privacyCheatEnabled || cfg.privacyCheats.isEmpty()) return@registerHook chain.proceed()
                         val methodArg = chain.args[0] as? String
                         val argName = chain.args[1] as? String
-                        if (methodArg == "GET_secure" && argName == "android_id") {
+
+                        if (methodArg == "PUT_secure" && argName == "enabled_accessibility_services") {
+                            cachedEnabledA11yUpdatedMs = 0L
+                            return@registerHook chain.proceed()
+                        }
+
+                        val cfg = configProvider()
+                        if (!cfg.privacyCheatEnabled) return@registerHook chain.proceed()
+
+                        if (methodArg == "GET_secure" && argName == "android_id" && cfg.privacyCheats.isNotEmpty()) {
                             val match = resolveSpoofedAndroidId(cfg)
                             if (match != null) {
                                 val res = chain.proceed()
@@ -92,12 +124,243 @@ class PrivacyHooks(
                                 return@registerHook res
                             }
                         }
+
+                        if (methodArg == "GET_secure" && argName != null) {
+                            val masked = PolicyEngine.ACCESSIBILITY_SECURE_SETTING_MASKS[argName]
+                            if (masked != null) {
+                                val a11yMatch = resolveAccessibilityHideForCaller(cfg)
+                                if (a11yMatch != null) {
+                                    val res = chain.proceed()
+                                    if (res is Bundle) {
+                                        res.putString("value", masked)
+                                        // Strip generation tracking keys so client NameValueCache never caches stale unmasked values
+                                        res.remove("_generation_index")
+                                        res.remove("_generation")
+                                        res.remove("_track_generation")
+                                        statusWriter.recordPrivacyCheat(
+                                            a11yMatch.first,
+                                            argName,
+                                            masked.ifEmpty { "empty" }
+                                        )
+                                    }
+                                    return@registerHook res
+                                }
+                            }
+                        }
                         chain.proceed()
+                    }
+                    count++
+                } else if (m.name == "query" && m.parameterTypes.size >= 5) {
+                    registerHook(m) { chain ->
+                        val cfg = configProvider()
+                        if (!cfg.privacyCheatEnabled) return@registerHook chain.proceed()
+                        val uri = chain.args.firstOrNull() as? Uri ?: return@registerHook chain.proceed()
+                        val uriStr = uri.toString()
+                        if (!uriStr.startsWith("content://settings/secure")) return@registerHook chain.proceed()
+                        val a11yMatch = resolveAccessibilityHideForCaller(cfg) ?: return@registerHook chain.proceed()
+                        val cursor = chain.proceed() as? Cursor ?: return@registerHook null
+                        maskAccessibilitySettingsCursor(cursor, a11yMatch.first)
                     }
                     count++
                 }
             }
             statusWriter.recordHook(hookName, if (count > 0) "OK($count)" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
+    }
+
+    private fun maskAccessibilitySettingsCursor(cursor: Cursor, callerPkg: String): Cursor {
+        return runCatching {
+            val colNames = cursor.columnNames ?: return cursor
+            val nameIdx = colNames.indexOfFirst { it.equals("name", ignoreCase = true) }
+            val valIdx = colNames.indexOfFirst { it.equals("value", ignoreCase = true) }
+            if (nameIdx < 0 || valIdx < 0) return cursor
+
+            var hit = false
+            val rows = ArrayList<Array<Any?>>()
+            val origPos = cursor.position
+            if (cursor.moveToFirst()) {
+                do {
+                    val key = cursor.getString(nameIdx)
+                    val masked = if (key != null) PolicyEngine.ACCESSIBILITY_SECURE_SETTING_MASKS[key] else null
+                    val row = Array<Any?>(colNames.size) { col ->
+                        if (col == valIdx && masked != null) {
+                            hit = true
+                            masked
+                        } else {
+                            when (cursor.getType(col)) {
+                                Cursor.FIELD_TYPE_NULL -> null
+                                Cursor.FIELD_TYPE_INTEGER -> cursor.getLong(col)
+                                Cursor.FIELD_TYPE_FLOAT -> cursor.getDouble(col)
+                                Cursor.FIELD_TYPE_BLOB -> cursor.getBlob(col)
+                                else -> cursor.getString(col)
+                            }
+                        }
+                    }
+                    rows += row
+                } while (cursor.moveToNext())
+            }
+            if (!hit) {
+                cursor.moveToPosition(origPos)
+                return cursor
+            }
+            runCatching { cursor.close() }
+            val out = MatrixCursor(colNames, rows.size)
+            for (r in rows) out.addRow(r)
+            statusWriter.recordPrivacyCheat(callerPkg, "settings_secure_query", "masked")
+            out
+        }.getOrDefault(cursor)
+    }
+
+    private fun resolveAccessibilityHideForCaller(
+        cfg: NoctisConfig,
+        explicitCallingUid: Int = -1
+    ): Pair<String, AccessibilityHideMode>? {
+        if (!cfg.privacyCheatEnabled) return null
+        if (cfg.globalAccessibilityHideMode == AccessibilityHideMode.OFF && cfg.privacyCheats.isEmpty()) return null
+
+        val callingUid = if (explicitCallingUid >= 10000) explicitCallingUid else Binder.getCallingUid()
+        if (callingUid < 10000) return null
+
+        val userId = callingUid / 100000
+        val callerPkgs = bridge.getPackagesForUid(callingUid)
+        if (callerPkgs.isEmpty()) return null
+
+        val needGlobalMeta = cfg.globalAccessibilityHideMode == AccessibilityHideMode.HIDE_LIST_ONLY ||
+            cfg.globalAccessibilityHideMode == AccessibilityHideMode.HIDE_COMPLETELY
+        val isSys = if (needGlobalMeta) isUidSystemApp(callingUid, callerPkgs.first()) else false
+        val enabledA11yPkgs = if (needGlobalMeta) readCachedEnabledA11yPkgs() else emptySet()
+
+        var bestPkg: String? = null
+        var bestMode = AccessibilityHideMode.OFF
+        for (pkg in callerPkgs) {
+            val mode = PolicyEngine.resolveAccessibilityHideMode(
+                config = cfg,
+                target = UserPkg(userId, pkg),
+                isCallerSystemApp = isSys,
+                enabledA11yServicePkgs = enabledA11yPkgs
+            )
+            if (mode == AccessibilityHideMode.HIDE_COMPLETELY) {
+                return pkg to mode
+            }
+            if (mode == AccessibilityHideMode.HIDE_LIST_ONLY && bestMode == AccessibilityHideMode.OFF) {
+                bestPkg = pkg
+                bestMode = mode
+            }
+        }
+        return if (bestPkg != null && bestMode != AccessibilityHideMode.OFF) bestPkg to bestMode else null
+    }
+
+    private fun isUidSystemApp(uid: Int, samplePkg: String): Boolean {
+        systemUidCache[uid]?.let { return it }
+        val ctx = contextProvider() ?: return false
+        val token = Binder.clearCallingIdentity()
+        val isSys = try {
+            runCatching {
+                val ai = ctx.packageManager.getApplicationInfo(samplePkg, 0)
+                (ai.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            }.getOrDefault(false)
+        } finally {
+            Binder.restoreCallingIdentity(token)
+        }
+        if (systemUidCache.size > 512) systemUidCache.clear()
+        systemUidCache[uid] = isSys
+        return isSys
+    }
+
+    private fun readCachedEnabledA11yPkgs(): Set<String> {
+        val now = SystemClock.elapsedRealtime()
+        if (cachedEnabledA11yUpdatedMs > 0L && now - cachedEnabledA11yUpdatedMs < 15_000L) {
+            return cachedEnabledA11yPkgs
+        }
+        if (inA11yCacheRefresh.get() == true) {
+            return cachedEnabledA11yPkgs
+        }
+        val ctx = contextProvider() ?: return cachedEnabledA11yPkgs
+        inA11yCacheRefresh.set(true)
+        val token = Binder.clearCallingIdentity()
+        try {
+            val raw = runCatching {
+                Settings.Secure.getString(ctx.contentResolver, "enabled_accessibility_services")
+            }.getOrNull()
+            cachedEnabledA11yPkgs = PolicyEngine.parseEnabledAccessibilityPackages(raw)
+            cachedEnabledA11yUpdatedMs = now
+        } finally {
+            Binder.restoreCallingIdentity(token)
+            inA11yCacheRefresh.set(false)
+        }
+        return cachedEnabledA11yPkgs
+    }
+
+    private fun hookAccessibilityManagerService() {
+        val hookName = "AccessibilityManagerService.hide"
+        runCatching {
+            val clazz = Class.forName(
+                "com.android.server.accessibility.AccessibilityManagerService",
+                false,
+                classLoader
+            )
+            var hooked = 0
+
+            // 1. getEnabledAccessibilityServiceList(int feedbackType, int userId) -> List<AccessibilityServiceInfo>
+            clazz.declaredMethods
+                .filter { it.name == "getEnabledAccessibilityServiceList" }
+                .forEach { m ->
+                    registerHook(m) { chain ->
+                        val match = resolveAccessibilityHideForCaller(configProvider())
+                        if (match != null) {
+                            statusWriter.recordPrivacyCheat(match.first, "a11y_enabled_list", "empty")
+                            return@registerHook ArrayList<Any>()
+                        }
+                        chain.proceed()
+                    }
+                    hooked++
+                }
+
+            // 2. getInstalledAccessibilityServiceList(int userId) -> ParceledListSlice<AccessibilityServiceInfo>
+            clazz.declaredMethods
+                .filter { it.name == "getInstalledAccessibilityServiceList" }
+                .forEach { m ->
+                    registerHook(m) { chain ->
+                        val match = resolveAccessibilityHideForCaller(configProvider())
+                        if (match != null) {
+                            val res = chain.proceed()
+                            statusWriter.recordPrivacyCheat(match.first, "a11y_installed_list", "empty")
+                            if (res == null) return@registerHook null
+                            val emptySlice = runCatching {
+                                res.javaClass.getConstructor(List::class.java).newInstance(ArrayList<Any>())
+                            }.getOrNull()
+                            if (emptySlice != null) return@registerHook emptySlice
+                            runCatching {
+                                (res.javaClass.getMethod("getList").invoke(res) as? MutableList<*>)?.clear()
+                            }
+                            return@registerHook res
+                        }
+                        chain.proceed()
+                    }
+                    hooked++
+                }
+
+            // 3. addClient(IAccessibilityManagerClient client, int userId) -> long
+            // ONLY intercepted in HIDE_COMPLETELY mode: returns 0L (isEnabled() == false) and skips client registration
+            // so future sendStateToClients broadcasts never flip mIsEnabled back to true.
+            clazz.declaredMethods
+                .filter { it.name == "addClient" && it.returnType == Long::class.javaPrimitiveType }
+                .forEach { m ->
+                    registerHook(m) { chain ->
+                        val match = resolveAccessibilityHideForCaller(configProvider())
+                        if (match != null && match.second == AccessibilityHideMode.HIDE_COMPLETELY) {
+                            statusWriter.recordPrivacyCheat(match.first, "a11y_enabled_state", "false")
+                            return@registerHook 0L
+                        }
+                        chain.proceed()
+                    }
+                    hooked++
+                }
+
+            statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
@@ -566,6 +829,54 @@ class PrivacyHooks(
                 hooked++
             }
 
+            // 3. queryIntentServicesInternal -> List<ResolveInfo>:
+            // Block apps from enumerating installed third-party AccessibilityServices via PackageManager.queryIntentServices
+            clazz.declaredMethods.filter { it.name == "queryIntentServicesInternal" }.forEach { m ->
+                registerHook(m) { chain ->
+                    val intent = chain.args.firstOrNull() as? Intent
+                    if (intent?.action != ACTION_ACCESSIBILITY_SERVICE) {
+                        return@registerHook chain.proceed()
+                    }
+                    val cfg = configProvider()
+                    if (!cfg.privacyCheatEnabled) return@registerHook chain.proceed()
+                    val callingUid = (chain.args.getOrNull(4) as? Int)?.takeIf { it >= 10000 } ?: Binder.getCallingUid()
+                    if (callingUid < 10000) return@registerHook chain.proceed()
+                    val a11yMatch = resolveAccessibilityHideForCaller(cfg, explicitCallingUid = callingUid)
+                    val callerPkgs = bridge.getPackagesForUid(callingUid)
+                    val userId = callingUid / 100000
+                    val hideApps = callerPkgs.any { p -> cfg.privacyCheats[UserPkg(userId, p)]?.hideInstalledApps == true }
+                    if (a11yMatch == null && !hideApps) return@registerHook chain.proceed()
+
+                    val res = chain.proceed() ?: return@registerHook null
+                    val rawList = res as? List<*> ?: return@registerHook res
+                    val callerSet = callerPkgs.toSet()
+                    val filtered = ArrayList<Any?>(rawList.size)
+                    var removedAny = false
+                    for (item in rawList) {
+                        val ri = item as? ResolveInfo
+                        val si = ri?.serviceInfo
+                        val pkg = si?.packageName
+                        val appFlags = si?.applicationInfo?.flags ?: 0
+                        val isSys = (appFlags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                        if (pkg != null && !isSys && pkg !in callerSet) {
+                            removedAny = true
+                        } else {
+                            filtered += item
+                        }
+                    }
+                    if (removedAny) {
+                        statusWriter.recordPrivacyCheat(
+                            a11yMatch?.first ?: callerPkgs.firstOrNull().orEmpty(),
+                            "a11y_intent_services",
+                            "filtered"
+                        )
+                        return@registerHook filtered
+                    }
+                    res
+                }
+                hooked++
+            }
+
             statusWriter.recordHook(hookName, if (hooked > 0) "OK($hooked)" else "NOT_FOUND")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
@@ -578,5 +889,6 @@ class PrivacyHooks(
 
     companion object {
         private const val TAG = "Noctis-Privacy"
+        private const val ACTION_ACCESSIBILITY_SERVICE = "android.accessibilityservice.AccessibilityService"
     }
 }

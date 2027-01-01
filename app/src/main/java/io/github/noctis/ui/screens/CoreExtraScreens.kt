@@ -62,6 +62,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.ArtCompileMode
 import io.github.noctis.model.LaunchOtherAppMode
 import io.github.noctis.model.PrivacyCheatEntry
@@ -85,6 +86,8 @@ import io.github.noctis.ui.theme.NoctisSearchBar
 import io.github.noctis.ui.theme.NoctisSegmentedControl
 import io.github.noctis.ui.theme.NoctisSwitchRow
 import io.github.noctis.ui.theme.NoctisTogglePill
+import io.github.noctis.ui.theme.NoctisUniformChipGrid
+import io.github.noctis.ui.theme.UniformChipItem
 
 @Composable
 fun RecentAppsScreen(
@@ -485,6 +488,51 @@ fun AppDetailScreen(
                                     vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideInstalledApps = hide))
                                 }
                             )
+                            NoctisDivider(insetStart = 16.dp)
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "隐藏无障碍服务列表（隐匿）",
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                NoctisUniformChipGrid(
+                                    items = listOf(
+                                        UniformChipItem(
+                                            label = "跟随全局",
+                                            selected = curCheat.hideAccessibilityMode == AccessibilityHideMode.OFF,
+                                            onClick = { vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideAccessibilityMode = AccessibilityHideMode.OFF)) }
+                                        ),
+                                        UniformChipItem(
+                                            label = "仅隐藏列表",
+                                            selected = curCheat.hideAccessibilityMode == AccessibilityHideMode.HIDE_LIST_ONLY,
+                                            accent = ext.frost,
+                                            onClick = { vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideAccessibilityMode = AccessibilityHideMode.HIDE_LIST_ONLY)) }
+                                        ),
+                                        UniformChipItem(
+                                            label = "彻底隐身",
+                                            selected = curCheat.hideAccessibilityMode == AccessibilityHideMode.HIDE_COMPLETELY,
+                                            accent = ext.amber,
+                                            onClick = { vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideAccessibilityMode = AccessibilityHideMode.HIDE_COMPLETELY)) }
+                                        ),
+                                        UniformChipItem(
+                                            label = "强制放行",
+                                            selected = curCheat.hideAccessibilityMode == AccessibilityHideMode.ALLOW_EXPLICIT,
+                                            accent = ext.emerald,
+                                            onClick = { vm.setPrivacyCheat(app.userPkg, curCheat.copy(hideAccessibilityMode = AccessibilityHideMode.ALLOW_EXPLICIT)) }
+                                        )
+                                    ),
+                                    columns = 4,
+                                    itemHeight = 32.dp,
+                                    spacing = 6.dp
+                                )
+                                Text(
+                                    text = curCheat.hideAccessibilityMode.desc,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             protectPolicies.forEach { (label, kind, checked) ->
                                 NoctisDivider(insetStart = 16.dp)
                                 NoctisSwitchRow(

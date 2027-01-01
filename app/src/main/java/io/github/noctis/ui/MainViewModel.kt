@@ -11,6 +11,7 @@ import io.github.noctis.config.ConfigCodec
 import io.github.noctis.config.ConfigRepository
 import io.github.noctis.config.LegacyConfigImporter
 import io.github.noctis.config.LegacyImportResult
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.ArtAppStatus
 import io.github.noctis.model.ArtCompileMode
@@ -1429,7 +1430,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateConfig { cfg ->
             val next = cfg.privacyCheats.toMutableMap()
             if (entry.isActive) next[target] = entry else next.remove(target)
-            cfg.copy(privacyCheats = next)
+            cfg.copy(
+                privacyCheatEnabled = if (entry.isActive) true else cfg.privacyCheatEnabled,
+                privacyCheats = next
+            )
+        }
+    }
+
+    fun setGlobalAccessibilityHideMode(mode: AccessibilityHideMode) {
+        val safeMode = when (mode) {
+            AccessibilityHideMode.HIDE_LIST_ONLY,
+            AccessibilityHideMode.HIDE_COMPLETELY -> mode
+            else -> AccessibilityHideMode.OFF
+        }
+        updateConfig { cfg ->
+            cfg.copy(
+                privacyCheatEnabled = if (safeMode != AccessibilityHideMode.OFF) true else cfg.privacyCheatEnabled,
+                globalAccessibilityHideMode = safeMode
+            )
         }
     }
 

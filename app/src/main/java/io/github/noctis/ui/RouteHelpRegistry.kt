@@ -208,9 +208,10 @@ object RouteHelpRegistry {
         FeatureRoute.PRIVACY_SHIELD_HUB, FeatureRoute.PRIVACY_CHEAT, FeatureRoute.TASK_BLUR, FeatureRoute.OPS_REMINDER -> RouteGuide(
             key = "privacy_shield",
             title = "隐匿与卡片防窥说明",
-            brief = "系统层实现：Android ID 伪装、隐藏已装应用列表、多任务遮罩防窥与敏感调用监控。",
+            brief = "系统层实现：隐藏无障碍服务列表、Android ID 伪装、隐藏已装应用列表、多任务遮罩防窥与敏感调用监控。",
             bullets = listOf(
-                "隐匿伪装：按应用独立伪装 Android ID，或拦截 getInstalledPackages / getInstalledApplications 隐藏其他第三方应用。",
+                "隐藏无障碍服务：支持全局或按应用双模式——「仅隐藏列表」屏蔽 AccessibilityManager、Settings.Secure 与服务扫描且不影响 GKD / 自动化正常工作；「彻底隐身」伪装无障碍总开关关闭且不派发事件，适合银行与强风控应用（全局模式自动豁免已启用的无障碍工具自身）。",
+                "隐匿伪装：按应用独立伪装 Android ID，或拦截 getInstalledPackages / getInstalledApplications 隐藏其他第三方应用，并记录拦截读取审计。",
                 "卡片模糊：在最近任务截屏阶段遮罩勾选应用内容，防偷窥。",
                 "隐私提醒：实时记录并提醒相机、麦克风、定位、剪贴板等敏感调用。"
             )

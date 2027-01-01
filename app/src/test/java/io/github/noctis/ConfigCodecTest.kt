@@ -1,6 +1,7 @@
 package io.github.noctis
 
 import io.github.noctis.config.ConfigCodec
+import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.AudioFocusRecord
 import io.github.noctis.model.BlurMode
@@ -110,6 +111,7 @@ class ConfigCodecTest {
             preventClearDataPkgs = setOf(UserPkg(0, "com.tencent.mm")),
             preventUpdatePkgs = setOf(UserPkg(0, "com.bilibili.app.in")),
             privacyCheatEnabled = true,
+            globalAccessibilityHideMode = AccessibilityHideMode.HIDE_LIST_ONLY,
             privacyCheats = mapOf(
                 UserPkg(0, "com.taobao.taobao") to PrivacyCheatEntry(
                     spoofAndroidId = "0123456789abcdef",
@@ -121,7 +123,8 @@ class ConfigCodecTest {
                     spoofSimOperatorName = "CMCC",
                     spoofNetCountryIso = "cn",
                     spoofNetOperatorName = "CMCC",
-                    hideInstalledApps = true
+                    hideInstalledApps = true,
+                    hideAccessibilityMode = AccessibilityHideMode.HIDE_COMPLETELY
                 )
             ),
             customAppOps = mapOf("0:com.taobao.taobao|29" to 1),

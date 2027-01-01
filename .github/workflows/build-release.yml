@@ -129,11 +129,12 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - 彻底修复卡片打开 / 缩小返回转场时**卡片不稳定与内部元素移位跳变**的问题：
-            - 移除原本错位且独立缩放的「伪造卡片预览行」，改为直接采集首页与工具箱真实卡片内部的硬件 GPU `GraphicsLayer` 快照，缩小归位全过程严格保持真实布局，落位瞬间与原卡片 0px 像素级衔接；
-            - 返回缩小触发瞬间将目标子页面冻结为静态 GPU 快照并在前半程干脆淡出，杜绝缩小过程中子页提示浮层滑出、实时数据跳动或动画重排；
-            - 收起弹簧改为临界阻尼（`DampingRatioNoBouncy`）并将位移阈值收紧至亚像素级（`0.001f`），消除末尾回弹抖动与最后约 24px 的突兀跳帧；
-            - 补齐底层页面缩放坐标补偿、卡片圆角与浅色模式底色精确匹配，以及展开态期间屏蔽底层缩放坐标污染。
+          - **隐私保护新增「隐藏无障碍服务列表」能力（支持全局默认 + 单应用精细覆盖 + 读取审计）**：
+            - **双模式按需选择**：
+              - **「仅隐藏列表」**：拦截 \`AccessibilityManager.getEnabledAccessibilityServiceList\` / \`getInstalledAccessibilityServiceList\`、\`Settings.Secure\` 无障碍相关 5 项键值（覆盖 \`call\` 与直接 \`query\` 绕过路径）以及 \`PackageManager.queryIntentServices(AccessibilityService)\` 服务扫描，保留无障碍事件派发，不影响 GKD / Tasker / 自动化工具对目标应用生效；
+              - **「彻底隐身」**：在全面隐藏列表的基础上，拦截 \`AccessibilityManagerService.addClient\` 返回 \`0L\`，使目标应用侧 \`AccessibilityManager.isEnabled()\` 恒为 \`false\` 且不再派发无障碍事件，适合银行与强风控应用。
+            - **全局模式智能豁免**：开启全局隐藏时，自动识别并豁免已启用的无障碍工具自身（如 GKD / Tasker / AutoJS6 / 远控输入服务）及系统应用，防止工具自身权限自检异常；单应用支持四态覆盖（跟随全局 / 仅隐藏列表 / 彻底隐身 / 强制放行）。
+            - **读取审计透明可查**：在「隐私保护 → 隐匿 → 读取记录」中实时展示拦截到的无障碍读取行为与目标字段，应用详情页同步新增快捷切换入口。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

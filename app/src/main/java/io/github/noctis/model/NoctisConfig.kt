@@ -101,6 +101,7 @@ data class NoctisConfig(
 
     // 12. Privacy: Data Cheat / Hide (隐匿)
     val privacyCheatEnabled: Boolean = false,
+    val globalAccessibilityHideMode: AccessibilityHideMode = AccessibilityHideMode.OFF,
     val privacyCheats: Map<UserPkg, PrivacyCheatEntry> = emptyMap(),
 
     // 13. Privacy: Custom System AppOps Overrides
@@ -1051,6 +1052,63 @@ object PolicyEngine {
     fun shouldHideClipboardAccessToast(config: NoctisConfig, target: UserPkg): Boolean {
         if (!config.clipboardGuardEnabled || !config.clipboardHideToastForWhitelist) return false
         return target in config.clipboardWhitelistPkgs
+    }
+
+    val ACCESSIBILITY_SECURE_SETTING_MASKS: Map<String, String> = mapOf(
+        "enabled_accessibility_services" to "",
+        "accessibility_enabled" to "0",
+        "touch_exploration_enabled" to "0",
+        "accessibility_button_targets" to "",
+        "accessibility_shortcut_target_service" to ""
+    )
+
+    /**
+     * Parses `Settings.Secure.enabled_accessibility_services` (colon-separated `pkg/cls` entries)
+     * into package names so global accessibility hiding automatically exempts the enabled services themselves
+     * (e.g. GKD, Tasker, AutoJS6, RustDesk) and never breaks their own permission self-checks.
+     */
+    fun parseEnabledAccessibilityPackages(rawServices: String?): Set<String> {
+        if (rawServices.isNullOrBlank()) return emptySet()
+        val out = linkedSetOf<String>()
+        for (token in rawServices.split(':')) {
+            val pkg = token.trim().substringBefore('/').trim()
+            if (pkg.isNotEmpty() && '.' in pkg) {
+                out += pkg
+            }
+        }
+        return out
+    }
+
+    /**
+     * Resolves the effective accessibility-hiding mode for [target]:
+     * Returns only [AccessibilityHideMode.OFF], [AccessibilityHideMode.HIDE_LIST_ONLY],
+     * or [AccessibilityHideMode.HIDE_COMPLETELY].
+     */
+    fun resolveAccessibilityHideMode(
+        config: NoctisConfig,
+        target: UserPkg,
+        isCallerSystemApp: Boolean = false,
+        enabledA11yServicePkgs: Set<String> = emptySet()
+    ): AccessibilityHideMode {
+        if (!config.privacyCheatEnabled) return AccessibilityHideMode.OFF
+        if (isProtectedCorePackage(target.packageName)) return AccessibilityHideMode.OFF
+
+        val perApp = config.privacyCheats[target]?.hideAccessibilityMode
+            ?: AccessibilityHideMode.OFF
+        when (perApp) {
+            AccessibilityHideMode.ALLOW_EXPLICIT -> return AccessibilityHideMode.OFF
+            AccessibilityHideMode.HIDE_LIST_ONLY,
+            AccessibilityHideMode.HIDE_COMPLETELY -> return perApp
+            AccessibilityHideMode.OFF -> Unit
+        }
+
+        val global = config.globalAccessibilityHideMode
+        if (global != AccessibilityHideMode.HIDE_LIST_ONLY && global != AccessibilityHideMode.HIDE_COMPLETELY) {
+            return AccessibilityHideMode.OFF
+        }
+        if (isCallerSystemApp) return AccessibilityHideMode.OFF
+        if (target.packageName in enabledA11yServicePkgs) return AccessibilityHideMode.OFF
+        return global
     }
 
     fun isFreshScreenshotMedia(
