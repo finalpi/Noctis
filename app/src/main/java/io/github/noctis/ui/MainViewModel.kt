@@ -1849,13 +1849,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Switches FreezeMethod (SUSPEND <-> DISABLE) with optional restore/migration of currently frozen apps.
+     * Switches FreezeMethod (SUSPEND <-> DISABLE) with optional restore/migration of currently frozen apps
+     * and optional silent cleanup of installed Noctis Proxy Apps (io.github.noctis.proxy.*).
      */
-    fun switchFreezeMethod(newMethod: FreezeMethod, action: FreezeModeSwitchAction) {
+    fun switchFreezeMethod(
+        newMethod: FreezeMethod,
+        action: FreezeModeSwitchAction,
+        cleanupProxyApps: Boolean = false,
+        onFallbackIntent: (Intent) -> Unit = {}
+    ) {
         val st = _uiState.value
         val oldMethod = st.config.freezeMethod
-        val modeLabel = if (newMethod == FreezeMethod.SUSPEND) "挂起（暗色图标）" else "停用（隐藏图标）"
-        if (action == FreezeModeSwitchAction.SWITCH_ONLY || !st.hasBackend) {
+        val modeLabel = if (newMethod == FreezeMethod.SUSPEND) {
+            if (st.config.suspendKeepIconColorEnabled) "挂起（彩色图标）" else "挂起（暗色图标）"
+        } else {
+            "停用（隐藏图标）"
+        }
+        if ((action == FreezeModeSwitchAction.SWITCH_ONLY || !st.hasBackend) && !cleanupProxyApps) {
             updateConfig { it.copy(freezeMethod = newMethod) }
             _uiState.update { it.copy(message = "已切换冻结方式为：$modeLabel") }
             return
@@ -1864,27 +1874,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val ctx = getApplication<Application>()
         val cfg = st.config
         val managed = cfg.effectiveEnableOnLaunchPkgs()
-        val frozenTargets = st.apps
-            .filter { app ->
-                val matchesOld = if (oldMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
-                app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
-            }
-            .map { it.userPkg }
-            .distinct()
+        val frozenTargets = if (action == FreezeModeSwitchAction.SWITCH_ONLY || !st.hasBackend) {
+            emptyList()
+        } else {
+            st.apps
+                .filter { app ->
+                    val matchesOld = if (oldMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
+                    app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
+                }
+                .map { it.userPkg }
+                .distinct()
+        }
 
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     busy = true,
-                    message = if (action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE) {
-                        "正在将 ${frozenTargets.size} 个已冻结应用迁移到$modeLabel..."
-                    } else {
-                        "正在恢复 ${frozenTargets.size} 个已冻结应用并切换模式..."
+                    message = when {
+                        action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE && cleanupProxyApps ->
+                            "正在迁移冻结状态并清理旧代理应用..."
+                        action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE ->
+                            "正在将 ${frozenTargets.size} 个已冻结应用迁移到$modeLabel..."
+                        cleanupProxyApps && frozenTargets.isNotEmpty() ->
+                            "正在恢复已冻结应用并静默清理代理应用..."
+                        cleanupProxyApps ->
+                            "正在静默清理代理应用并切换模式..."
+                        else ->
+                            "正在恢复 ${frozenTargets.size} 个已冻结应用并切换模式..."
                     }
                 )
             }
+            var firstFallback: Intent? = null
+            var removedProxies = 0
+            var totalProxies = 0
             val (unfrozenCount, migratedCount) = withContext(Dispatchers.IO) {
-                val unfrozen = if (frozenTargets.isNotEmpty()) {
+                val unfrozen = if (frozenTargets.isNotEmpty() && st.hasBackend) {
                     if (st.lspEngineActive) {
                         SystemRpcClient.unfreezeAll(ctx, frozenTargets) ?: 0
                     } else {
@@ -1900,7 +1924,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(config = nextCfg) }
 
                 var migrated = 0
-                if (action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE && frozenTargets.isNotEmpty()) {
+                if (action == FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE && frozenTargets.isNotEmpty() && st.hasBackend) {
                     for (t in frozenTargets) {
                         val ok = if (st.lspEngineActive) {
                             SystemRpcClient.freezePackage(ctx, t, newMethod) == true
@@ -1910,18 +1934,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (ok) migrated++
                     }
                 }
+
+                if (cleanupProxyApps) {
+                    val liveProxies = ProxyAppManager.listInstalledProxyApps(ctx)
+                    totalProxies = liveProxies.size
+                    for (proxy in liveProxies) {
+                        val (ok, fallback) = ProxyAppManager.uninstallProxyApp(
+                            ctx,
+                            proxy.proxyPackageName,
+                            rootFallback = st.rootAvailable
+                        )
+                        if (ok) {
+                            removedProxies++
+                        } else if (fallback != null && firstFallback == null) {
+                            firstFallback = fallback
+                        }
+                    }
+                }
+
                 unfrozen to migrated
             }
+            val updatedProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
             refreshAppsQuietly()
+            val proxyPart = when {
+                !cleanupProxyApps || totalProxies == 0 -> ""
+                removedProxies == totalProxies -> "，已清理全部 $removedProxies 个代理应用"
+                else -> "，已静默清理 $removedProxies/$totalProxies 个代理应用"
+            }
             val msg = when (action) {
                 FreezeModeSwitchAction.UNFREEZE_AND_SWITCH ->
-                    "已恢复 $unfrozenCount 个应用，冻结方式已切换为$modeLabel"
+                    if (unfrozenCount > 0) "已恢复 $unfrozenCount 个应用$proxyPart，冻结方式已切换为$modeLabel"
+                    else "冻结方式已切换为$modeLabel$proxyPart"
                 FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE ->
-                    "已切换为$modeLabel，并迁移 $migratedCount/${frozenTargets.size} 个已冻结应用"
+                    "已切换为$modeLabel，迁移 $migratedCount/${frozenTargets.size} 个冻结应用$proxyPart"
                 FreezeModeSwitchAction.SWITCH_ONLY ->
-                    "已切换冻结方式为：$modeLabel"
+                    "已切换冻结方式为：$modeLabel$proxyPart"
             }
-            _uiState.update { it.copy(busy = false, message = msg) }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    installedProxyApps = updatedProxies,
+                    message = msg
+                )
+            }
+            firstFallback?.let(onFallbackIntent)
         }
     }
 
@@ -2215,6 +2271,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 _uiState.update { it.copy(busy = false, message = "卸载代理应用失败") }
             }
+        }
+    }
+
+    /** Silently uninstalls ALL installed Noctis Proxy Apps (io.github.noctis.proxy.*) in one batch. */
+    fun uninstallAllProxyApps(onFallbackIntent: (Intent) -> Unit = {}) {
+        val ctx = getApplication<Application>()
+        val rootFallback = _uiState.value.rootAvailable
+        viewModelScope.launch {
+            val liveProxies = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
+            if (liveProxies.isEmpty()) {
+                _uiState.update { it.copy(installedProxyApps = emptyList(), message = "当前没有已安装的代理应用") }
+                return@launch
+            }
+            _uiState.update { it.copy(busy = true, message = "正在一键静默清理 ${liveProxies.size} 个代理应用...") }
+            var removed = 0
+            var firstFallback: Intent? = null
+            withContext(Dispatchers.IO) {
+                for (proxy in liveProxies) {
+                    val (ok, fallback) = ProxyAppManager.uninstallProxyApp(ctx, proxy.proxyPackageName, rootFallback)
+                    if (ok) {
+                        removed++
+                    } else if (fallback != null && firstFallback == null) {
+                        firstFallback = fallback
+                    }
+                }
+            }
+            val remaining = withContext(Dispatchers.IO) { ProxyAppManager.listInstalledProxyApps(ctx) }
+            val msg = when {
+                remaining.isEmpty() -> "已全部清理 $removed 个独立代理应用"
+                firstFallback != null -> "已静默清理 $removed/${liveProxies.size} 个代理应用，其余需系统确认卸载"
+                else -> "已清理 $removed/${liveProxies.size} 个代理应用（剩余 ${remaining.size} 个）"
+            }
+            _uiState.update {
+                it.copy(
+                    busy = false,
+                    installedProxyApps = remaining,
+                    message = msg
+                )
+            }
+            firstFallback?.let(onFallbackIntent)
         }
     }
 

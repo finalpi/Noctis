@@ -53,7 +53,9 @@ object ProxyAppManager {
     /** Lists all currently installed Noctis Proxy Apps and resolves their target UserPkg from manifest meta-data. */
     fun listInstalledProxyApps(context: Context): List<InstalledProxyApp> {
         val pm = context.packageManager
-        val flags = PackageManager.GET_ACTIVITIES or PackageManager.GET_META_DATA
+        val flags = PackageManager.GET_ACTIVITIES or
+            PackageManager.GET_META_DATA or
+            PackageManager.MATCH_DISABLED_COMPONENTS
         val installed = runCatching { pm.getInstalledPackages(flags) }.getOrDefault(emptyList())
         val out = mutableListOf<InstalledProxyApp>()
         for (pi in installed) {
@@ -61,8 +63,10 @@ object ProxyAppManager {
             if (!ProxyApkBuilder.isProxyPackage(pkg)) continue
             val act = pi.activities?.firstOrNull()
             val meta = act?.metaData
-            val targetPkg = meta?.getString("noctis.target_pkg") ?: continue
-            val targetUser = meta.getString("noctis.target_user")?.toIntOrNull() ?: 0
+            val targetPkg = meta?.getString("noctis.target_pkg")
+                ?.takeIf { it.isNotBlank() }
+                ?: pkg.removePrefix(ProxyApkBuilder.PROXY_PKG_PREFIX)
+            val targetUser = meta?.getString("noctis.target_user")?.toIntOrNull() ?: 0
             val label = runCatching {
                 pi.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
             }.getOrNull().orEmpty().ifBlank { targetPkg.substringAfterLast('.') }

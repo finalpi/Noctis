@@ -554,7 +554,8 @@ fun FreezeScreen(
                                 val matchesOld = if (cfg.freezeMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
                                 app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
                             }
-                            if (hasFrozen) {
+                            val hasProxies = state.installedProxyApps.isNotEmpty()
+                            if (hasFrozen || hasProxies) {
                                 pendingModeSwitch = targetMethod
                             } else {
                                 vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.SWITCH_ONLY)
@@ -989,6 +990,11 @@ fun FreezeScreen(
                 )
         }
         var selectedTargets by remember(showProxyManagerSheet) { mutableStateOf(emptySet<UserPkg>()) }
+        var confirmUninstallAllProxies by remember(showProxyManagerSheet) { mutableStateOf(false) }
+        val freezeTargetSet = remember(freezeApps) { freezeApps.map { it.userPkg }.toSet() }
+        val orphanProxies = remember(state.installedProxyApps, freezeTargetSet) {
+            state.installedProxyApps.filter { it.target !in freezeTargetSet }
+        }
         val uncreatedKeys = remember(freezeApps, proxyByTarget) {
             freezeApps.filter { it.userPkg !in proxyByTarget }.map { it.userPkg }.toSet()
         }
@@ -1012,7 +1018,7 @@ fun FreezeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("独立代理应用管理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
                             "已创建 ${state.installedProxyApps.size} 个 · 已勾选 ${selectedTargets.size} 个",
@@ -1020,26 +1026,44 @@ fun FreezeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (freezeApps.isNotEmpty()) {
-                        val allUncreatedSelected = uncreatedKeys.isNotEmpty() && uncreatedKeys.all { it in selectedTargets }
-                        TextButton(
-                            onClick = {
-                                selectedTargets = when {
-                                    selectedTargets.isNotEmpty() && (allUncreatedSelected || uncreatedKeys.isEmpty()) -> emptySet()
-                                    uncreatedKeys.isNotEmpty() -> uncreatedKeys
-                                    else -> freezeApps.map { it.userPkg }.toSet()
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) {
-                            Text(
-                                when {
-                                    selectedTargets.isNotEmpty() && (allUncreatedSelected || uncreatedKeys.isEmpty()) -> "清空选择"
-                                    uncreatedKeys.isNotEmpty() -> "全选未创建 (${uncreatedKeys.size})"
-                                    else -> "全选更新"
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.installedProxyApps.isNotEmpty()) {
+                            TextButton(
+                                enabled = !state.busy,
+                                onClick = { confirmUninstallAllProxies = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    "全部卸载 (${state.installedProxyApps.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (freezeApps.isNotEmpty()) {
+                            val allUncreatedSelected = uncreatedKeys.isNotEmpty() && uncreatedKeys.all { it in selectedTargets }
+                            TextButton(
+                                onClick = {
+                                    selectedTargets = when {
+                                        selectedTargets.isNotEmpty() && (allUncreatedSelected || uncreatedKeys.isEmpty()) -> emptySet()
+                                        uncreatedKeys.isNotEmpty() -> uncreatedKeys
+                                        else -> freezeApps.map { it.userPkg }.toSet()
+                                    }
                                 },
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    when {
+                                        selectedTargets.isNotEmpty() && (allUncreatedSelected || uncreatedKeys.isEmpty()) -> "清空"
+                                        uncreatedKeys.isNotEmpty() -> "全选未建"
+                                        else -> "全选"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
                         }
                     }
                 }
@@ -1086,7 +1110,7 @@ fun FreezeScreen(
                     }
                 }
 
-                if (freezeApps.isEmpty()) {
+                if (freezeApps.isEmpty() && orphanProxies.isEmpty()) {
                     NoctisEmptyState(
                         title = "智能冻结名单为空",
                         subtitle = "请先在列表中开启需要冻结的应用"
@@ -1096,6 +1120,62 @@ fun FreezeScreen(
                         modifier = Modifier.heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
+                        if (orphanProxies.isNotEmpty()) {
+                            items(orphanProxies, key = { "orphan_${it.proxyPackageName}" }) { orphan ->
+                                NoctisCard(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    cornerRadius = 14.dp,
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppIconImage(
+                                            packageName = orphan.target.packageName,
+                                            label = orphan.label,
+                                            isFrozen = false,
+                                            size = 36.dp
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    orphan.label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                NoctisPillBadge("已移出名单", ext.amber)
+                                            }
+                                            Text(
+                                                orphan.proxyPackageName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            enabled = !state.busy,
+                                            modifier = Modifier.size(34.dp),
+                                            onClick = {
+                                                vm.uninstallProxyApp(orphan.proxyPackageName, orphan.label) { intent ->
+                                                    runCatching { context.startActivity(intent) }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(Icons.Outlined.DeleteOutline, "卸载残留代理", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         items(freezeApps, key = { "px_${it.userPkg.toKey()}" }) { app ->
                             val existing = proxyByTarget[app.userPkg]
                             val defaultLabel = ProxyApkBuilder.defaultProxyLabel(app.label, app.userPkg.userId, appendProxySuffix)
@@ -1204,6 +1284,39 @@ fun FreezeScreen(
                 Spacer(Modifier.height(10.dp))
             }
         }
+
+        if (confirmUninstallAllProxies) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { confirmUninstallAllProxies = false },
+                title = { Text("一键卸载全部代理应用", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "将静默卸载全部 ${state.installedProxyApps.size} 个 Noctis 独立代理应用（仅移除代理壳，不会卸载或清除原版应用数据）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            confirmUninstallAllProxies = false
+                            showProxyManagerSheet = false
+                            vm.uninstallAllProxyApps { intent ->
+                                runCatching { context.startActivity(intent) }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("确认全部卸载")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { confirmUninstallAllProxies = false }) {
+                        Text("取消")
+                    }
+                }
+            )
+        }
     }
 
     if (showGroupsDepsSheet) {
@@ -1224,6 +1337,11 @@ fun FreezeScreen(
             val matchesOld = if (cfg.freezeMethod == FreezeMethod.SUSPEND) app.isSuspended else app.isDisabled
             app.isFrozen && (app.userPkg in managed || (!app.isSystem && matchesOld))
         }
+        val proxyCount = state.installedProxyApps.size
+        // When switching to SUSPEND, default to cleaning up obsolete proxy apps so desktop never shows duplicate icons!
+        var cleanupProxies by remember(targetMethod, proxyCount) {
+            mutableStateOf(proxyCount > 0 && targetMethod == FreezeMethod.SUSPEND)
+        }
         val suspendLabel = if (cfg.suspendKeepIconColorEnabled) "挂起（彩色图标）" else "挂起（暗色图标）"
         val oldName = if (cfg.freezeMethod == FreezeMethod.SUSPEND) suspendLabel else "停用（隐藏图标）"
         val newName = if (targetMethod == FreezeMethod.SUSPEND) suspendLabel else "停用（隐藏图标）"
@@ -1233,41 +1351,118 @@ fun FreezeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "当前有 $frozenCount 个应用处于「$oldName」冻结状态。切换到「$newName」前，希望如何处理这些应用？",
+                        when {
+                            frozenCount > 0 && proxyCount > 0 ->
+                                "当前有 $frozenCount 个应用处于「$oldName」冻结状态，且已安装 $proxyCount 个独立代理应用。切换到「$newName」前，希望如何处理？"
+                            frozenCount > 0 ->
+                                "当前有 $frozenCount 个应用处于「$oldName」冻结状态。切换到「$newName」前，希望如何处理这些应用？"
+                            else ->
+                                "当前已安装 $proxyCount 个独立代理应用。切换到「$newName」后桌面可直接点击原版图标，是否一并清理旧代理应用？"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(
-                        onClick = {
-                            pendingModeSwitch = null
-                            showStrategySheet = false
-                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.UNFREEZE_AND_SWITCH)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("全部恢复（解冻）并切换（推荐）")
+                    if (proxyCount > 0) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { cleanupProxies = !cleanupProxies },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = cleanupProxies,
+                                    onCheckedChange = null
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "同时静默清理全部 $proxyCount 个代理应用",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        if (targetMethod == FreezeMethod.SUSPEND) {
+                                            "避免挂起模式下桌面出现原版+代理双图标"
+                                        } else {
+                                            "仅移除代理壳，不影响原版应用与数据"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
-                    FilledTonalButton(
-                        onClick = {
-                            pendingModeSwitch = null
-                            showStrategySheet = false
-                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("恢复并按新模式重新冻结")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            pendingModeSwitch = null
-                            vm.switchFreezeMethod(targetMethod, FreezeModeSwitchAction.SWITCH_ONLY)
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("仅切换模式（保留当前已冻结状态）")
+                    if (frozenCount > 0) {
+                        Button(
+                            onClick = {
+                                pendingModeSwitch = null
+                                showStrategySheet = false
+                                vm.switchFreezeMethod(
+                                    newMethod = targetMethod,
+                                    action = FreezeModeSwitchAction.UNFREEZE_AND_SWITCH,
+                                    cleanupProxyApps = cleanupProxies
+                                ) { intent -> runCatching { context.startActivity(intent) } }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (cleanupProxies) "全部解冻、清理代理并切换（推荐）" else "全部恢复（解冻）并切换（推荐）")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                pendingModeSwitch = null
+                                showStrategySheet = false
+                                vm.switchFreezeMethod(
+                                    newMethod = targetMethod,
+                                    action = FreezeModeSwitchAction.MIGRATE_TO_NEW_MODE,
+                                    cleanupProxyApps = cleanupProxies
+                                ) { intent -> runCatching { context.startActivity(intent) } }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (cleanupProxies) "按新模式重新冻结并清理代理" else "恢复并按新模式重新冻结")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingModeSwitch = null
+                                showStrategySheet = false
+                                vm.switchFreezeMethod(
+                                    newMethod = targetMethod,
+                                    action = FreezeModeSwitchAction.SWITCH_ONLY,
+                                    cleanupProxyApps = cleanupProxies
+                                ) { intent -> runCatching { context.startActivity(intent) } }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (cleanupProxies) "保留冻结状态，仅清理代理并切换" else "仅切换模式（保留当前已冻结状态）")
+                        }
+                    } else {
+                        Button(
+                            onClick = {
+                                pendingModeSwitch = null
+                                showStrategySheet = false
+                                vm.switchFreezeMethod(
+                                    newMethod = targetMethod,
+                                    action = FreezeModeSwitchAction.SWITCH_ONLY,
+                                    cleanupProxyApps = cleanupProxies
+                                ) { intent -> runCatching { context.startActivity(intent) } }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (cleanupProxies) "清理全部代理并切换（推荐）" else "仅切换模式")
+                        }
                     }
                 }
             },
