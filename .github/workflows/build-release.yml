@@ -129,12 +129,15 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - **修复「隐私保护 → 隐匿 → 读取记录」不自动刷新显示为 0 的问题**：
-            - 进入隐匿页、切回前台（\`ON_RESUME\`）或切换至「读取记录」标签时静默刷新最新内核审计快照，并支持下拉刷新，拦截命中即时可见。
-          - **彻底接管 \`SettingsProvider\` 隐私拦截（零额外作用域、热重载稳定生效）**：
-            - 将 \`Settings.Secure\`（\`android_id\` 与 5 项无障碍键值）及直接 \`query\` 拦截迁移至 \`system_server\` 内的 \`ContentProvider\$Transport\`，解决之前未勾选设置存储作用域或模块热重载时 \`SettingsProvider\` 钩子未挂载导致的漏拦隐患。
-          - **修复模块热重载后状态栏偶尔出现双网速 View 的问题**：
-            - 挂载与渲染时从窗口根节点与父容器双向清理多余 \`noctis_native_sb_traffic\` 残留视图，杜绝并排重影。
+          - **彻底修复热重载后状态栏出现两份网速重叠（以及 \`NOCTIS_RPC\` 通道失效）的问题**：
+            - 对 \`ContentProviderNative.onTransact\`、\`ContentProvider\$Transport.call\` 与 \`ContentProvider.call\` 执行 \`deoptimize\`，避免 ART AOT/内联绕过钩子；
+            - 热重载时自动保留并通过运行中 \`ActivityThread\` / \`AMS\` 的 \`mProviderMap\` 实时找回 \`SettingsProvider\` 类加载器，同时将 \`Transport.call\` 与 \`SettingsProvider.call\` 统一为单入口分发，彻底消除同一方法重复 Hook；
+            - 恢复 SystemUI 与 \`system_server\` 心跳联动，原生状态栏网速接管后立即卸载兜底悬浮窗，不再叠加双份显示。
+          - **修复 SystemUI 模块热重载丢失 \`ClassLoader\` 及子进程误注入**：
+            - 热重载保留并从已挂载状态栏根视图自动恢复 SystemUI 真实类加载器，\`Clock.onDarkChanged\`（自动深浅色）与 \`CommandQueue.setWindowState\`（全屏自动隐藏）热升后继续生效；
+            - 跳过 \`com.android.systemui:screenshot\` 等临时子进程，消除截屏时的多余线程与 Hook 开销。
+          - **息屏/亮屏心跳宽限期防闪烁**：
+            - 亮屏瞬间立即补发 SystemUI 心跳并在 \`system_server\` 侧提供 5 秒宽限与到期复核，防止长时息屏后点亮屏幕瞬间闪出兜底浮窗。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

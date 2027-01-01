@@ -59,6 +59,10 @@ class SystemServerEngine(
     )
 
     private val systemReadyInitialized = AtomicBoolean(false)
+    private val settingsProviderHooked = AtomicBoolean(false)
+
+    @Volatile
+    private var settingsClassLoader: ClassLoader? = null
 
     private val hookHandles = mutableListOf<XposedInterface.HookHandle>()
     private val reentrantResolveGuard = ThreadLocal.withInitial { false }
@@ -208,6 +212,8 @@ class SystemServerEngine(
             trafficOverlay.onSystemUiHeartbeat(active, slot)
             trafficOverlay.buildTrafficStateForSystemUiJson()
         },
+        onNonRpcTransportCall = { privacyHooks.handleTransportCall(it) },
+        onNonRpcSettingsCall = { privacyHooks.handleSettingsProviderCall(it) },
         registerHook = ::registerHook
     )
 
@@ -260,16 +266,25 @@ class SystemServerEngine(
         if (restoredState != null) {
             mediaFocusControl = restoredState["mediaFocusControl"]
             nmsInstance = restoredState["nms"]
+            settingsClassLoader = restoredState["settingsClassLoader"] as? ClassLoader
             val sysUiAttached = (restoredState["trafficSysUiAttached"] as? Boolean) ?: false
             val sysUiHb = (restoredState["trafficSysUiHeartbeatMs"] as? Long) ?: 0L
             trafficOverlay.restoreHotReloadState(sysUiAttached, sysUiHb)
-            restoredState["ams"]?.let { onSystemReady(it) }
         }
         installCoreHooks()
         systemIpc.installTransportHook()
         privacyHooks.installAll()
         clipboardHooks.installAll()
         extensionHooks.installAll()
+        // Bind live SettingsProvider hooks BEFORE onSystemReady so NOCTIS_RPC and SettingsProvider
+        // privacy spoofing are immediately active on hot-reload (even when onPackageReady doesn't re-fire).
+        val restoredAms = restoredState?.get("ams")
+        attachSettingsProviderHooks(
+            settingsClassLoader ?: bridge.resolveLiveSettingsProviderClassLoader(restoredAms)
+        )
+        if (restoredAms != null) {
+            onSystemReady(restoredAms)
+        }
         // If loaded via hot-reload after boot (AMS.systemReady already finished), bootstrap immediately
         if (amsInstance == null) {
             bridge.resolveLocalActivityManagerService()?.let { existingAms ->
@@ -280,8 +295,15 @@ class SystemServerEngine(
     }
 
     fun onSettingsProviderReady(settingsClassLoader: ClassLoader) {
-        systemIpc.installSettingsProviderFallback(settingsClassLoader)
-        privacyHooks.installSettingsProviderHooks(settingsClassLoader)
+        attachSettingsProviderHooks(settingsClassLoader)
+    }
+
+    private fun attachSettingsProviderHooks(cl: ClassLoader?) {
+        if (cl == null) return
+        settingsClassLoader = cl
+        if (!settingsProviderHooked.compareAndSet(false, true)) return
+        systemIpc.installSettingsProviderFallback(cl)
+        privacyHooks.installSettingsProviderHooks(cl)
     }
 
     fun captureState(): Map<String, Any?> {
@@ -291,6 +313,7 @@ class SystemServerEngine(
             "mediaFocusControl" to mediaFocusControl,
             "nms" to nmsInstance,
             "classLoader" to classLoader,
+            "settingsClassLoader" to settingsClassLoader,
             "trafficSysUiAttached" to sysUiAttached,
             "trafficSysUiHeartbeatMs" to sysUiHb
         )
@@ -309,6 +332,7 @@ class SystemServerEngine(
         workerHandler?.removeCallbacksAndMessages(null)
         workerThread?.quitSafely()
         systemReadyInitialized.set(false)
+        settingsProviderHooked.set(false)
         hookHandles.forEach { runCatching { it.unhook() } }
         hookHandles.clear()
         xposed.log(Log.INFO, TAG, "Noctis SystemServerEngine stopped")
@@ -531,6 +555,9 @@ class SystemServerEngine(
             }
         } else {
             xposed.log(Log.WARN, TAG, "onSystemReady: systemContext is null; BroadcastReceiver not registered")
+        }
+        if (!settingsProviderHooked.get()) {
+            attachSettingsProviderHooks(bridge.resolveLiveSettingsProviderClassLoader(ams))
         }
         handler.post { statusWriter.flushNow() }
         rescheduleImRelayPulse()

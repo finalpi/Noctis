@@ -85,6 +85,9 @@ class SystemUiTrafficHook(
     private var lastSyncMs: Long = 0L
 
     @Volatile
+    private var lastSyncFailLogMs: Long = 0L
+
+    @Volatile
     private var currentAttachedSlot: TrafficStatusBarSlot? = null
 
     @Volatile
@@ -134,8 +137,9 @@ class SystemUiTrafficHook(
             if (destroyed) return
             val now = SystemClock.elapsedRealtime()
             if (now - lastSyncMs >= 2500L) {
-                lastSyncMs = now
-                syncWithSystemServer()
+                if (syncWithSystemServer()) {
+                    lastSyncMs = now
+                }
             }
 
             val cfg = config
@@ -294,8 +298,9 @@ class SystemUiTrafficHook(
         workerHandler?.let { h ->
             h.removeCallbacks(tickRunnable)
             h.post {
-                lastSyncMs = SystemClock.elapsedRealtime()
-                syncWithSystemServer()
+                if (syncWithSystemServer()) {
+                    lastSyncMs = SystemClock.elapsedRealtime()
+                }
             }
             if (screenInteractive) {
                 h.postDelayed(tickRunnable, 80L)
@@ -443,12 +448,23 @@ class SystemUiTrafficHook(
 
         workerHandler?.let { h ->
             h.removeCallbacks(tickRunnable)
-            h.post {
-                lastSyncMs = SystemClock.elapsedRealtime()
-                syncWithSystemServer()
-            }
+            postSyncWithInitialRetry(h, remainingRetries = 3)
             if (screenInteractive) {
                 h.postDelayed(tickRunnable, 250L)
+            }
+        }
+    }
+
+    private fun postSyncWithInitialRetry(handler: Handler, remainingRetries: Int) {
+        handler.post {
+            if (destroyed) return@post
+            if (syncWithSystemServer()) {
+                lastSyncMs = SystemClock.elapsedRealtime()
+            } else if (remainingRetries > 0 && !destroyed) {
+                // system_server may finish hot-reload ~50-200ms after SystemUI; retry briefly even if screen is off
+                handler.postDelayed({
+                    if (!destroyed) postSyncWithInitialRetry(handler, remainingRetries - 1)
+                }, 1_000L)
             }
         }
     }
@@ -468,6 +484,12 @@ class SystemUiTrafficHook(
                         idleSinceMs = 0L
                         workerHandler?.let { h ->
                             h.removeCallbacks(tickRunnable)
+                            // Send fresh heartbeat immediately on wake so system_server never triggers fallback overlay
+                            h.post {
+                                if (!destroyed && syncWithSystemServer()) {
+                                    lastSyncMs = SystemClock.elapsedRealtime()
+                                }
+                            }
                             h.postDelayed(tickRunnable, 350L)
                         }
                     }
@@ -810,11 +832,11 @@ class SystemUiTrafficHook(
         }
     }
 
-    private fun syncWithSystemServer() {
-        val ctx = appContextRef?.get() ?: return
+    private fun syncWithSystemServer(): Boolean {
+        val ctx = appContextRef?.get() ?: return false
         val attached = speedViewRef?.get()?.parent != null && currentAttachedSlot != null
         val slotName = currentAttachedSlot?.name ?: "NONE"
-        runCatching {
+        val outcome = runCatching {
             val args = Bundle().apply {
                 putBoolean(NoctisRpcProtocol.KEY_ACTIVE, attached)
                 putString(NoctisRpcProtocol.KEY_MODE, slotName)
@@ -851,8 +873,25 @@ class SystemUiTrafficHook(
                         }
                     }
                 }
+                true
+            } else {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastSyncFailLogMs >= 60_000L) {
+                    lastSyncFailLogMs = now
+                    val err = res?.getString(NoctisRpcProtocol.KEY_ERROR) ?: "null_reply"
+                    xposed.log(Log.WARN, TAG, "syncWithSystemServer failed: $err (attached=$attached, slot=$slotName)")
+                }
+                false
             }
         }
+        outcome.exceptionOrNull()?.let { err ->
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSyncFailLogMs >= 60_000L) {
+                lastSyncFailLogMs = now
+                xposed.log(Log.WARN, TAG, "syncWithSystemServer threw: ${err.javaClass.simpleName}: ${err.message}")
+            }
+        }
+        return outcome.getOrDefault(false)
     }
 
     private fun readTotalTrafficBytes(): Pair<Long, Long> =

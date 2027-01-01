@@ -211,6 +211,54 @@ class TrafficMonitorTest {
     }
 
     @Test
+    fun systemUiHeartbeatGracePreventsDuplicateOverlayAfterSleepWake() {
+        // Fresh heartbeat within 15s is active
+        assertTrue(
+            TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+                attached = true,
+                lastHeartbeatMs = 10_000L,
+                nowMs = 20_000L,
+                screenOnAtMs = 0L
+            )
+        )
+        // After 60s screen-off sleep, right at screen-on (within 5s wake grace), stay delegated to SystemUI
+        assertTrue(
+            TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+                attached = true,
+                lastHeartbeatMs = 10_000L,
+                nowMs = 70_200L,
+                screenOnAtMs = 70_000L
+            )
+        )
+        // Once wake grace expires (>5s) without a fresh heartbeat, fallback overlay may safely take over
+        assertFalse(
+            TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+                attached = true,
+                lastHeartbeatMs = 10_000L,
+                nowMs = 75_500L,
+                screenOnAtMs = 70_000L
+            )
+        )
+        // If SystemUI was never attached, never block fallback overlay even right after wake
+        assertFalse(
+            TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+                attached = false,
+                lastHeartbeatMs = 10_000L,
+                nowMs = 70_100L,
+                screenOnAtMs = 70_000L
+            )
+        )
+        assertFalse(
+            TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+                attached = true,
+                lastHeartbeatMs = 0L,
+                nowMs = 70_100L,
+                screenOnAtMs = 70_000L
+            )
+        )
+    }
+
+    @Test
     fun trafficHistoryPolicyBuildsExactTimeSlotsAndSortsBackgroundHogs() {
         val tz = TimeZone.getTimeZone("Asia/Shanghai")
         // 2026-12-31 15:30:00 CST

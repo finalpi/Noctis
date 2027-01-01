@@ -129,6 +129,18 @@ class TrafficOverlayController(
     private var lastSystemUiHeartbeatMs: Long = 0L
 
     @Volatile
+    private var lastScreenOnElapsedMs: Long = 0L
+
+    private val screenOnFallbackCheckRunnable = Runnable {
+        if (!destroyed && screenInteractive) {
+            val cfg = configProvider()
+            if (cfg.enabled && cfg.style == TrafficOverlayStyle.STATUS_BAR && !isSystemUiNativeActive()) {
+                applyConfig(cfg)
+            }
+        }
+    }
+
+    @Volatile
     private var lastStatusBarHeightDp: Int = 0
 
     @Volatile
@@ -204,7 +216,12 @@ class TrafficOverlayController(
     }
 
     fun isSystemUiNativeActive(): Boolean =
-        systemUiAttached && (SystemClock.elapsedRealtime() - lastSystemUiHeartbeatMs < 15_000L)
+        TrafficLayoutPolicy.isSystemUiHeartbeatValid(
+            attached = systemUiAttached,
+            lastHeartbeatMs = lastSystemUiHeartbeatMs,
+            nowMs = SystemClock.elapsedRealtime(),
+            screenOnAtMs = lastScreenOnElapsedMs
+        )
 
     fun captureHotReloadState(): Pair<Boolean, Long> = systemUiAttached to lastSystemUiHeartbeatMs
 
@@ -344,6 +361,7 @@ class TrafficOverlayController(
     fun onScreenOff() {
         screenInteractive = false
         workerHandlerProvider()?.removeCallbacks(tickRunnable)
+        workerHandlerProvider()?.removeCallbacks(screenOnFallbackCheckRunnable)
         workerHandlerProvider()?.post {
             if (!destroyed) runCatching { recordUidLedgerCheckpoint(forcePersist = true) }
         }
@@ -354,6 +372,7 @@ class TrafficOverlayController(
 
     fun onScreenOn() {
         screenInteractive = true
+        lastScreenOnElapsedMs = SystemClock.elapsedRealtime()
         synchronized(samplerLock) {
             lastSampleElapsedMs = 0L
             idleSinceMs = 0L
@@ -363,7 +382,15 @@ class TrafficOverlayController(
         }
         val cfg = configProvider()
         if (!cfg.enabled || destroyed) return
-        if (cfg.style == TrafficOverlayStyle.STATUS_BAR && isSystemUiNativeActive()) return
+        if (cfg.style == TrafficOverlayStyle.STATUS_BAR && isSystemUiNativeActive()) {
+            // SystemUI pauses heartbeats while screen is off; verify again after the wake grace window
+            // so fallback still takes over if SystemUI died during sleep, without flashing duplicates.
+            workerHandlerProvider()?.let { h ->
+                h.removeCallbacks(screenOnFallbackCheckRunnable)
+                h.postDelayed(screenOnFallbackCheckRunnable, 5_300L)
+            }
+            return
+        }
         uiHandler.post {
             if (!overlayAttached) {
                 attachOverlayOnUi(cfg)
@@ -380,6 +407,7 @@ class TrafficOverlayController(
     fun destroy() {
         destroyed = true
         workerHandlerProvider()?.removeCallbacks(tickRunnable)
+        workerHandlerProvider()?.removeCallbacks(screenOnFallbackCheckRunnable)
         if (Looper.myLooper() == uiHandler.looper) {
             detachOverlayOnUi()
             return

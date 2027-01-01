@@ -310,6 +310,28 @@ object TrafficLayoutPolicy {
         if (hideIdle) return true
         return false
     }
+
+    /**
+     * Determines whether native SystemUI traffic rendering should still own STATUS_BAR mode.
+     * While the screen is off, SystemUI pauses its tick loop; granting a short grace window right
+     * after screen-on prevents the system_server fallback overlay from flashing on top of the
+     * native StatusBar view before SystemUI's wake heartbeat arrives.
+     */
+    fun isSystemUiHeartbeatValid(
+        attached: Boolean,
+        lastHeartbeatMs: Long,
+        nowMs: Long,
+        screenOnAtMs: Long,
+        timeoutMs: Long = 15_000L,
+        wakeGraceMs: Long = 5_000L
+    ): Boolean {
+        if (!attached || lastHeartbeatMs <= 0L) return false
+        if (nowMs - lastHeartbeatMs < timeoutMs) return true
+        if (screenOnAtMs > 0L && nowMs >= screenOnAtMs && nowMs - screenOnAtMs < wakeGraceMs) {
+            return true
+        }
+        return false
+    }
 }
 
 enum class TrafficHistoryRange(val label: String, val days: Int) {

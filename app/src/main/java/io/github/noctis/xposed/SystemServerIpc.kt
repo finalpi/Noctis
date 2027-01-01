@@ -55,6 +55,8 @@ class SystemServerIpc(
     private val onTrafficSnapshot: () -> String = { "{}" },
     private val onTrafficHistory: (range: String?, netFilter: String?, startMs: Long, endMs: Long) -> String = { _, _, _, _ -> "{}" },
     private val onSystemUiTrafficSync: (attached: Boolean, slot: String) -> String = { _, _ -> "{}" },
+    private val onNonRpcTransportCall: (XposedInterface.Chain) -> Any? = { it.proceed() },
+    private val onNonRpcSettingsCall: (XposedInterface.Chain) -> Any? = { it.proceed() },
     private val registerHook: (Executable, XposedInterface.Hooker) -> Unit
 ) {
     private data class CpuSample(val total: Long, val idle: Long)
@@ -80,9 +82,23 @@ class SystemServerIpc(
 
     private val componentPkgRegex = Regex("""([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z0-9_.]+)/""")
 
+    private fun deoptimizeMethodByName(className: String, methodName: String): Int {
+        var count = 0
+        runCatching {
+            val clazz = Class.forName(className, false, classLoader)
+            clazz.declaredMethods.filter { it.name == methodName }.forEach { m ->
+                if (runCatching { xposed.deoptimize(m) }.getOrDefault(false)) count++
+            }
+        }
+        return count
+    }
+
     fun installTransportHook() {
         val hookName = "SystemServerIPC.transport"
         runCatching {
+            // Deoptimize boot-image ContentProviderNative.onTransact so ART AOT/JIT inlining
+            // cannot bypass our ContentProvider$Transport.call / query hooks inside system_server.
+            val deopt = deoptimizeMethodByName("android.content.ContentProviderNative", "onTransact")
             val clazz = Class.forName("android.content.ContentProvider\$Transport", false, classLoader)
             val methods = clazz.declaredMethods.filter { it.name == "call" }
             if (methods.isEmpty()) {
@@ -92,12 +108,15 @@ class SystemServerIpc(
             methods.forEach { m ->
                 registerHook(m) { chain ->
                     val call = NoctisRpcProtocol.extractRpcCall(chain.args)
-                        ?: return@registerHook chain.proceed()
-                    handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                    if (call != null) {
+                        handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                    } else {
+                        onNonRpcTransportCall(chain)
+                    }
                 }
             }
             transportHookInstalled = true
-            statusWriter.recordHook(hookName, "OK(${methods.size})")
+            statusWriter.recordHook(hookName, "OK(${methods.size},deopt=$deopt)")
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
             xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
@@ -107,17 +126,26 @@ class SystemServerIpc(
     fun installSettingsProviderFallback(settingsClassLoader: ClassLoader) {
         val hookName = "SystemServerIPC.settings"
         runCatching {
+            // Deoptimize framework callers along the Binder -> ContentProvider -> SettingsProvider path
+            deoptimizeMethodByName("android.content.ContentProviderNative", "onTransact")
+            deoptimizeMethodByName("android.content.ContentProvider\$Transport", "call")
+            deoptimizeMethodByName("android.content.ContentProvider", "call")
             val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
             val methods = clazz.declaredMethods.filter { it.name == "call" && it.parameterTypes.size >= 3 }
             methods.forEach { m ->
                 registerHook(m) { chain ->
                     val call = NoctisRpcProtocol.extractRpcCall(chain.args)
-                        ?: return@registerHook chain.proceed()
-                    handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                    if (call != null) {
+                        handleInterceptedCall(call.cmd, chain.args.getOrNull(call.extrasIndex) as? Bundle)
+                    } else {
+                        onNonRpcSettingsCall(chain)
+                    }
                 }
             }
             if (methods.isNotEmpty()) {
                 statusWriter.recordHook(hookName, "OK(${methods.size})")
+            } else {
+                statusWriter.recordHook(hookName, "NOT_FOUND")
             }
         }.onFailure {
             statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")

@@ -141,6 +141,52 @@ class SystemBridge(
         }.getOrNull()
     }
 
+    /**
+     * Discovers the live `com.android.providers.settings.SettingsProvider` ClassLoader inside
+     * `system_server` even after an LSPosed hot-reload (when `onPackageReady` does not re-fire).
+     */
+    fun resolveLiveSettingsProviderClassLoader(ams: Any? = null): ClassLoader? {
+        runCatching {
+            val atClass = Class.forName("android.app.ActivityThread", false, classLoader)
+            val current = atClass.getMethod("currentActivityThread").invoke(null)
+            if (current != null) {
+                for (mapField in arrayOf("mProviderMap", "mLocalProviders", "mLocalProvidersByName")) {
+                    val map = readField(current, mapField) as? Map<*, *> ?: continue
+                    val snapshot = runCatching { synchronized(map) { ArrayList(map.values) } }.getOrNull() ?: continue
+                    for (rec in snapshot) {
+                        if (rec == null) continue
+                        val local = readField(rec, "mLocalProvider")
+                        if (local != null && local.javaClass.name == "com.android.providers.settings.SettingsProvider") {
+                            return local.javaClass.classLoader
+                        }
+                        val prov = readField(rec, "mProvider")
+                        val outer = if (prov != null) readField(prov, "this\$0") else null
+                        if (outer != null && outer.javaClass.name == "com.android.providers.settings.SettingsProvider") {
+                            return outer.javaClass.classLoader
+                        }
+                    }
+                }
+            }
+        }
+        if (ams != null) {
+            runCatching {
+                val providerMap = readField(ams, "mProviderMap") ?: return@runCatching
+                val getByName = providerMap.javaClass.declaredMethods.firstOrNull {
+                    it.name == "getProviderByName" && it.parameterTypes.size == 2
+                } ?: providerMap.javaClass.methods.firstOrNull {
+                    it.name == "getProviderByName" && it.parameterTypes.size == 2
+                }
+                val cpr = getByName?.apply { isAccessible = true }?.invoke(providerMap, "settings", 0)
+                val transport = if (cpr != null) readField(cpr, "provider") else null
+                val outer = if (transport != null) readField(transport, "this\$0") else null
+                if (outer != null && outer.javaClass.name == "com.android.providers.settings.SettingsProvider") {
+                    return outer.javaClass.classLoader
+                }
+            }
+        }
+        return null
+    }
+
     fun getIPackageManager(): Any? {
         cachedIPackageManager?.let { return it }
         return resolveBinderService("package", "android.content.pm.IPackageManager\$Stub")?.also {

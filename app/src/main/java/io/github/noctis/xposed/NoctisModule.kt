@@ -8,6 +8,9 @@ import io.github.libxposed.api.XposedModuleInterface
 class NoctisModule : XposedModule() {
 
     @Volatile
+    private var currentProcessName: String = ""
+
+    @Volatile
     private var engine: SystemServerEngine? = null
 
     @Volatile
@@ -16,7 +19,11 @@ class NoctisModule : XposedModule() {
     @Volatile
     private var systemUiTrafficHook: SystemUiTrafficHook? = null
 
+    @Volatile
+    private var systemUiClassLoader: ClassLoader? = null
+
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        currentProcessName = param.processName
         log(Log.INFO, TAG, "Loaded in process=${param.processName}, isSystemServer=${param.isSystemServer}")
     }
 
@@ -37,7 +44,12 @@ class NoctisModule : XposedModule() {
                 }
             }
             "com.android.systemui" -> {
+                // Skip ephemeral helper subprocesses such as com.android.systemui:screenshot
+                if (currentProcessName.isNotBlank() && currentProcessName != "com.android.systemui") {
+                    return
+                }
                 if (systemUiTrafficHook == null) {
+                    systemUiClassLoader = param.classLoader
                     systemUiTrafficHook = SystemUiTrafficHook(this, param.classLoader).also { it.install() }
                 }
             }
@@ -56,6 +68,7 @@ class NoctisModule : XposedModule() {
             it.captureStatusBarRoot()?.let { root -> state["statusBarRoot"] = root }
             it.destroy()
         }
+        systemUiClassLoader?.let { state["systemUiClassLoader"] = it }
         systemUiTrafficHook = null
         if (state.isNotEmpty()) {
             param.setSavedInstanceState(state)
@@ -65,6 +78,7 @@ class NoctisModule : XposedModule() {
 
     @Suppress("UNCHECKED_CAST")
     override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
+        currentProcessName = param.processName
         log(Log.INFO, TAG, "Hot reload complete in process=${param.processName}")
         val saved = param.savedInstanceState as? Map<String, Any?>
         if (param.isSystemServer) {
@@ -75,8 +89,14 @@ class NoctisModule : XposedModule() {
             engine = instance
             instance.start(saved)
         } else if (param.processName == "com.android.systemui") {
-            val cl = Thread.currentThread().contextClassLoader ?: ClassLoader.getSystemClassLoader()
             val root = saved?.get("statusBarRoot") as? ViewGroup
+            // Recover SystemUI's real PathClassLoader even when hot-reloading from an older build
+            // that didn't save systemUiClassLoader (PhoneStatusBarView is loaded by SystemUI's ClassLoader).
+            val cl = (saved?.get("systemUiClassLoader") as? ClassLoader)
+                ?: root?.javaClass?.classLoader
+                ?: Thread.currentThread().contextClassLoader
+                ?: ClassLoader.getSystemClassLoader()
+            systemUiClassLoader = cl
             systemUiTrafficHook = SystemUiTrafficHook(this, cl).also { it.install(root) }
         }
     }
