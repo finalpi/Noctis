@@ -46,8 +46,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +62,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import io.github.noctis.model.AccessibilityHideMode
 import io.github.noctis.model.AppLockMethod
 import io.github.noctis.model.BlurMode
@@ -92,16 +98,46 @@ import java.util.Date
 import java.util.Locale
 
 /** 隐匿 (完整设备与网络信息伪装 + 隐藏应用列表 + 伪装读取记录) */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
     val cfg = state.config
     val ext = LocalNoctisColors.current
     val bottomInset = LocalNoctisBottomInset.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var subTab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
     var editingApp by remember { mutableStateOf<ManagedAppInfo?>(null) }
+    var isRefreshingRecords by remember { mutableStateOf(false) }
     val cheatRecords = state.runtimeStatus?.cheatRecords.orEmpty()
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    LaunchedEffect(Unit) {
+        vm.refreshRuntimeStatusOnly(silent = true)
+    }
+
+    LaunchedEffect(subTab) {
+        if (subTab == 1) {
+            vm.refreshRuntimeStatusOnly(silent = true)
+        }
+    }
+
+    LaunchedEffect(isRefreshingRecords) {
+        if (isRefreshingRecords) {
+            delay(450)
+            isRefreshingRecords = false
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                vm.refreshRuntimeStatusOnly(silent = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val apps = remember(state.apps, cfg.privacyCheats, query) {
         val q = query.trim().lowercase()
@@ -119,46 +155,56 @@ fun PrivacyCheatScreen(state: MainUiState, vm: MainViewModel) {
         )
 
         if (subTab == 1) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            PullToRefreshBox(
+                isRefreshing = isRefreshingRecords,
+                onRefresh = {
+                    isRefreshingRecords = true
+                    vm.refreshRuntimeStatusOnly(silent = true)
+                },
+                modifier = Modifier.fillMaxSize()
             ) {
-                if (cheatRecords.isEmpty()) {
-                    item {
-                        NoctisEmptyState(
-                            title = "暂无伪装命中记录",
-                            subtitle = "开启隐匿后，应用读取 Android ID、已安装列表或无障碍服务列表时将显示于此",
-                            icon = Icons.Outlined.VisibilityOff
-                        )
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = bottomInset + 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (cheatRecords.isEmpty()) {
+                        item {
+                            NoctisEmptyState(
+                                title = "暂无伪装命中记录",
+                                subtitle = "开启隐匿后，应用读取 Android ID、已安装列表或无障碍服务列表时将显示于此（下拉可刷新）",
+                                icon = Icons.Outlined.VisibilityOff
+                            )
+                        }
                     }
-                }
-                items(cheatRecords) { rec ->
-                    val fieldLabel = when (rec.fieldName) {
-                        "a11y_enabled_list" -> "无障碍已开列表"
-                        "a11y_installed_list" -> "无障碍已装列表"
-                        "a11y_enabled_state" -> "无障碍总开关"
-                        "a11y_intent_services" -> "无障碍服务扫描"
-                        "enabled_accessibility_services" -> "设置·无障碍列表"
-                        "accessibility_enabled" -> "设置·无障碍开关"
-                        "touch_exploration_enabled" -> "设置·触摸浏览"
-                        "accessibility_button_targets",
-                        "accessibility_shortcut_target_service" -> "设置·无障碍快捷"
-                        "settings_secure_query" -> "设置表·无障碍查询"
-                        "android_id" -> "Android ID"
-                        "installed_packages", "installed_apps" -> "已安装应用列表"
-                        else -> rec.fieldName
-                    }
-                    NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    NoctisPillBadge(fieldLabel, ext.violet)
-                                    Text(rec.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    items(cheatRecords) { rec ->
+                        val fieldLabel = when (rec.fieldName) {
+                            "a11y_enabled_list" -> "无障碍已开列表"
+                            "a11y_installed_list" -> "无障碍已装列表"
+                            "a11y_enabled_state" -> "无障碍总开关"
+                            "a11y_intent_services" -> "无障碍服务扫描"
+                            "enabled_accessibility_services" -> "设置·无障碍列表"
+                            "accessibility_enabled" -> "设置·无障碍开关"
+                            "touch_exploration_enabled" -> "设置·触摸浏览"
+                            "accessibility_button_targets",
+                            "accessibility_shortcut_target_service" -> "设置·无障碍快捷"
+                            "settings_secure_query" -> "设置表·无障碍查询"
+                            "android_id" -> "Android ID"
+                            "installed_packages", "installed_apps" -> "已安装应用列表"
+                            else -> rec.fieldName
+                        }
+                        NoctisCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 16.dp) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        NoctisPillBadge(fieldLabel, ext.violet)
+                                        Text(rec.packageName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(fmt.format(Date(rec.timestampMs)), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("返回伪装值：${rec.spoofedValue}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                             }
-                            Text("返回伪装值：${rec.spoofedValue}", style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }

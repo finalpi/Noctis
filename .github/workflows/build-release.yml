@@ -129,12 +129,12 @@ jobs:
           ## Noctis ${TAG}
 
           ### 更新内容
-          - **隐私保护新增「隐藏无障碍服务列表」能力（支持全局默认 + 单应用精细覆盖 + 读取审计）**：
-            - **双模式按需选择**：
-              - **「仅隐藏列表」**：拦截 \`AccessibilityManager.getEnabledAccessibilityServiceList\` / \`getInstalledAccessibilityServiceList\`、\`Settings.Secure\` 无障碍相关 5 项键值（覆盖 \`call\` 与直接 \`query\` 绕过路径）以及 \`PackageManager.queryIntentServices(AccessibilityService)\` 服务扫描，保留无障碍事件派发，不影响 GKD / Tasker / 自动化工具对目标应用生效；
-              - **「彻底隐身」**：在全面隐藏列表的基础上，拦截 \`AccessibilityManagerService.addClient\` 返回 \`0L\`，使目标应用侧 \`AccessibilityManager.isEnabled()\` 恒为 \`false\` 且不再派发无障碍事件，适合银行与强风控应用。
-            - **全局模式智能豁免**：开启全局隐藏时，自动识别并豁免已启用的无障碍工具自身（如 GKD / Tasker / AutoJS6 / 远控输入服务）及系统应用，防止工具自身权限自检异常；单应用支持四态覆盖（跟随全局 / 仅隐藏列表 / 彻底隐身 / 强制放行）。
-            - **读取审计透明可查**：在「隐私保护 → 隐匿 → 读取记录」中实时展示拦截到的无障碍读取行为与目标字段，应用详情页同步新增快捷切换入口。
+          - **修复「隐私保护 → 隐匿 → 读取记录」不自动刷新显示为 0 的问题**：
+            - 进入隐匿页、切回前台（\`ON_RESUME\`）或切换至「读取记录」标签时静默刷新最新内核审计快照，并支持下拉刷新，拦截命中即时可见。
+          - **彻底接管 \`SettingsProvider\` 隐私拦截（零额外作用域、热重载稳定生效）**：
+            - 将 \`Settings.Secure\`（\`android_id\` 与 5 项无障碍键值）及直接 \`query\` 拦截迁移至 \`system_server\` 内的 \`ContentProvider\$Transport\`，解决之前未勾选设置存储作用域或模块热重载时 \`SettingsProvider\` 钩子未挂载导致的漏拦隐患。
+          - **修复模块热重载后状态栏偶尔出现双网速 View 的问题**：
+            - 挂载与渲染时从窗口根节点与父容器双向清理多余 \`noctis_native_sb_traffic\` 残留视图，杜绝并排重影。
 
           ---
           APK: \`${APK_NAME}\` · SHA-256: \`${APK_SHA256}\`

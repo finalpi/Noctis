@@ -652,7 +652,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshRuntimeStatusOnly() {
+    fun refreshRuntimeStatusOnly(silent: Boolean = false) {
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             XposedBridgeClient.refresh()
@@ -669,8 +669,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     lspEngineActive = ping.active,
                     ipcPing = ping,
-                    runtimeStatus = status,
-                    message = if (ping.active) "内核状态已通过系统 IPC 刷新" else "内核状态已刷新"
+                    runtimeStatus = status ?: it.runtimeStatus,
+                    message = if (silent) it.message else if (ping.active) "内核状态已通过系统 IPC 刷新" else "内核状态已刷新"
                 )
             }
         }

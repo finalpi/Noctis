@@ -490,8 +490,9 @@ class SystemUiTrafficHook(
     }
 
     private fun attachOrMoveSpeedViewOnMain(root: ViewGroup, cfg: TrafficOverlayConfig) {
-        // Purge any duplicate views left behind across hot-reloads or status bar fragment rebuilds
-        val allTagged = collectTaggedViews(root, NOCTIS_VIEW_TAG).filterIsInstance<TextView>()
+        // Walk from window rootView to purge ALL duplicate views left behind across hot-reloads or fragment rebuilds
+        val scanRoot = (root.rootView as? ViewGroup) ?: root
+        val allTagged = collectTaggedViews(scanRoot, NOCTIS_VIEW_TAG).filterIsInstance<TextView>()
         val existingTagged = allTagged.firstOrNull()
         if (allTagged.size > 1) {
             allTagged.drop(1).forEach { dup ->
@@ -731,6 +732,16 @@ class SystemUiTrafficHook(
         if (tv == null || tv.parent == null || currentAttachedSlot != cfg.statusBarSlot) {
             attachOrMoveSpeedViewOnMain(root, cfg)
             tv = speedViewRef?.get() ?: return
+        }
+
+        // Guard against stray sibling speed views left over by rapid LSPosed hot-reload races
+        (tv.parent as? ViewGroup)?.let { parent ->
+            for (i in parent.childCount - 1 downTo 0) {
+                val child = parent.getChildAt(i)
+                if (child !== tv && child.tag == NOCTIS_VIEW_TAG) {
+                    parent.removeViewAt(i)
+                }
+            }
         }
 
         if (computeShouldHideOnMain(root, cfg, hideIdle)) {

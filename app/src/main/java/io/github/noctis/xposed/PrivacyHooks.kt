@@ -53,6 +53,9 @@ class PrivacyHooks(
     @Volatile
     private var cachedEnabledA11yUpdatedMs: Long = 0L
 
+    @Volatile
+    private var transportPrivacyHookInstalled: Boolean = false
+
     private val systemUidCache = ConcurrentHashMap<Int, Boolean>()
 
     private val inA11yCacheRefresh = object : ThreadLocal<Boolean>() {
@@ -70,9 +73,111 @@ class PrivacyHooks(
         hookRecentTasksExclude()
         hookHideInstalledApps()
         hookAccessibilityManagerService()
+        hookSettingsProviderTransport()
+    }
+
+    /**
+     * Hooks `android.content.ContentProvider$Transport.call` & `query` directly inside `system_server`
+     * so SettingsProvider (`android_id` spoofing + all 5 accessibility secure keys + direct cursor query)
+     * works reliably with zero extra module scope and survives hot-reloads.
+     */
+    private fun hookSettingsProviderTransport() {
+        val hookName = "SettingsProvider.transport"
+        runCatching {
+            val clazz = Class.forName("android.content.ContentProvider\$Transport", false, classLoader)
+            var count = 0
+
+            clazz.declaredMethods.filter { it.name == "call" }.forEach { m ->
+                registerHook(m) { chain ->
+                    val args = chain.args
+                    // Android 12-17 signature: (AttributionSource, String authority, String method, String arg, Bundle extras)
+                    val (authority, methodArg, argName) = when {
+                        args.size >= 4 && args[1] is String && args[2] is String ->
+                            Triple(args[1] as String, args[2] as String, args[3] as? String)
+                        args.size >= 3 && args[0] is String && args[1] is String ->
+                            Triple("settings", args[0] as String, args[1] as? String)
+                        else -> return@registerHook chain.proceed()
+                    }
+
+                    if (authority != "settings") {
+                        val outerName = bridge.readField(chain.thisObject, "this\$0")?.javaClass?.name
+                        if (outerName != "com.android.providers.settings.SettingsProvider") {
+                            return@registerHook chain.proceed()
+                        }
+                    }
+
+                    if (methodArg == "PUT_secure" && argName == "enabled_accessibility_services") {
+                        cachedEnabledA11yUpdatedMs = 0L
+                        return@registerHook chain.proceed()
+                    }
+
+                    val cfg = configProvider()
+                    if (!cfg.privacyCheatEnabled) return@registerHook chain.proceed()
+
+                    if (methodArg == "GET_secure" && argName == "android_id" && cfg.privacyCheats.isNotEmpty()) {
+                        val match = resolveSpoofedAndroidId(cfg)
+                        if (match != null) {
+                            val res = chain.proceed()
+                            if (res is Bundle) {
+                                res.putString("value", match.second)
+                                res.remove("_generation_index")
+                                res.remove("_generation")
+                                res.remove("_track_generation")
+                                statusWriter.recordPrivacyCheat(match.first, "android_id", match.second)
+                            }
+                            return@registerHook res
+                        }
+                    }
+
+                    if (methodArg == "GET_secure" && argName != null) {
+                        val masked = PolicyEngine.ACCESSIBILITY_SECURE_SETTING_MASKS[argName]
+                        if (masked != null) {
+                            val a11yMatch = resolveAccessibilityHideForCaller(cfg)
+                            if (a11yMatch != null) {
+                                val res = chain.proceed()
+                                if (res is Bundle) {
+                                    res.putString("value", masked)
+                                    res.remove("_generation_index")
+                                    res.remove("_generation")
+                                    res.remove("_track_generation")
+                                    statusWriter.recordPrivacyCheat(
+                                        a11yMatch.first,
+                                        argName,
+                                        masked.ifEmpty { "empty" }
+                                    )
+                                }
+                                return@registerHook res
+                            }
+                        }
+                    }
+                    chain.proceed()
+                }
+                count++
+            }
+
+            clazz.declaredMethods.filter { it.name == "query" }.forEach { m ->
+                registerHook(m) { chain ->
+                    val cfg = configProvider()
+                    if (!cfg.privacyCheatEnabled) return@registerHook chain.proceed()
+                    val uri = chain.args.firstOrNull { it is Uri } as? Uri ?: return@registerHook chain.proceed()
+                    if (!uri.toString().startsWith("content://settings/secure")) return@registerHook chain.proceed()
+                    val a11yMatch = resolveAccessibilityHideForCaller(cfg) ?: return@registerHook chain.proceed()
+                    val cursor = chain.proceed() as? Cursor ?: return@registerHook null
+                    maskAccessibilitySettingsCursor(cursor, a11yMatch.first)
+                }
+                count++
+            }
+
+            if (count > 0) transportPrivacyHookInstalled = true
+            statusWriter.recordHook(hookName, if (count > 0) "OK($count)" else "NOT_FOUND")
+        }.onFailure {
+            statusWriter.recordHook(hookName, "ERR:${it.javaClass.simpleName}")
+            xposed.log(Log.WARN, TAG, "Hook failed: $hookName", it)
+        }
     }
 
     fun installSettingsProviderHooks(settingsClassLoader: ClassLoader) {
+        if (transportPrivacyHookInstalled) return
         val hookName = "SettingsProvider.privacy"
         runCatching {
             val clazz = Class.forName("com.android.providers.settings.SettingsProvider", false, settingsClassLoader)
